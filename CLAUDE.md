@@ -65,8 +65,8 @@ claude mcp add --scope user --transport http spyder http://localhost:3030/mcp
 ### One daemon only — do not double-serve
 
 On this Mac, day-to-day MCP is the hand-written LaunchAgent
-**`com.marcelocantos.spyder`** running the Homebrew Cellar binary (not
-`brew services`). The Homebrew service and the LaunchAgent must not both
+**`com.marcelocantos.spyder`** running the released Homebrew keg (not
+`brew services`), from a pinned copy (see below). The Homebrew service and the LaunchAgent must not both
 own `:3030`. It logs to `~/.local/var/log/spyder.log`.
 
 ```bash
@@ -85,11 +85,33 @@ versions (`v0.x` vs `dev`).
 | Normal agent / MCP work | The LaunchAgent keeps it running — leave it alone. `brew services stop spyder` must stay stopped |
 | After `brew upgrade spyder` | `brew services stop spyder` (stay unloaded), then `launchctl kickstart -k gui/$(id -u)/com.marcelocantos.spyder` (or `svc restart spyder`) — **not** `brew services restart` |
 | Test unreleased tree code | keep the LaunchAgent on `:3030`; `bin/spyder serve --addr :3131` |
-| Sanity check | `lsof -nP -iTCP:3030 -sTCP:LISTEN` — exactly **one** spyder, Cellar path; `launchctl print gui/$(id -u)/com.marcelocantos.spyder` shows `state = running` |
+| Sanity check | `lsof -nP -iTCP:3030 -sTCP:LISTEN` — exactly **one** spyder, pinned path (`~/.local/libexec/pinned/spyder/bin/spyder`); `launchctl print gui/$(id -u)/com.marcelocantos.spyder` shows `state = running` |
 
 After any local serve experiment, stop the tree binary. Do not `brew
 services start spyder` — that loads Homebrew's own launchd job, which
 fights the LaunchAgent for `:3030`.
+
+**Pinned copy (privacy grants).** macOS keys a privacy grant to a
+program's real path plus signature, and Homebrew's real path contains
+the version, so every `brew upgrade` re-raised the permission dialogs
+(an unanswered removable-volume dialog blocks `/Volumes/Storage`).
+`launchd/run-spyder.sh` therefore runs `daemon-pin path spyder bin/spyder
+com.marcelocantos.spyder`, which keeps a copy of the whole keg at
+`~/.local/libexec/pinned/spyder/` (so `libexec/spyder/{ios,player}` still
+sit beside the binary) and refreshes it only when the installed version
+or binary changes. Rules:
+
+- The pinned copy of the released keg counts as the release. Tree builds
+  still stay off `:3030`.
+- `ps -o comm= -p <pid>` for the daemon shows the pinned path, not
+  `Cellar/…`. Restarting through the LaunchAgent (`svc restart spyder`,
+  `launchctl kickstart -k …`) re-resolves the wrapper, so it picks up a
+  new brew version by itself; nothing else needs to change after
+  `brew upgrade`.
+- Never point the plist at `/opt/homebrew/...` directly and never use
+  `brew services`. Without `daemon-pin` the wrapper runs the Homebrew
+  binary as before.
+- Test the resolution with `launchd/run-spyder.sh --print-bin`.
 
 ### Restarts and lab runs
 
@@ -211,8 +233,8 @@ runs `pre-release`, packages the darwin-arm64 tarball (codesigned
 spyder + bundled ios + spyder-killusbmuxd), `gh release create`s it,
 and `tapper push`es the Homebrew formula. After `brew upgrade spyder`,
 restart with `launchctl kickstart -k gui/$(id -u)/com.marcelocantos.spyder`
-— not `brew services restart`. Day-to-day MCP is the Homebrew Cellar
-binary under the LaunchAgent (see **One daemon only** above).
+— not `brew services restart`. Day-to-day MCP is the released Homebrew keg
+(run from its pinned copy) under the LaunchAgent (see **One daemon only** above).
 
 Standing authorization (owner, 2026-11-15): agents may cut a spyder
 release through `/release` whenever verified work is ready, without

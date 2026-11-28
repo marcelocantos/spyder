@@ -1,6 +1,9 @@
 #!/bin/sh
-# Start spyder serve under launchd. Homebrew Cellar only on :3030 —
+# Start spyder serve under launchd. The released keg only on :3030 —
 # a tree-built binary on that port is the double-serve failure in CLAUDE.md.
+# Where the owner's daemon-pin tool exists, the released keg runs from its fixed,
+# signed copy (~/.local/libexec/pinned/spyder) so macOS privacy grants survive
+# `brew upgrade`; elsewhere the Homebrew binary runs as before.
 set -e
 
 if [ -z "${HOME:-}" ]; then
@@ -21,6 +24,12 @@ else
   BIN="$(command -v spyder 2>/dev/null || true)"
   if [ -z "$BIN" ] && command -v brew >/dev/null 2>&1; then
     BIN="$(brew --prefix)/opt/spyder/bin/spyder"
+  fi
+  # macOS keys a privacy grant to a program's real path, and Homebrew's contains the
+  # version, so each upgrade asked again; an unanswered dialog blocks /Volumes/Storage.
+  if command -v daemon-pin >/dev/null 2>&1 && command -v brew >/dev/null 2>&1 &&
+    [ -x "$(brew --prefix)/opt/spyder/bin/spyder" ]; then
+    BIN="$(daemon-pin path spyder bin/spyder com.marcelocantos.spyder)"
   fi
   if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
     echo "spyder: no spyder on PATH and no Homebrew install found." >&2

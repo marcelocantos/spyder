@@ -6,7 +6,7 @@
 # this stops it and removes its config first. Exactly one parent may own
 # :3030, so brew services and any stray listener are evicted too.
 #
-# The plist runs the Homebrew Cellar binary (day-to-day MCP). Tree-built
+# The plist runs run-spyder.sh, which runs the released Homebrew keg from its pinned copy where daemon-pin exists (day-to-day MCP). Tree-built
 # spyder stays off :3030 — use :3131 for unreleased code. The empty
 # SPYDER_RUNS_MAX_* values leave run retention at the daemon's defaults.
 # Exit reasons and fatal panics are also appended to ~/.spyder/exits.log;
