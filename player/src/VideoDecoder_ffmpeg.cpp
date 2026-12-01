@@ -1,13 +1,14 @@
 // Copyright 2026 Marcelo Cantos
 // SPDX-License-Identifier: Apache-2.0
 //
-// H.264 decoder using FFmpeg libavcodec. Used on Android where the
-// native MediaCodec API is fragile. Delivers IYUV (planar YUV 4:2:0)
-// directly to the renderer — no software CSC.
+// H.264 decoder using FFmpeg libavcodec: the Android player's software
+// fallback behind the MediaCodec hardware decoder (VideoDecoder_android.cpp,
+// 🎯T255). Delivers IYUV (planar YUV 4:2:0) directly to the renderer — no
+// software CSC.
 
 #ifdef __ANDROID__
 
-#include <player/VideoDecoder.h>
+#include "FfmpegH264Decoder.h"
 #include <spdlog/spdlog.h>
 
 extern "C" {
@@ -20,8 +21,8 @@ extern "C" {
 
 namespace spyder {
 
-struct VideoDecoder::M {
-    FrameCallback callback;
+struct FfmpegH264Decoder::M {
+    VideoDecoder::FrameCallback callback;
 
     const AVCodec* codec = nullptr;
     AVCodecContext* ctx = nullptr;
@@ -42,7 +43,7 @@ struct VideoDecoder::M {
     void init() {
         codec = avcodec_find_decoder(AV_CODEC_ID_H264);
         if (!codec) {
-            SPDLOG_ERROR("VideoDecoder: H.264 decoder not found");
+            SPDLOG_ERROR("FfmpegH264Decoder: H.264 decoder not found");
             return;
         }
 
@@ -53,18 +54,18 @@ struct VideoDecoder::M {
         parser = av_parser_init(AV_CODEC_ID_H264);
         frame = av_frame_alloc();
         pkt = av_packet_alloc();
-        SPDLOG_INFO("VideoDecoder: FFmpeg H.264 decoder allocated (deferred open)");
+        SPDLOG_INFO("FfmpegH264Decoder: FFmpeg H.264 decoder allocated (deferred open)");
     }
 
     bool open() {
         if (opened) return true;
         int ret = avcodec_open2(ctx, codec, nullptr);
         if (ret < 0) {
-            SPDLOG_ERROR("VideoDecoder: avcodec_open2 failed: {}", ret);
+            SPDLOG_ERROR("FfmpegH264Decoder: avcodec_open2 failed: {}", ret);
             return false;
         }
         opened = true;
-        SPDLOG_INFO("VideoDecoder: codec opened (extradata={} bytes)", ctx->extradata_size);
+        SPDLOG_INFO("FfmpegH264Decoder: codec opened (extradata={} bytes)", ctx->extradata_size);
         return true;
     }
 
@@ -93,15 +94,15 @@ struct VideoDecoder::M {
     }
 };
 
-VideoDecoder::VideoDecoder(FrameCallback onFrame)
+FfmpegH264Decoder::FfmpegH264Decoder(VideoDecoder::FrameCallback onFrame)
     : m(std::make_unique<M>()) {
     m->callback = std::move(onFrame);
     m->init();
 }
 
-VideoDecoder::~VideoDecoder() = default;
+FfmpegH264Decoder::~FfmpegH264Decoder() = default;
 
-void VideoDecoder::setParameterSets(const uint8_t* sps, size_t spsSize,
+void FfmpegH264Decoder::setParameterSets(const uint8_t* sps, size_t spsSize,
                                      const uint8_t* pps, size_t ppsSize) {
     if (!m->ctx) return;
 
@@ -122,10 +123,10 @@ void VideoDecoder::setParameterSets(const uint8_t* sps, size_t spsSize,
     // Now open the codec with the extradata set.
     m->open();
 
-    SPDLOG_INFO("VideoDecoder: SPS/PPS set ({} + {} bytes), codec opened", spsSize, ppsSize);
+    SPDLOG_INFO("FfmpegH264Decoder: SPS/PPS set ({} + {} bytes), codec opened", spsSize, ppsSize);
 }
 
-void VideoDecoder::decodeAccessUnit(const uint8_t* avccData, size_t avccSize,
+void FfmpegH264Decoder::decodeAccessUnit(const uint8_t* avccData, size_t avccSize,
                                   bool /*keyframe*/) {
     static const uint8_t startCode[] = {0x00, 0x00, 0x00, 0x01};
     std::vector<uint8_t> annexB;
@@ -142,7 +143,7 @@ void VideoDecoder::decodeAccessUnit(const uint8_t* avccData, size_t avccSize,
     if (!annexB.empty()) decode(annexB.data(), annexB.size());
 }
 
-void VideoDecoder::decode(const uint8_t* nalData, size_t nalSize) {
+void FfmpegH264Decoder::decode(const uint8_t* nalData, size_t nalSize) {
     if (!m->ctx || !m->opened || !m->parser || nalSize == 0) return;
 
     std::lock_guard<std::mutex> lock(m->decodeMutex);
@@ -175,7 +176,7 @@ void VideoDecoder::decode(const uint8_t* nalData, size_t nalSize) {
             if (ret < 0 && ret != AVERROR(EAGAIN)) {
                 static int errCount = 0;
                 if (errCount++ < 5)
-                    SPDLOG_ERROR("VideoDecoder: avcodec_send_packet error {}", ret);
+                    SPDLOG_ERROR("FfmpegH264Decoder: avcodec_send_packet error {}", ret);
                 continue;
             }
             m->deliverDecodedFrames();
@@ -183,7 +184,7 @@ void VideoDecoder::decode(const uint8_t* nalData, size_t nalSize) {
     }
 }
 
-void VideoDecoder::flush() {
+void FfmpegH264Decoder::flush() {
     if (!m->ctx || !m->opened) return;
     std::lock_guard<std::mutex> lock(m->decodeMutex);
     avcodec_send_packet(m->ctx, nullptr);

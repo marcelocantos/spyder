@@ -77,6 +77,7 @@ add_library(main SHARED
     ${PLAYER_ROOT}/src/CutoutInsets_android.cpp
     ${PLAYER_ROOT}/src/player_stubs.cpp
     ${PLAYER_ROOT}/src/player_sprite_stub.cpp
+    ${PLAYER_ROOT}/src/VideoDecoder_android.cpp
     ${PLAYER_ROOT}/src/VideoDecoder_ffmpeg.cpp
     ${PLAYER_ROOT}/vendor/src/sqlite3.c
     ${PLAYER_ROOT}/vendor/src/sqlpipe.cpp
@@ -115,6 +116,7 @@ target_include_directories(main PRIVATE
 target_link_libraries(main PRIVATE
     SDL3::SDL3
     android
+    mediandk
     log
     z
 )
