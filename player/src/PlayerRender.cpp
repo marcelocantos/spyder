@@ -353,6 +353,19 @@ void PlayerRender::fillDeviceInfo(wire::DeviceInfo& out) const {
     }
 }
 
+void PlayerRender::fillPlayerCapabilities(wire::PlayerCapabilities& out) const {
+    out = wire::PlayerCapabilities{};
+    out.magic = wire::kPlayerCapsMagic;
+    out.version = wire::kPlayerCapsVersion;
+    out.transports = wire::kTransportBitH264;
+    out.sokolBackend = wire::kSokolBackendNone;
+    out.shaderFormats = 0;
+    out.textureFormats = wire::kTexFmtNone;
+    // When SPYDER_PLAYER_NO_SOKOL is removed (🎯T256), the live sokol context
+    // populates sokolBackend, shaderFormats, textureFormats and sets
+    // kTransportBitCommandStream here.
+}
+
 void PlayerRender::updateVideoTexture(const VideoFrame& frame) {
     if (!i_->renderer) return;
 

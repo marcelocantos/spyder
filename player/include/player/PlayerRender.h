@@ -78,6 +78,12 @@ public:
     // once — they are never computed before policy is known.
     void fillDeviceInfo(wire::DeviceInfo& out) const;
 
+    // 🎯T128.9.1: Populate graphics/transport capability record (SP2K) sent
+    // immediately after DeviceInfo. Reports the active sokol backend, shader
+    // formats, and sampleable compressed texture formats when sokol replay is
+    // enabled; H.264-only when built with SPYDER_PLAYER_NO_SOKOL.
+    void fillPlayerCapabilities(wire::PlayerCapabilities& out) const;
+
     // Replace the video texture with a newly decoded frame. The texture is
     // (re)allocated whenever dimensions or pixel format change. Does not
     // resize the window — the glass (window/device) owns size; the server

@@ -166,16 +166,12 @@ void PlayerWireBridge::setOnSessionConfigUpdate(
 
 bool PlayerWireBridge::sendDeviceInfo(const wire::DeviceInfo& devInfo) {
     if (!i_->conn || !i_->conn->isOpen()) return false;
-    // Advertise command-stream replay capability (T128.9). Server intersects
-    // with TRANSPORT=cmdstream before selecting the rung.
     wire::DeviceInfo di = devInfo;
     di.magic = wire::kDeviceInfoMagic;
     di.version = wire::kProtocolVersion;
-    di.capabilities = static_cast<uint8_t>(di.capabilities | wire::kCapCommandStream);
-#ifdef __EMSCRIPTEN__
-    // 🎯T101.5: wasm glass decodes SP2V via WebCodecs; advertise H.264 so the
-    // server can select the video rung (same negotiation shape as native VT).
     di.capabilities = static_cast<uint8_t>(di.capabilities | wire::kCapH264);
+#ifndef SPYDER_PLAYER_NO_SOKOL
+    di.capabilities = static_cast<uint8_t>(di.capabilities | wire::kCapCommandStream);
 #endif
     wire::MessageHeader hdr{};
     hdr.magic = wire::kDeviceInfoMagic;
@@ -187,6 +183,21 @@ bool PlayerWireBridge::sendDeviceInfo(const wire::DeviceInfo& devInfo) {
     // VideoDecoder is deferred until the first H.264 AU (see pump). Cmdstream
     // sessions never need VT/FFmpeg; constructing early was wasted work on the
     // post-DeviceInfo path that must stay lean on iOS.
+    return true;
+}
+
+bool PlayerWireBridge::sendPlayerCapabilities(const wire::PlayerCapabilities& caps) {
+    if (!i_->conn || !i_->conn->isOpen()) return false;
+    wire::PlayerCapabilities pc = caps;
+    pc.magic = wire::kPlayerCapsMagic;
+    if (pc.version == 0) pc.version = wire::kPlayerCapsVersion;
+    wire::MessageHeader hdr{};
+    hdr.magic = wire::kPlayerCapsMagic;
+    hdr.length = sizeof(wire::PlayerCapabilities);
+    std::vector<uint8_t> msg(sizeof(hdr) + sizeof(pc));
+    std::memcpy(msg.data(), &hdr, sizeof(hdr));
+    std::memcpy(msg.data() + sizeof(hdr), &pc, sizeof(pc));
+    i_->conn->sendBinary(msg.data(), msg.size());
     return true;
 }
 

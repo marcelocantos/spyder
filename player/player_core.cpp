@@ -222,11 +222,17 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
         wire::DeviceInfo di{};
         render.fillDeviceInfo(di);
         wire.sendDeviceInfo(di);
+        wire::PlayerCapabilities caps{};
+        render.fillPlayerCapabilities(caps);
+        wire.sendPlayerCapabilities(caps);
         SPDLOG_INFO("DeviceInfo {}x{} @{}x class={} safe=({},{} {}x{}) "
-                    "draw=({},{} {}x{})",
+                    "draw=({},{} {}x{}) | PlayerCaps v={} backend={} transports={:#x} "
+                    "shaders={:#x} textures={:#x}",
                     di.width, di.height, di.pixelRatio, di.deviceClass,
                     di.safeX, di.safeY, di.safeW, di.safeH,
-                    di.drawSafeX, di.drawSafeY, di.drawSafeW, di.drawSafeH);
+                    di.drawSafeX, di.drawSafeY, di.drawSafeW, di.drawSafeH,
+                    caps.version, caps.sokolBackend, caps.transports,
+                    caps.shaderFormats, caps.textureFormats);
     }
 
     // 🎯T154 SP2T: player-authoritative durable db, one file per game
@@ -304,6 +310,9 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
         wire::DeviceInfo di{};
         render.fillDeviceInfo(di);
         wire.sendDeviceInfo(di);
+        wire::PlayerCapabilities caps{};
+        render.fillPlayerCapabilities(caps);
+        wire.sendPlayerCapabilities(caps);
     };
     // 🎯T156.3 seat promotion: the server re-sends SessionConfig when this
     // player becomes the primary seat; answer with DeviceInfo, same as the

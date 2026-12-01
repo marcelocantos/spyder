@@ -36,6 +36,7 @@ constexpr uint32_t kAspectLockMagic     = 0x53503260;  // "SP2`" — server → 
 constexpr uint32_t kSessionConfigMagic  = 0x53503243;  // "SP2C" — server → player: session requirements
 constexpr uint32_t kArmStateMagic       = 0x53503241;  // "SP2A" — server → primary glass: AccelSynth arm state (🎯T158)
 constexpr uint32_t kFrameMetaMagic      = 0x53503246;  // "SP2F" — server → player: per-frame emit metadata (🎯T159)
+constexpr uint32_t kPlayerCapsMagic     = 0x5350324B;  // "SP2K" — player → server: graphics/transport capability record (🎯T128.9.1)
 
 // 🎯T158: server → primary glass. The server owns AccelSynth and its arm
 // policy; the glass follows this signal for relative-mouse delivery only
@@ -61,14 +62,62 @@ struct FrameMeta {
 // v8: dual safe rects on DeviceInfo / SafeAreaUpdate (draw vs ui).
 // v9: SP2A arm-state (delivery plumbing) + SP2F frame metadata (latency
 //     telemetry). Both optional: pre-v9 peers simply never see/send them.
-constexpr uint16_t kProtocolVersion = 9;
+// v10: SP2K PlayerCapabilities (transports, sokol backend, shader formats,
+//      texture formats; 🎯T128.9.1).
+constexpr uint16_t kProtocolVersion = 10;
 constexpr size_t   kMaxMessageSize = 512 * 1024 * 1024;  // 512MB (matches ged/bridge.go)
 
 // DeviceInfo.capabilities bits (player → server).
-constexpr uint8_t kCapCommandStream = 1u << 0;  // player can replay SP2S
-constexpr uint8_t kCapDualSafe      = 1u << 1;  // drawSafe* fields present and meaningful
+constexpr uint8_t kCapCommandStream    = 1u << 0;  // player can replay SP2S
+constexpr uint8_t kCapDualSafe         = 1u << 1;  // drawSafe* fields present and meaningful
 constexpr uint8_t kCapHasAccelerometer = 1u << 2;  // glass has a real accelerometer (sensor authority)
-constexpr uint8_t kCapH264          = 1u << 3;  // player can decode SP2V (WebCodecs / VT / FFmpeg)
+constexpr uint8_t kCapH264             = 1u << 3;  // player can decode SP2V (WebCodecs / VT / MediaCodec / FFmpeg)
+
+// PlayerCapabilities.transports bitmask (v1+, 🎯T128.9.1).
+constexpr uint32_t kTransportBitH264          = 1u << 0;
+constexpr uint32_t kTransportBitCommandStream = 1u << 1;
+constexpr uint32_t kTransportBitHevc          = 1u << 2;
+
+// PlayerCapabilities.sokolBackend (wire-stable enum; never renumber).
+constexpr uint8_t kSokolBackendNone           = 0;
+constexpr uint8_t kSokolBackendMetalMacOS     = 1;
+constexpr uint8_t kSokolBackendMetalIOS       = 2;
+constexpr uint8_t kSokolBackendMetalSimulator = 3;
+constexpr uint8_t kSokolBackendVulkan         = 4;
+constexpr uint8_t kSokolBackendGles3          = 5;
+constexpr uint8_t kSokolBackendWebGL2         = 6;
+constexpr uint8_t kSokolBackendWebGPU         = 7;
+
+// PlayerCapabilities.shaderFormats bitmask (sokol-shdc languages accepted).
+constexpr uint32_t kShaderFmtMetalMacOS     = 1u << 0;
+constexpr uint32_t kShaderFmtMetalIOS       = 1u << 1;
+constexpr uint32_t kShaderFmtMetalSimulator = 1u << 2;
+constexpr uint32_t kShaderFmtSpirvVk        = 1u << 3;
+constexpr uint32_t kShaderFmtGlsl300Es      = 1u << 4;
+constexpr uint32_t kShaderFmtWgsl           = 1u << 5;
+constexpr uint32_t kShaderFmtGlsl410        = 1u << 6;
+
+// PlayerCapabilities.textureFormats bitmask (sampleable compressed formats;
+// 0 = RGBA8/uncompressed only).
+constexpr uint32_t kTexFmtNone  = 0;
+constexpr uint32_t kTexFmtAstc  = 1u << 0;  // ASTC 4x4 RGBA
+constexpr uint32_t kTexFmtEtc2  = 1u << 1;  // ETC2 RGBA8
+constexpr uint32_t kTexFmtEacR11 = 1u << 2; // EAC R11 (TilePyramid SDF)
+
+constexpr uint16_t kPlayerCapsVersion = 1;
+
+// Sent by player immediately after DeviceInfo (🎯T128.9.1).
+// Versioned, trivially copyable; server tolerates short/older payloads and
+// treats a missing record as H.264-only.
+struct PlayerCapabilities {
+    uint32_t magic = kPlayerCapsMagic;
+    uint16_t version = kPlayerCapsVersion;
+    uint8_t  sokolBackend = kSokolBackendNone;  // kSokolBackend*
+    uint8_t  _pad = 0;
+    uint32_t transports = 0;      // kTransportBit*
+    uint32_t shaderFormats = 0;   // kShaderFmt*
+    uint32_t textureFormats = 0;  // kTexFmt*
+};
 
 // SessionConfig.transport (server → player): selected rung after intersection.
 constexpr uint8_t kTransportH264          = 0;

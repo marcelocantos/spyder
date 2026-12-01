@@ -42,6 +42,11 @@ int main() {
     CHECK(sizeof(FrameMeta) == 16);
     CHECK(std::is_trivially_copyable_v<ArmState>);
     CHECK(std::is_trivially_copyable_v<FrameMeta>);
+    // v10 (🎯T128.9.1): PlayerCapabilities (SP2K)
+    CHECK(kProtocolVersion == 10);
+    CHECK(kPlayerCapsMagic == 0x5350324Bu);
+    CHECK(sizeof(PlayerCapabilities) == 20);
+    CHECK(std::is_trivially_copyable_v<PlayerCapabilities>);
 
     std::printf("check-wire-layout OK "
                 "(MessageHeader=%zu SessionConfig=%zu DeviceInfo=%zu)\n",

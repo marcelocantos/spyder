@@ -83,6 +83,10 @@ public:
     // render subsystem has decided window dimensions.
     bool sendDeviceInfo(const wire::DeviceInfo&);
 
+    // 🎯T128.9.1: Send versioned PlayerCapabilities (SP2K) immediately after
+    // DeviceInfo (transports, sokol backend, shader formats, texture formats).
+    bool sendPlayerCapabilities(const wire::PlayerCapabilities&);
+
     // Mid-session SessionConfig from the server (transport change, or a
     // seat-promotion re-handshake — 🎯T156.3). The player answers a
     // SessionConfig with DeviceInfo, mid-session exactly as at connect;
