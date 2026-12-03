@@ -66,6 +66,8 @@ void playerSokolLog(const char* tag, uint32_t level, uint32_t item,
 
 } // namespace
 
+uint64_t SokolSurface::windowFlags() { return SDL_WINDOW_METAL; }
+
 SokolSurface::SokolSurface(SDL_Window* window)
     : m_(std::make_unique<Impl>()) {
     m_->window = window;
@@ -140,6 +142,7 @@ SokolSurface::~SokolSurface() = default;
 bool SokolSurface::valid() const { return m_->ok && sg_isvalid(); }
 int SokolSurface::width() const { return m_->width; }
 int SokolSurface::height() const { return m_->height; }
+SDL_Window* SokolSurface::window() const { return m_->window; }
 
 bool SokolSurface::acquireSwapchain(sg_swapchain& sc) {
     if (!valid()) return false;
@@ -179,7 +182,7 @@ bool SokolSurface::acquireSwapchain(sg_swapchain& sc) {
     return true;
 }
 
-void SokolSurface::presentFrame() {
+void SokolSurface::presentFrame(bool /*rendered*/) {
     if (m_->currentDrawable && m_->captureSink) {
         auto sink = std::move(m_->captureSink);
         m_->captureSink = nullptr;

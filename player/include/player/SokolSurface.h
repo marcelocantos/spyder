@@ -18,6 +18,14 @@ namespace spyder {
 
 class SokolSurface {
 public:
+    // SDL window flags the surface needs (SDL_WINDOW_METAL on Apple). On
+    // Android this decides Vulkan vs GLES3 once per process (probe or forced
+    // backend) and returns SDL_WINDOW_VULKAN or SDL_WINDOW_OPENGL; create the
+    // window with these flags before constructing the surface.
+    static uint64_t windowFlags();
+
+    // May replace `window` (Android: Vulkan bring-up failed, so the Vulkan
+    // window is swapped for an OpenGL one). Read window() afterwards.
     explicit SokolSurface(SDL_Window* window);
     ~SokolSurface();
 
@@ -27,6 +35,7 @@ public:
     bool valid() const;
     int width() const;
     int height() const;
+    SDL_Window* window() const;
 
     // Acquire next swapchain drawable / sync size. Returns false if frame
     // cannot be presented right now (e.g. backgrounded / surface lost).
@@ -34,7 +43,11 @@ public:
 
     // Finish presentation after sg_commit() has been called (runs optional
     // readback capture for parity oracle 🎯T204.7 and releases drawable).
-    void presentFrame();
+    // `rendered` false means nothing drew into the acquired swapchain image
+    // this frame: Vulkan keeps the image for the next acquire instead of
+    // presenting (its render-finished semaphore was never signalled), GLES
+    // skips the swap.
+    void presentFrame(bool rendered = true);
 
     // Populate wire::PlayerCapabilities from the live sokol_gfx backend and
     // sg_query_pixelformat() probes (🎯T128.9.1).

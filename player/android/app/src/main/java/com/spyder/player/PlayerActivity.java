@@ -19,6 +19,8 @@ public class PlayerActivity extends SDLActivity {
     private static volatile String sStreamAddr = null;
     // Optional server catalogue name (default native: "tiltbuggy").
     private static volatile String sServerName = null;
+    // Optional forced sokol backend ("gles" / "vulkan"); null = probe decides.
+    private static volatile String sRenderBackend = null;
 
     // Display-cutout-only insets {left, right, top, bottom} px — drawSafe.
     // Pixel with no punch-hole stays {0,0,0,0} so drawSafe == full surface.
@@ -41,6 +43,8 @@ public class PlayerActivity extends SDLActivity {
             if (name != null && !name.isEmpty()) {
                 sServerName = name;
             }
+            String backend = intent.getStringExtra("render_backend");
+            sRenderBackend = (backend != null && !backend.isEmpty()) ? backend : null;
         }
         super.onCreate(savedInstanceState);
         getWindow().getDecorView().setOnApplyWindowInsetsListener((v, ins) -> {
@@ -67,6 +71,15 @@ public class PlayerActivity extends SDLActivity {
         String name = sServerName;
         sServerName = null;
         return name;
+    }
+
+    /**
+     * 🎯T256.3: forced sokol backend from the {@code render_backend} intent
+     * extra ("gles" or "vulkan"), or null to let the Vulkan probe decide.
+     * Native: SokolSurface_android.cpp.
+     */
+    public static String getRenderBackend() {
+        return sRenderBackend;
     }
 
     /** @deprecated Use {@link #getStreamAddr()}; kept for any old native stubs. */

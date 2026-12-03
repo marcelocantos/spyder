@@ -11,6 +11,10 @@
 //   adb shell am start -n com.spyder.player/.PlayerActivity \
 //     --es stream_addr "10.0.2.2:3030" --es server_name tiltbuggy
 //   adb shell setprop debug.spyder.stream_addr "192.168.1.100:3030"
+//
+// Renderer (🎯T256.3): sokol on Vulkan when the device passes the probe, else
+// GLES3. Force one with --es render_backend gles|vulkan or
+//   adb shell setprop debug.spyder.render_backend gles
 
 #include "player_core.h"
 #include <SDL3/SDL_main.h>

@@ -70,6 +70,7 @@ EM_JS(void, spyder_browser_note_fps, (double fps, int cmdstream), {
 #include <thread>
 #endif
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -446,6 +447,13 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
     size_t fpsWindowLastWire = 0;
     uint32_t fpsWindowLastSeq = 0;
     const uint64_t freq = SDL_GetPerformanceFrequency();
+    // Sokol packets waiting for a present slot (🎯T256.3). Packets can arrive
+    // in bursts (adb reverse over USB delivers two or three at once), and
+    // drawing only the newest of a burst drops the rest. Each loop iteration
+    // presents one packet, so a burst spreads over consecutive vsyncs; beyond
+    // kMaxSokolBacklog the oldest are applied without drawing to cap latency.
+    std::deque<spyder::PlayerWireBridge::SokolPacket> sokolBacklog;
+    constexpr size_t kMaxSokolBacklog = 3;
 
     while (!spyder::shouldQuit()) {
         const uint64_t tEv0 = SDL_GetPerformanceCounter();
@@ -546,16 +554,27 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
                       << "}\n";
                 trace.flush();
             }
-        } else if (wire.pollSokolPackets(sokolPkts)) {
+        } else if (wire.pollSokolPackets(sokolPkts) || !sokolBacklog.empty()) {
+            for (auto& p : sokolPkts) sokolBacklog.push_back(std::move(p));
+            sokolPkts.clear();
+            // Oldest packets first; only the last of `take` is drawn.
+            const size_t take = sokolBacklog.size() > kMaxSokolBacklog
+                ? sokolBacklog.size() - kMaxSokolBacklog + 1 : 1;
             std::vector<spyder::PlayerRender::SokolPacketView> views;
-            views.reserve(sokolPkts.size());
-            for (const auto& p : sokolPkts) {
+            views.reserve(take);
+            for (size_t k = 0; k < take; ++k) {
+                const auto& p = sokolBacklog[k];
                 views.push_back({p.seq, p.payload.data(), p.payload.size()});
             }
             uint32_t presSeq = 0;
-            if (render.replaySokolPackets(wire.cmdCache(), views, presSeq)) {
+            const uint64_t lastServerUs = sokolBacklog[take - 1].serverUs;
+            const bool presentedNow =
+                render.replaySokolPackets(wire.cmdCache(), views, presSeq);
+            sokolBacklog.erase(sokolBacklog.begin(),
+                               sokolBacklog.begin() + static_cast<std::ptrdiff_t>(take));
+            if (presentedNow) {
                 cmdFrame.seq = presSeq;
-                cmdFrame.serverUs = sokolPkts.back().serverUs;
+                cmdFrame.serverUs = lastServerUs;
                 frameCount++;
                 fpsWindowFrames++;
                 got = true;

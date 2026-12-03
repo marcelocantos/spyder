@@ -59,6 +59,33 @@ if(_dp_n LESS 5)
     message(FATAL_ERROR "dir listing: ${_all}")
 endif()
 
+# ── sokol_gfx backends (🎯T256.3) ──────────────────────────────────
+# sokol fixes its backend at compile time, so Vulkan and GLES3 each live in
+# their own .so with hidden sg_* symbols and one exported bind function.
+# libmain carries real sg_* forwarders (sokol_dispatch/) that call through the
+# table of whichever backend SokolSurface_android.cpp binds at runtime.
+# Regenerate the dispatch files after a sokol bump:
+#   python3 player/tools/sokol-dispatch/gen.py
+set(SOKOL_DISPATCH_DIR "${PLAYER_ROOT}/src/sokol_dispatch")
+foreach(_backend gles vk)
+    if(_backend STREQUAL "gles")
+        set(_src "${PLAYER_ROOT}/src/SokolBackendGLES_android.c")
+    else()
+        set(_src "${PLAYER_ROOT}/src/SokolBackendVK_android.c")
+    endif()
+    add_library(spydersokol-${_backend} SHARED ${_src})
+    target_include_directories(spydersokol-${_backend} PRIVATE
+        ${PLAYER_ROOT}/src
+        ${SOKOL_DISPATCH_DIR}
+        ${PLAYER_ROOT}/vendor/sokol)
+    set_target_properties(spydersokol-${_backend} PROPERTIES
+        C_VISIBILITY_PRESET hidden)
+    target_link_options(spydersokol-${_backend} PRIVATE "-Wl,--no-undefined")
+endforeach()
+# GLES calls link libGLESv3 directly; the Vulkan backend dlopen()s libvulkan.
+target_link_libraries(spydersokol-gles PRIVATE GLESv3 EGL log)
+target_link_libraries(spydersokol-vk PRIVATE dl log)
+
 add_library(main SHARED
     ${CMAKE_CURRENT_SOURCE_DIR}/main.cpp
     ${PLAYER_ROOT}/player_core.cpp
@@ -67,6 +94,12 @@ add_library(main SHARED
     ${PLAYER_ROOT}/src/WebSocketClient.cpp
     ${PLAYER_ROOT}/src/PlayerRender.cpp
     ${PLAYER_ROOT}/src/CmdStream.cpp
+    ${PLAYER_ROOT}/src/CmdStreamSg.cpp
+    ${PLAYER_ROOT}/src/SokolReplay.cpp
+    ${PLAYER_ROOT}/src/SokolVideoQuad.cpp
+    ${PLAYER_ROOT}/src/SokolSurface_android.cpp
+    ${PLAYER_ROOT}/src/VkProbe_android.c
+    ${SOKOL_DISPATCH_DIR}/spyder_sokol_dispatch.c
     ${PLAYER_ROOT}/src/Signal.cpp
     ${PLAYER_ROOT}/src/Resource.cpp
     ${PLAYER_ROOT}/src/FileIO.cpp
@@ -89,7 +122,6 @@ add_library(main SHARED
 
 target_compile_definitions(main PRIVATE
     SPYDER_ANDROID
-    SPYDER_PLAYER_NO_SOKOL
     ASIO_STANDALONE
     SQLITE_ENABLE_SESSION
     SQLITE_ENABLE_PREUPDATE_HOOK
@@ -108,6 +140,8 @@ target_include_directories(main PRIVATE
     ${PLAYER_ROOT}/vendor/lunasvg/include
     ${PLAYER_ROOT}/vendor/lunasvg/plutovg/include
     ${PLAYER_ROOT}/vendor/freetype/include
+    ${PLAYER_ROOT}/vendor/sokol
+    ${SOKOL_DISPATCH_DIR}
     ${FFMPEG_DIR}/include
     # Full tree so #include <libavcodec/avcodec.h> resolves (same as spyder player path).
     ${PLAYER_ROOT}/vendor/github.com/FFmpeg/FFmpeg
@@ -115,6 +149,10 @@ target_include_directories(main PRIVATE
 
 target_link_libraries(main PRIVATE
     SDL3::SDL3
+    spydersokol-gles
+    spydersokol-vk
+    vulkan
+    GLESv3
     android
     mediandk
     log

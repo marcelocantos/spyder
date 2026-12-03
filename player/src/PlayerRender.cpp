@@ -152,8 +152,9 @@ PlayerRender::PlayerRender(const Config& cfg)
     Uint32 flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (cfg.borderless) flags |= SDL_WINDOW_BORDERLESS;
 #endif
-#if !defined(SPYDER_PLAYER_NO_SOKOL) && defined(__APPLE__)
-    if (!cfg.headless) flags |= SDL_WINDOW_METAL;
+#if !defined(SPYDER_PLAYER_NO_SOKOL)
+    // METAL on Apple; VULKAN or OPENGL on Android (backend chosen here, once).
+    if (!cfg.headless) flags |= SokolSurface::windowFlags();
 #endif
 
     i_->window = SDL_CreateWindow("Spyder Player", winW, winH, flags);
@@ -176,6 +177,8 @@ PlayerRender::PlayerRender(const Config& cfg)
     }
 #ifndef SPYDER_PLAYER_NO_SOKOL
     i_->sokolSurface = std::make_unique<SokolSurface>(i_->window);
+    // Android's Vulkan→GLES3 fallback replaces the window.
+    i_->window = i_->sokolSurface->window();
     if (i_->sokolSurface && i_->sokolSurface->valid()) {
         i_->videoQuad = std::make_unique<SokolVideoQuad>();
         i_->usingSokol = true;
@@ -513,7 +516,17 @@ bool PlayerRender::replaySokolPackets(cmdstream::Cache* cache,
     }
 
     sg_swapchain sc{};
-    if (!i_->sokolSurface->acquireSwapchain(sc)) return false;
+    if (!i_->sokolSurface->acquireSwapchain(sc)) {
+        // No drawable (backgrounded, surface lost, swapchain rebuilding). Still
+        // apply the resource ops so later frames find every buffer, image and
+        // pipeline the server made meanwhile.
+        for (const auto& pkt : packets) {
+            SokolReplay::FrameInfo info{};
+            i_->sokolReplay->replay(std::span<const uint8_t>(pkt.data, pkt.size),
+                                    sc, false, info);
+        }
+        return false;
+    }
 
     // 🎯T204.7 Parity oracle: if SPYDER_PARITY_OUT_DIR + SPYDER_PARITY_SEQ
     // match the final packet we are about to draw, arm drawable readback.
@@ -559,7 +572,7 @@ bool PlayerRender::replaySokolPackets(cmdstream::Cache* cache,
                 std::span<const uint8_t>(pkt.data, pkt.size), sc, doDraw, info)) {
             if (isParityTarget && !isLast && info.committed) {
                 // Flush parity capture immediately before drawing the trailing packet.
-                i_->sokolSurface->presentFrame();
+                i_->sokolSurface->presentFrame(true);
                 if (!i_->sokolSurface->acquireSwapchain(sc)) {
                     outPresentedSeq = info.seq;
                     return true;
@@ -567,7 +580,8 @@ bool PlayerRender::replaySokolPackets(cmdstream::Cache* cache,
             }
             if (isLast) {
                 outPresentedSeq = info.seq;
-                presented = info.committed;
+                // Only a committed swapchain pass put pixels in the acquired image.
+                presented = info.committed && info.hadSwapchainPass;
             }
         } else {
             SPDLOG_WARN("PlayerRender: SokolReplay failed on seq={} ({} bytes)",
@@ -577,7 +591,7 @@ bool PlayerRender::replaySokolPackets(cmdstream::Cache* cache,
     if (!presented) {
         i_->sokolSurface->captureNextFrame(nullptr);
     }
-    i_->sokolSurface->presentFrame();
+    i_->sokolSurface->presentFrame(presented);
     return presented;
 #else
     (void)cache; (void)packets; (void)outPresentedSeq;
