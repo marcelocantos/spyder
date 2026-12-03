@@ -71,6 +71,15 @@ void SokolReplay::reset() {
     pendingImgUpdates_.clear();
 }
 
+void SokolReplay::flushPendingBuffer(uint32_t srvId) {
+    auto pit = pendingBufUpdates_.find(srvId);
+    if (pit == pendingBufUpdates_.end()) return;
+    if (auto it = buffers_.find(srvId); it != buffers_.end() && !pit->second.empty()) {
+        sg_update_buffer(it->second, sg_range{pit->second.data(), pit->second.size()});
+    }
+    pendingBufUpdates_.erase(pit);
+}
+
 void SokolReplay::flushPendingUpdates() {
     for (auto& kv : pendingBufUpdates_) {
         if (auto it = buffers_.find(kv.first); it != buffers_.end() && !kv.second.empty()) {
@@ -502,6 +511,11 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
                     for (int i = 0; i < SG_MAX_VERTEXBUFFER_BINDSLOTS; ++i) {
                         if (b.vertex_buffers[i].id != SG_INVALID_ID) {
                             const uint32_t srvId = b.vertex_buffers[i].id;
+                            // A buffer updated inside this pass (esfera2's UI) must
+                            // hold its new data before the draw; on Vulkan an empty
+                            // never-written buffer also fails sokol's in-pass
+                            // access assertion.
+                            self->flushPendingBuffer(srvId);
                             auto it = self->buffers_.find(srvId);
                             if (it == self->buffers_.end()) return false;
                             if (auto ait = self->appendOffsetRemap_.find(
@@ -514,6 +528,7 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
                     }
                     if (b.index_buffer.id != SG_INVALID_ID) {
                         const uint32_t srvId = b.index_buffer.id;
+                        self->flushPendingBuffer(srvId);
                         auto it = self->buffers_.find(srvId);
                         if (it == self->buffers_.end()) return false;
                         if (auto ait = self->appendOffsetRemap_.find(

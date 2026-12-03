@@ -61,6 +61,9 @@ private:
     std::unordered_map<uint32_t, std::vector<uint8_t>> pendingBufUpdates_;
     std::unordered_map<uint32_t, std::vector<std::vector<uint8_t>>> pendingImgUpdates_;
     void flushPendingUpdates();
+    // Apply a queued update for one buffer now (before it is bound), so the
+    // frame that updates and then draws with a buffer sees its new contents.
+    void flushPendingBuffer(uint32_t srvId);
 };
 
 } // namespace spyder
