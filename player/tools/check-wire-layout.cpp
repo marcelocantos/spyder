@@ -7,6 +7,7 @@
 
 #include <wire/Protocol.h>
 
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <type_traits>
@@ -43,10 +44,25 @@ int main() {
     CHECK(std::is_trivially_copyable_v<ArmState>);
     CHECK(std::is_trivially_copyable_v<FrameMeta>);
     // v10 (🎯T128.9.1): PlayerCapabilities (SP2K)
-    CHECK(kProtocolVersion == 10);
     CHECK(kPlayerCapsMagic == 0x5350324Bu);
-    CHECK(sizeof(PlayerCapabilities) == 20);
     CHECK(std::is_trivially_copyable_v<PlayerCapabilities>);
+    // v11 (🎯T204.9): caps v2 streamFeatures, SP2H inventory, SP2R resend.
+    CHECK(kProtocolVersion == 11);
+    CHECK(kPlayerCapsVersion == 2);
+    CHECK(sizeof(PlayerCapabilities) == 24);
+    CHECK(offsetof(PlayerCapabilities, streamFeatures) == 20);
+    CHECK(kStreamFeatCompressedBlobs == 1u);
+    CHECK(kStreamFeatBlobInventory == 2u);
+    CHECK(kStreamFeatBlobResend == 4u);
+    CHECK(kBlobInventoryMagic == 0x53503248u);  // "SP2H"
+    CHECK(kBlobResendMagic == 0x53503252u);     // "SP2R"
+    CHECK(sizeof(BlobInventoryHeader) == 12);
+    CHECK(offsetof(BlobInventoryHeader, count) == 8);
+    CHECK(sizeof(BlobResendHeader) == 12);
+    CHECK(offsetof(BlobResendHeader, count) == 8);
+    CHECK(kBlobInventoryFinal == 1u);
+    CHECK(kMaxInventoryHashesPerMessage == 65536u);
+    CHECK(kMaxResendHashesPerMessage == 4096u);
 
     std::printf("check-wire-layout OK "
                 "(MessageHeader=%zu SessionConfig=%zu DeviceInfo=%zu)\n",

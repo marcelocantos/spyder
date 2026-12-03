@@ -100,6 +100,7 @@ add_library(main SHARED
     ${PLAYER_ROOT}/src/SokolSurface_android.cpp
     ${PLAYER_ROOT}/src/VkProbe_android.c
     ${SOKOL_DISPATCH_DIR}/spyder_sokol_dispatch.c
+    ${PLAYER_ROOT}/src/BlobStore.cpp
     ${PLAYER_ROOT}/src/Signal.cpp
     ${PLAYER_ROOT}/src/Resource.cpp
     ${PLAYER_ROOT}/src/FileIO.cpp

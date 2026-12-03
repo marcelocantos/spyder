@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <player/PlayerWireBridge.h>
+#include <player/BlobStore.h>
 #include <player/CmdStream.h>
 #include <player/VideoDecoder.h>
 #include <player/WebSocketClient.h>
@@ -16,11 +17,14 @@
 #include <lz4.h>
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <deque>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -90,6 +94,13 @@ struct PlayerWireBridge::Impl {
 
     PumpStats stats;
 
+    // 🎯T204.9 / 🎯T128.5 — durable content-addressed blob store backing
+    // cmdCache (nullptr when disabled/unavailable). Declared before cmdCache,
+    // which holds a raw pointer to it.
+    std::unique_ptr<DiskBlobStore> blobStore;
+    bool inventorySent = false;
+    // SP2R de-duplication: hash → last request time.
+    std::unordered_map<std::string, std::chrono::steady_clock::time_point> resendAsked;
     // 🎯T128 — content-addressed resource cache for SP2S frames.
     cmdstream::Cache cmdCache;
     // 🎯T256 — ordered full-sokol SP2S packet queue (never drops resource ops).
@@ -129,6 +140,8 @@ struct PlayerWireBridge::Impl {
 PlayerWireBridge::PlayerWireBridge(Config config)
     : i_(std::make_unique<Impl>()) {
     i_->cfg = std::move(config);
+    i_->blobStore = DiskBlobStore::openDefault();
+    i_->cmdCache.setStore(i_->blobStore.get());
 }
 
 PlayerWireBridge::~PlayerWireBridge() = default;
@@ -193,6 +206,10 @@ bool PlayerWireBridge::sendPlayerCapabilities(const wire::PlayerCapabilities& ca
     wire::PlayerCapabilities pc = caps;
     pc.magic = wire::kPlayerCapsMagic;
     if (pc.version == 0) pc.version = wire::kPlayerCapsVersion;
+    // 🎯T204.9: this codec decodes BlobEx/BlobChunkEx and sends SP2R on a
+    // miss; the inventory needs a durable store.
+    pc.streamFeatures |= wire::kStreamFeatCompressedBlobs | wire::kStreamFeatBlobResend;
+    if (i_->blobStore) pc.streamFeatures |= wire::kStreamFeatBlobInventory;
     wire::MessageHeader hdr{};
     hdr.magic = wire::kPlayerCapsMagic;
     hdr.length = sizeof(wire::PlayerCapabilities);
@@ -200,7 +217,57 @@ bool PlayerWireBridge::sendPlayerCapabilities(const wire::PlayerCapabilities& ca
     std::memcpy(msg.data(), &hdr, sizeof(hdr));
     std::memcpy(msg.data() + sizeof(hdr), &pc, sizeof(pc));
     i_->conn->sendBinary(msg.data(), msg.size());
+    // 🎯T204.9: right behind SP2K, tell the server which blobs the durable
+    // store can supply. Once per connection; the server holds the first
+    // frame for the final record, so an empty store sends one empty record.
+    if ((pc.streamFeatures & wire::kStreamFeatBlobInventory) && !i_->inventorySent) {
+        i_->inventorySent = true;
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto hashes = i_->blobStore->inventory();
+        size_t bytes = 0;
+        for (const auto& payload : cmdstream::encodeBlobInventory(hashes)) {
+            wire::MessageHeader ih{wire::kBlobInventoryMagic,
+                                   static_cast<uint32_t>(payload.size())};
+            std::vector<uint8_t> m(sizeof(ih) + payload.size());
+            std::memcpy(m.data(), &ih, sizeof(ih));
+            std::memcpy(m.data() + sizeof(ih), payload.data(), payload.size());
+            i_->conn->sendBinary(m.data(), m.size());
+            bytes += m.size();
+        }
+        SPDLOG_INFO("PlayerWireBridge: SP2H inventory sent ({} blobs, {} MB on disk, "
+                    "{} B on the wire, {} ms)",
+                    hashes.size(), i_->blobStore->totalBytes() / (1024 * 1024), bytes,
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - t0).count());
+    }
     return true;
+}
+
+void PlayerWireBridge::sendBlobResendRequests() {
+    // 🎯T204.9: BlobRefs the cache could not resolve (Reader::decode noted
+    // them). Ask the server to forget + resend; re-ask a hash at most every
+    // 2 s so a wedged stream cannot flood the uplink.
+    auto missing = i_->cmdCache.takeMissing();
+    if (missing.empty() || !i_->conn || !i_->conn->isOpen()) return;
+    const auto now = std::chrono::steady_clock::now();
+    std::vector<cmdstream::Hash> ask;
+    for (const auto& h : missing) {
+        const std::string k(reinterpret_cast<const char*>(h.data()), h.size());
+        auto it = i_->resendAsked.find(k);
+        if (it != i_->resendAsked.end() && now - it->second < std::chrono::seconds(2))
+            continue;
+        i_->resendAsked[k] = now;
+        if (std::find(ask.begin(), ask.end(), h) == ask.end()) ask.push_back(h);
+    }
+    if (ask.empty()) return;
+    const auto payload = cmdstream::encodeBlobResend(ask);
+    wire::MessageHeader hdr{wire::kBlobResendMagic, static_cast<uint32_t>(payload.size())};
+    std::vector<uint8_t> m(sizeof(hdr) + payload.size());
+    std::memcpy(m.data(), &hdr, sizeof(hdr));
+    std::memcpy(m.data() + sizeof(hdr), payload.data(), payload.size());
+    i_->conn->sendBinary(m.data(), m.size());
+    SPDLOG_WARN("PlayerWireBridge: SP2R resend request for {} blob(s) (first {})",
+                ask.size(), cmdstream::hashHex(ask[0]));
 }
 
 bool PlayerWireBridge::sendSafeAreaUpdate(const wire::SafeAreaUpdate& sa) {
@@ -276,6 +343,7 @@ bool PlayerWireBridge::pump() {
     // Android ~0.25 fps); small SP2S sprite-run frames drain in full.
     constexpr size_t kMaxBytesPerPump = 32u * 1024u * 1024u;
     size_t pumpBytes = 0;
+    sendBlobResendRequests();  // misses noted by last tick's replay
     bool haveDisplayFrame = false;
     while (i_->conn->isOpen() && i_->conn->available() > 0 &&
            pumpBytes < kMaxBytesPerPump) {
@@ -413,6 +481,27 @@ bool PlayerWireBridge::pump() {
                         (void)peek.hash();
                         (void)peek.u32(); // totalSize
                         (void)peek.u32(); // offset
+                        const uint32_t sz = peek.u32();
+                        (void)peek.bytes(sz);
+                        isFullSokol = true;
+                        sawBlobOp = true;
+                        continue;
+                    }
+                    if (op == cmdstream::Op::BlobEx) {  // 🎯T204.9
+                        (void)peek.hash();
+                        (void)peek.u8();  // flags
+                        (void)peek.u32(); // rawSize
+                        const uint32_t sz = peek.u32();
+                        (void)peek.bytes(sz);
+                        sawBlobOp = true;
+                        continue;
+                    }
+                    if (op == cmdstream::Op::BlobChunkEx) {
+                        (void)peek.hash();
+                        (void)peek.u8();  // flags
+                        (void)peek.u32(); // totalRawSize
+                        (void)peek.u32(); // rawOffset
+                        (void)peek.u32(); // rawLen
                         const uint32_t sz = peek.u32();
                         (void)peek.bytes(sz);
                         isFullSokol = true;

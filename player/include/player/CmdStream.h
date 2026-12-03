@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -34,6 +35,17 @@ enum class Op : uint16_t {
     Blob = 1,          // hash[16] + u32 size + size bytes (full transfer)
     BlobRef = 2,       // hash[16] only (cache hit — no body)
     BlobChunk = 3,     // hash[16] + u32 totalSize + u32 offset + u32 chunkLen + chunkLen bytes
+    // 🎯T204.9 — only sent to players advertising
+    // wire::kStreamFeatCompressedBlobs. The hash is always over the RAW
+    // (uncompressed) body, so caching and BlobRef are unaffected.
+    // BlobEx: hash[16] + u8 flags (kBlobFlag*) + u32 rawSize + u32 wireSize
+    //         + wireSize bytes (LZ4 block when kBlobFlagLz4, else raw).
+    BlobEx = 4,
+    // BlobChunkEx: hash[16] + u8 flags + u32 totalRawSize + u32 rawOffset
+    //              + u32 rawLen + u32 wireLen + wireLen bytes. Each chunk is
+    //              an independent LZ4 block (or raw) covering
+    //              [rawOffset, rawOffset + rawLen) of the blob.
+    BlobChunkEx = 5,
     // Simplified draw/resource ops for the spike. Full sokol descriptor dump
     // is a later widening; these prove pass-through + cache economics.
     MakeBuffer = 10,   // u32 id, u32 size, u32 usage, Hash data
@@ -104,6 +116,18 @@ enum class Op : uint16_t {
     SgResetStateCache = 74,
 };
 
+// Op::BlobEx / Op::BlobChunkEx flags.
+constexpr uint8_t kBlobFlagLz4 = 1u << 0;      // body is an LZ4 block
+constexpr uint8_t kBlobFlagPersist = 1u << 1;  // asset: worth keeping in a durable cache
+
+// Blobs smaller than this travel raw even to a compression-capable player.
+constexpr size_t kCompressMinBytes = 4096;
+
+// What a blob is for. Assets (resource creation data: images, buffers,
+// shaders) carry kBlobFlagPersist so the player may keep them on disk;
+// transient blobs (per-frame updates, uniforms) never do.
+enum class BlobClass : uint8_t { Transient = 0, Asset = 1 };
+
 // Encoded-image format tag for Op::MakeEncodedImage.
 constexpr uint8_t kEncodedPng = 0;
 constexpr uint8_t kEncodedJpeg = 1;
@@ -157,18 +181,50 @@ std::string hashHex(const Hash&);
 
 // ── Content-addressed cache ───────────────────────────────────────
 
-// In-memory store. Player persists to disk later (T128.5 durable path); for
-// the spike, process lifetime is enough to measure warm reconnect.
+// Durable backing for a player Cache (🎯T204.9 / 🎯T128.5). The player's
+// implementation is DiskBlobStore (<player/BlobStore.h>), an on-disk LRU
+// store; ge's copy of this header defines the same seam. Implementations must be safe to call from the decode
+// thread; slow work (disk writes) belongs on their own thread.
+class BlobStore {
+public:
+    virtual ~BlobStore() = default;
+    // Fill `out` with the raw body of `h` if held (and intact). False if not.
+    virtual bool load(const Hash& h, std::vector<uint8_t>& out) = 0;
+    // Persist a body (persist-flagged blob just received). May drop it.
+    virtual void store(const Hash& h, const std::vector<uint8_t>& bytes) = 0;
+    // `h` was used this session (LRU bookkeeping).
+    virtual void touch(const Hash& h) = 0;
+};
+
+// Content-addressed blob map. The player keeps bodies; the server uses the
+// same type as a presence set ("the player already holds this") via
+// markHeld, without retaining body copies.
 class Cache {
 public:
     bool contains(const Hash& h) const;
     // Returns nullptr if missing.
     const std::vector<uint8_t>* get(const Hash& h) const;
-    // Insert or overwrite. Returns true if this was a new key.
-    bool put(const Hash& h, std::vector<uint8_t> bytes);
+    // Insert or overwrite. Returns true if this was a new key. `persist`
+    // forwards the body to the BlobStore (if any) for durable keeping.
+    bool put(const Hash& h, std::vector<uint8_t> bytes, bool persist = false);
     bool put(const Hash& h, const void* data, size_t n);
+    // Append a chunk of a large blob (Op::BlobChunk). Once offset + chunkLen
+    // reaches totalSize, commits the assembled blob to the cache.
     bool putChunk(const Hash& h, uint32_t totalSize, uint32_t offset,
-                  const void* data, uint32_t chunkLen);
+                  const void* data, uint32_t chunkLen, bool persist = false);
+    // Server-side presence marker: records that the peer holds `h` without
+    // keeping a body. contains() is true afterwards.
+    void markHeld(const Hash& h);
+    // Forget `h` (server: peer reported it lost).
+    void erase(const Hash& h);
+    // Make `h` resident: true if already in memory, else try the BlobStore.
+    bool ensure(const Hash& h);
+    // Attach a durable store (player). Not owned; nullptr detaches.
+    void setStore(BlobStore* store) { store_ = store; }
+    BlobStore* store() const { return store_; }
+    // BlobRef misses recorded by Reader (player → SP2R). Thread-safe.
+    void noteMissing(const Hash& h);
+    std::vector<Hash> takeMissing();
     size_t size() const { return map_.size(); }
     size_t totalBytes() const { return totalBytes_; }
     void clear();
@@ -197,7 +253,30 @@ private:
     std::unordered_map<HashKey, std::vector<uint8_t>, HashKeyHash> map_;
     std::unordered_map<HashKey, std::vector<uint8_t>, HashKeyHash> partials_;
     size_t totalBytes_ = 0;
+    BlobStore* store_ = nullptr;
+    mutable std::mutex missingMu_;
+    std::vector<Hash> missingList_;
 };
+
+// ── Durable-cache handshake payloads (🎯T204.9) ───────────────────
+//
+// Payloads are what follows wire::MessageHeader (see wire::BlobInventoryHeader
+// / wire::BlobResendHeader in <wire/Protocol.h>). Identical in ge
+// (include/ge/CmdStream.h, the server side).
+
+// Split `hashes` into SP2H payloads of at most `maxPerMessage` hashes each;
+// the last carries the final flag. An empty list yields one empty final
+// record. maxPerMessage == 0 uses wire::kMaxInventoryHashesPerMessage.
+std::vector<std::vector<uint8_t>> encodeBlobInventory(std::span<const Hash> hashes,
+                                                      size_t maxPerMessage = 0);
+// Parse one SP2H payload, APPENDING its hashes to `out`. False if malformed.
+bool parseBlobInventory(const uint8_t* payload, size_t len,
+                        std::vector<Hash>& out, bool& isFinal);
+// SP2R payload for up to wire::kMaxResendHashesPerMessage hashes (excess
+// dropped — the cold frame that answers it re-sends everything missing).
+std::vector<uint8_t> encodeBlobResend(std::span<const Hash> hashes);
+bool parseBlobResend(const uint8_t* payload, size_t len, std::vector<Hash>& out);
+
 
 // ── Writer ────────────────────────────────────────────────────────
 
@@ -216,7 +295,10 @@ public:
     // the peer already has this content. On the server, pass the player's
     // known-cache (or nullptr to always send full on first Writer lifetime
     // and track via internal sent_ set).
-    Hash emitBlob(const void* data, size_t n);
+    // The player never sends SP2S to a peer; this copy writes the legacy
+    // Blob op only (tests/tools). `cls` is accepted for parity with ge.
+    Hash emitBlob(const void* data, size_t n,
+                  BlobClass cls = BlobClass::Transient);
 
     void makeBuffer(uint32_t id, uint32_t size, uint32_t usage, const void* data, size_t n);
     void makeImage(uint32_t id, uint16_t w, uint16_t h, uint32_t pixelFormat,
@@ -317,7 +399,11 @@ public:
         bool remain() const { return ok && p < end; }
     };
 
-    // Decode every op. For Blob: insert into cache. For BlobRef: require hit.
+    // Decode every op. For Blob: insert into cache. For BlobRef: require hit
+    // (Cache::ensure — memory, then the BlobStore); a miss is recorded with
+    // Cache::noteMissing and aborts the decode. BlobEx / BlobChunkEx are
+    // decompressed into the cache and reach the visitor as Op::Blob /
+    // Op::BlobChunk with an empty cursor, so visitors need no new cases.
     // Visitor returns false to abort.
     bool decode(std::span<const uint8_t> payload,
                 bool (*visit)(Op op, Cursor& c, void* user),
@@ -329,12 +415,16 @@ public:
         size_t refBlobCount = 0;
         size_t cacheMisses = 0;
         size_t opCount = 0;
+        size_t wireBlobBytes = 0;  // body bytes as received (compressed size)
+        size_t storeHits = 0;      // BlobRefs satisfied from the BlobStore
     };
     Stats stats() const { return stats_; }
     void resetStats() { stats_ = {}; }
+    const std::vector<Hash>& missing() const { return missing_; }
 
 private:
     Cache* cache_ = nullptr;
+    std::vector<Hash> missing_;
     Stats stats_{};
 };
 

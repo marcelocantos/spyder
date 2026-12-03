@@ -87,7 +87,13 @@ public:
 
     // 🎯T128.9.1: Send versioned PlayerCapabilities (SP2K) immediately after
     // DeviceInfo (transports, sokol backend, shader formats, texture formats).
+    // 🎯T204.9: also ORs in the codec's streamFeatures and, once per
+    // connection, follows SP2K with the durable blob store's SP2H inventory.
     bool sendPlayerCapabilities(const wire::PlayerCapabilities&);
+
+    // 🎯T204.9: send SP2R for BlobRefs the cache could not resolve (called
+    // from pump(); public for tests and callers that replay off-pump).
+    void sendBlobResendRequests();
 
     // Mid-session SessionConfig from the server (transport change, or a
     // seat-promotion re-handshake — 🎯T156.3). The player answers a

@@ -65,6 +65,7 @@ CXX_SRC = \
 	$(PLAYER_ROOT)/src/PlayerWireBridge.cpp \
 	$(PLAYER_ROOT)/src/WebSocketClient.cpp \
 	$(PLAYER_ROOT)/src/CmdStream.cpp \
+	$(PLAYER_ROOT)/src/BlobStore.cpp \
 	$(PLAYER_ROOT)/src/CmdStreamSg.cpp \
 	$(PLAYER_ROOT)/src/SokolReplay.cpp \
 	$(PLAYER_ROOT)/src/SokolVideoQuad.cpp \
@@ -101,7 +102,7 @@ MM_OBJ  = $(patsubst $(PLAYER_ROOT)/%.mm,$(BUILD_DIR)/%.o,$(MM_SRC))
 C_OBJ   = $(patsubst $(PLAYER_ROOT)/%.c,$(BUILD_DIR)/%.o,$(C_SRC))
 OBJS    = $(CXX_OBJ) $(MM_OBJ) $(C_OBJ)
 
-.PHONY: all player clean check-wire web check-wire-web
+.PHONY: all player clean check-wire check-blobstore web check-wire-web
 
 all: player
 
@@ -128,6 +129,7 @@ WEB_CXX_SRC = \
 	$(PLAYER_ROOT)/src/VideoDecoder_web.cpp \
 	$(PLAYER_ROOT)/src/FontLoader_web.cpp \
 	$(PLAYER_ROOT)/src/CmdStream.cpp \
+	$(PLAYER_ROOT)/src/BlobStore.cpp \
 	$(PLAYER_ROOT)/src/Signal.cpp \
 	$(PLAYER_ROOT)/src/Resource.cpp \
 	$(PLAYER_ROOT)/src/FileIO.cpp \
@@ -204,6 +206,16 @@ check-wire: tools/check-wire-layout.cpp include/wire/Protocol.h
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(DEFS) tools/check-wire-layout.cpp -o $(BUILD_DIR)/check-wire-layout
 	$(BUILD_DIR)/check-wire-layout
+
+# Blob codec + durable cache oracle (ge 🎯T204.9 / 🎯T128.5).
+check-blobstore: tools/check-blobstore.cpp src/BlobStore.cpp src/CmdStream.cpp \
+		include/player/BlobStore.h include/player/CmdStream.h include/wire/Protocol.h \
+		$(BUILD_DIR)/vendor/src/lz4.o
+	@mkdir -p $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(DEFS) tools/check-blobstore.cpp src/BlobStore.cpp \
+	    src/CmdStream.cpp $(BUILD_DIR)/vendor/src/lz4.o $(SDL_LIBS) $(FRAMEWORKS) \
+	    -o $(BUILD_DIR)/check-blobstore
+	$(BUILD_DIR)/check-blobstore
 
 $(PLAYER): $(OBJS)
 	@mkdir -p $(dir $@)

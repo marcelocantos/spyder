@@ -37,6 +37,8 @@ constexpr uint32_t kSessionConfigMagic  = 0x53503243;  // "SP2C" — server → 
 constexpr uint32_t kArmStateMagic       = 0x53503241;  // "SP2A" — server → primary glass: AccelSynth arm state (🎯T158)
 constexpr uint32_t kFrameMetaMagic      = 0x53503246;  // "SP2F" — server → player: per-frame emit metadata (🎯T159)
 constexpr uint32_t kPlayerCapsMagic     = 0x5350324B;  // "SP2K" — player → server: graphics/transport capability record (🎯T128.9.1)
+constexpr uint32_t kBlobInventoryMagic  = 0x53503248;  // "SP2H" — player → server: content hashes the player's durable cache holds (🎯T204.9)
+constexpr uint32_t kBlobResendMagic     = 0x53503252;  // "SP2R" — player → server: BlobRef misses to resend (🎯T204.9)
 
 // 🎯T158: server → primary glass. The server owns AccelSynth and its arm
 // policy; the glass follows this signal for relative-mouse delivery only
@@ -64,7 +66,12 @@ struct FrameMeta {
 //     telemetry). Both optional: pre-v9 peers simply never see/send them.
 // v10: SP2K PlayerCapabilities (transports, sokol backend, shader formats,
 //      texture formats; 🎯T128.9.1).
-constexpr uint16_t kProtocolVersion = 10;
+// v11: PlayerCapabilities v2 (streamFeatures), SP2S BlobEx / BlobChunkEx
+//      (LZ4-compressed blob bodies + persist hint), SP2H blob inventory,
+//      SP2R blob resend request (🎯T204.9). All gated on streamFeatures:
+//      a server never emits BlobEx to, nor expects SP2H/SP2R from, a player
+//      that did not advertise the matching bit.
+constexpr uint16_t kProtocolVersion = 11;
 constexpr size_t   kMaxMessageSize = 512 * 1024 * 1024;  // 512MB (matches ged/bridge.go)
 
 // DeviceInfo.capabilities bits (player → server).
@@ -104,7 +111,18 @@ constexpr uint32_t kTexFmtAstc  = 1u << 0;  // ASTC 4x4 RGBA
 constexpr uint32_t kTexFmtEtc2  = 1u << 1;  // ETC2 RGBA8
 constexpr uint32_t kTexFmtEacR11 = 1u << 2; // EAC R11 (TilePyramid SDF)
 
-constexpr uint16_t kPlayerCapsVersion = 1;
+// PlayerCapabilities.streamFeatures bitmask (caps v2+, 🎯T204.9).
+// Player decodes SP2S Op::BlobEx / Op::BlobChunkEx (LZ4 bodies, flags byte).
+constexpr uint32_t kStreamFeatCompressedBlobs = 1u << 0;
+// Player sends SP2H BlobInventory record(s) right after SP2K; the last one
+// carries kBlobInventoryFinal. The server holds the first frame for it.
+constexpr uint32_t kStreamFeatBlobInventory   = 1u << 1;
+// Player sends SP2R on a BlobRef cache miss; the server forgets those hashes
+// and re-emits a cold frame (full bodies for the forgotten hashes).
+constexpr uint32_t kStreamFeatBlobResend      = 1u << 2;
+
+// v2 adds streamFeatures (🎯T204.9).
+constexpr uint16_t kPlayerCapsVersion = 2;
 
 // Sent by player immediately after DeviceInfo (🎯T128.9.1).
 // Versioned, trivially copyable; server tolerates short/older payloads and
@@ -117,6 +135,40 @@ struct PlayerCapabilities {
     uint32_t transports = 0;      // kTransportBit*
     uint32_t shaderFormats = 0;   // kShaderFmt*
     uint32_t textureFormats = 0;  // kTexFmt*
+    // v2+: kStreamFeat*. A v1 record (20 bytes) parses as 0.
+    uint32_t streamFeatures = 0;
+};
+
+// ── Durable blob cache handshake (🎯T204.9) ──────────────────────────
+//
+// SP2H (player → server, after SP2K): the 16-byte content hashes
+// (cmdstream::Hash, over the UNCOMPRESSED body) the player can supply
+// from its durable cache. Payload = BlobInventoryHeader + count × 16 bytes.
+// A large inventory spans several messages; the last has kBlobInventoryFinal.
+// An empty cache sends one final record with count 0. The server treats the
+// listed hashes as already held, so it sends BlobRef instead of the body.
+constexpr uint16_t kBlobInventoryVersion = 1;
+constexpr uint16_t kBlobInventoryFinal = 1u << 0;
+constexpr uint32_t kMaxInventoryHashesPerMessage = 65536;  // 1 MB of hashes
+
+struct BlobInventoryHeader {
+    uint32_t magic = kBlobInventoryMagic;
+    uint16_t version = kBlobInventoryVersion;
+    uint16_t flags = 0;      // kBlobInventory*
+    uint32_t count = 0;      // hashes following this header
+};
+
+// SP2R (player → server): hashes a BlobRef named that the player could not
+// supply (evicted, lost, corrupt). The server drops them from its held set
+// and forces a cold frame, which re-sends their bodies.
+constexpr uint16_t kBlobResendVersion = 1;
+constexpr uint32_t kMaxResendHashesPerMessage = 4096;
+
+struct BlobResendHeader {
+    uint32_t magic = kBlobResendMagic;
+    uint16_t version = kBlobResendVersion;
+    uint16_t _pad = 0;
+    uint32_t count = 0;      // hashes following this header
 };
 
 // SessionConfig.transport (server → player): selected rung after intersection.
@@ -190,7 +242,7 @@ struct AspectLock {
 // chrome policy).
 //
 // Handshake order (invariant):
-//   1. SessionHostConfig in spyder::run is fixed at process start (seed).
+//   1. SessionHostConfig in ge::run is fixed at process start (seed).
 //   2. SessionConfig is the first app payload on the wire (server → player).
 //   3. Player applies it fully, then measures DeviceInfo once from the
 //      configured surface. Safe rects are not computed before step 2/3.
@@ -245,5 +297,17 @@ struct MessageHeader {
     uint32_t magic;
     uint32_t length;  // Payload length in bytes
 };
+
+// Layout oracles — spyder player has a matching client header
+// (player/include/wire/Protocol.h). Protocol-only coupling: keep
+// magics and sizes identical when either side changes the wire.
+static_assert(sizeof(MessageHeader) == 8, "wire MessageHeader is 8 bytes");
+static_assert(kVideoStreamMagic == 0x53503256u, "SP2V");
+static_assert(kSdlEventMagic == 0x53503249u, "SP2I");
+static_assert(sizeof(PlayerCapabilities) == 24, "SP2K v2 is 24 bytes");
+static_assert(sizeof(BlobInventoryHeader) == 12, "SP2H header is 12 bytes");
+static_assert(sizeof(BlobResendHeader) == 12, "SP2R header is 12 bytes");
+static_assert(kBlobInventoryMagic == 0x53503248u, "SP2H");
+static_assert(kBlobResendMagic == 0x53503252u, "SP2R");
 
 } // namespace wire
