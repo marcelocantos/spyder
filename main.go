@@ -31,6 +31,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/inventory"
 	"github.com/marcelocantos/spyder/internal/listenaddr"
 	"github.com/marcelocantos/spyder/internal/paths"
+	"github.com/marcelocantos/spyder/internal/pigeonback"
 	"github.com/marcelocantos/spyder/internal/reservations"
 	"github.com/marcelocantos/spyder/internal/runs"
 	"github.com/marcelocantos/spyder/internal/scriptlib"
@@ -108,9 +109,11 @@ Device tools (proxy to a running daemon; see SPYDER_DAEMON_URL):
   verify-answer Answer the in-flight human_gate on a run
   verify-dismiss Remove a finished run you created from the Verify dashboard
   verify-report Full run report with owner reviews as one JSON document
+  pair          Bind a stream player over pigeon (QR + token, 6-digit code; --auto-confirm)
+  pairings      List players bound over pigeon (--revoke PEER_ID)
 
 Serve:
-  spyder serve [--addr :3030]
+  spyder serve [--addr :3030] [--pigeon-relay URL] [--pigeon-relay-ca FILE]
 
   SPYDER_DATA_DIR overrides Spyder state (default ~/.spyder), without
   changing HOME or device authentication keys.
@@ -126,6 +129,13 @@ Serve:
     claude mcp add --scope user --transport http spyder http://localhost:3030/mcp
 
   The same listener exposes REST at http://<host>/api/v1/<tool> (POST JSON).
+
+  Pigeon (🎯T93.2): the daemon also registers with a pigeon relay so a
+  player bound once (spyder pair) can play any stream server on this
+  machine from anywhere. --pigeon-relay, then SPYDER_PIGEON_RELAY, then
+  https://carrier-pigeon.fly.dev; an empty value disables pigeon.
+  --pigeon-relay-ca / SPYDER_PIGEON_RELAY_CA trusts a private relay's
+  certificate. An unreachable relay is retried and never stops serve.
 
 Run:
   spyder run [--device <alias> | --on PREDICATE] [--timeout DURATION]
@@ -202,18 +212,75 @@ func runServe(args []string) {
 	if err := exitlog.InstallCrashOutput(version); err != nil {
 		fmt.Fprintf(os.Stderr, "serve: exit log unavailable: %v\n", err)
 	}
+	args, pigeonCfg, err := parsePigeonFlags(args, os.LookupEnv)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		exitlog.Record(2, err.Error())
+		os.Exit(2)
+	}
 	addr, explicit, err := parseServeAddr(args, os.Getenv("SPYDER_ADDR"), listenaddr.Load(paths.ListenAddrPath()))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		exitlog.Record(2, err.Error())
 		os.Exit(2)
 	}
-	if err := daemon.Start(daemon.Config{Addr: addr, Version: version, ExplicitAddr: explicit, SuperviseAgents: true}); err != nil {
+	if err := daemon.Start(daemon.Config{
+		Addr: addr, Version: version, ExplicitAddr: explicit, SuperviseAgents: true,
+		PigeonRelay: pigeonCfg.relay, PigeonRelayCA: pigeonCfg.ca,
+	}); err != nil {
 		fmt.Fprintf(os.Stderr, "serve: %v\n", err)
 		exitlog.Record(1, "serve: "+err.Error())
 		os.Exit(1)
 	}
 	exitlog.Record(0, "serve: clean shutdown")
+}
+
+// pigeonServeConfig is the pigeon part of `spyder serve` (🎯T93.2).
+type pigeonServeConfig struct {
+	relay string // "" disables the pigeon path
+	ca    string // optional PEM file to trust for the relay
+}
+
+// Environment overrides for the pigeon relay (🎯T93.2).
+const (
+	pigeonRelayEnv   = "SPYDER_PIGEON_RELAY"
+	pigeonRelayCAEnv = "SPYDER_PIGEON_RELAY_CA"
+)
+
+// parsePigeonFlags removes --pigeon-relay / --pigeon-relay-ca from args and
+// resolves the relay: the flag, then SPYDER_PIGEON_RELAY (set but empty
+// disables pigeon), then the public relay.
+func parsePigeonFlags(args []string, lookupEnv func(string) (string, bool)) ([]string, pigeonServeConfig, error) {
+	var rest []string
+	var cfg pigeonServeConfig
+	relaySet, caSet := false, false
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--pigeon-relay", "--pigeon-relay-ca":
+			if i+1 >= len(args) {
+				return nil, cfg, fmt.Errorf("serve: %s requires a value (\"\" disables pigeon)", args[i])
+			}
+			if args[i] == "--pigeon-relay" {
+				cfg.relay, relaySet = args[i+1], true
+			} else {
+				cfg.ca, caSet = args[i+1], true
+			}
+			i++
+		default:
+			rest = append(rest, args[i])
+		}
+	}
+	if !relaySet {
+		if v, ok := lookupEnv(pigeonRelayEnv); ok {
+			cfg.relay = v
+		} else {
+			cfg.relay = pigeonback.DefaultRelayURL
+		}
+	}
+	if !caSet {
+		cfg.ca, _ = lookupEnv(pigeonRelayCAEnv)
+	}
+	return rest, cfg, nil
 }
 
 // parseServeAddr resolves the HTTP bind: --addr, then env (SPYDER_ADDR),

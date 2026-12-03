@@ -33,6 +33,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/logcapture"
 	"github.com/marcelocantos/spyder/internal/network"
 	"github.com/marcelocantos/spyder/internal/notify"
+	"github.com/marcelocantos/spyder/internal/pigeonback"
 	"github.com/marcelocantos/spyder/internal/recording"
 	"github.com/marcelocantos/spyder/internal/reservations"
 	"github.com/marcelocantos/spyder/internal/runs"
@@ -98,6 +99,7 @@ type Handler struct {
 	pool              selector.PoolResolver    // optional hook for 🎯T23 fuzzy selector
 	poolMgr           PoolManager              // optional hook for 🎯T24 pool management
 	health            *health.Supervisor       // live health model + subprocess supervisor (🎯T90)
+	pigeon            *pigeonback.Backend      // pigeon player binding (🎯T93.2); nil = disabled
 
 	// networkByDevice maps a normalised device reference to the most
 	// recently applied network profile for that device. Cleared when
@@ -915,6 +917,8 @@ func (h *Handler) contextHandlers() map[string]contextToolFunc {
 		"system_alert_tap":   h.handleSystemAlertTapContext,
 		"wait_app_session":   h.handleWaitAppSessionContext,
 		"sim_acquire":        h.handleSimAcquireContext,
+		"pair_status":        h.handlePairStatusContext,
+		"pair_player":        h.handlePairPlayerContext,
 		"sim_release":        h.handleSimReleaseContext,
 		"sim_leases":         h.handleSimLeasesContext,
 		"sim_inventory":      h.handleSimInventoryContext,
@@ -955,6 +959,12 @@ func (h *Handler) toolHandlers() map[string]toolFunc {
 		"release":                h.handleRelease,
 		"renew":                  h.handleRenew,
 		"reservations":           h.handleReservations,
+		// --- pigeon player binding (🎯T93.2) ---
+		"pair_player":    h.handlePairPlayer,
+		"pair_status":    h.handlePairStatus,
+		"pair_confirm":   h.handlePairConfirm,
+		"pairings":       h.handlePairings,
+		"pairing_revoke": h.handlePairingRevoke,
 		// --- reservation observability (🎯T116) ---
 		"reservation_status": h.handleReservationStatus,
 		"runs_list":          h.handleRunsList,
@@ -1113,6 +1123,7 @@ func legacyDefinitions() []mcpgo.Tool {
 	defs = append(defs, agentDefinitions()...)
 	defs = append(defs, notificationDefinitions()...)
 	defs = append(defs, simLeaseDefinitions()...)
+	defs = append(defs, pigeonDefinitions()...)
 	return append(defs, verifyDefinitions()...)
 }
 

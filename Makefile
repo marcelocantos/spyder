@@ -1,4 +1,4 @@
-.PHONY: bullseye pre-release build test test-live-session-cancel test-live-process-cancel test-report test-integration vet fmt-check clean player player-web check-wire alert-runner permission-fixture permission-fixture-check sign release-dist release-tap release
+.PHONY: bullseye pre-release build test test-live-session-cancel test-live-process-cancel test-report pigeon-relay-test test-integration vet fmt-check clean player player-web check-wire alert-runner permission-fixture permission-fixture-check sign release-dist release-tap release
 
 build: bin/spyder bin/ios bin/spyder-killusbmuxd
 
@@ -104,6 +104,16 @@ GOIOS_GUARD_PKGS := github.com/danielpaulus/go-ios/ios/installationproxy
 test:
 	CGO_ENABLED=1 go test ./... $(GOIOS_GUARD_PKGS)
 	@if [ "$(uname -s)" = Darwin ]; then $(MAKE) check-wire; fi
+	@$(MAKE) pigeon-relay-test
+
+# 🎯T93.2: the pigeon backend (pairing, catalogue, fragmented wire) against
+# the real pigeon relay binary, built from the pigeon module spyder links.
+pigeon-relay-test:
+	@mkdir -p bin
+	cd "$$(go list -m -f '{{.Dir}}' github.com/marcelocantos/pigeon)" && \
+	  GOWORK=off CGO_ENABLED=1 go build -o "$(CURDIR)/bin/pigeon-relay" ./cmd/pigeon
+	SPYDER_PIGEON_RELAY_BIN="$(CURDIR)/bin/pigeon-relay" CGO_ENABLED=1 \
+	  go test -count=1 -run '^TestAgainstRelayBinary$$' ./internal/pigeonback
 
 vet:
 	CGO_ENABLED=1 go vet ./...
@@ -132,6 +142,7 @@ bullseye:
 	@go build -mod=mod -o bin/ios github.com/danielpaulus/go-ios && echo "✓ build ios"
 	@CGO_ENABLED=1 go test ./... $(GOIOS_GUARD_PKGS) && echo "✓ tests"
 	@if [ "$(uname -s)" = Darwin ]; then $(MAKE) check-wire && echo "✓ check-wire"; fi
+	@$(MAKE) -s pigeon-relay-test >/dev/null && echo "✓ pigeon relay"
 	@dirty=$$(git status --porcelain | grep -vE 'bullseye\.yaml$$' || true); \
 	if [ -z "$$dirty" ]; then echo "✓ working tree clean"; \
 	else \

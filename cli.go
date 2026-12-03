@@ -105,6 +105,8 @@ func init() {
 		{"verify-dismiss", "spyder verify-dismiss --run ID [--as OWNER]", runVerifyDismiss},
 		{"verify-report", "spyder verify-report --run ID", runVerifyReport},
 		{"verify-status", "spyder verify-status [--json]", runVerifyStatus},
+		{"pair", "spyder pair [--auto-confirm] [--json]  (bind a stream player over pigeon: QR + token, then the 6-digit code)", runPair},
+		{"pairings", "spyder pairings [--revoke PEER_ID] [--json]  (players bound over pigeon)", runPairings},
 	}
 }
 
