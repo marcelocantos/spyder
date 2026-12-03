@@ -164,3 +164,81 @@ owner opt-in** for wireless/LAN playtesting. Note the exposure: spyder's stream
 relay and `/api/v1/` / `/mcp` endpoints on `:3030` are unauthenticated on the
 local network, so only bind off loopback on a trusted private LAN. Nothing in
 the device matrix or `launch_player` requires a LAN bind.
+
+## Pigeon path: bind once, play any server (🎯T93.2)
+
+The daemon is also a [pigeon](https://github.com/marcelocantos/pigeon)
+backend (`internal/pigeonback`). A player pairs with the daemon once and
+can then play every stream server registered with it, from anywhere.
+Pigeon carries only player ↔ spyder. Game servers keep dialling the
+loopback relay (`/ws/server`), and spyder's HTTP listener stays on
+loopback.
+
+```
+player ──pigeon (relay or LAN QUIC, E2E encrypted)──▶ spyder ──loopback WS──▶ ge server
+```
+
+**State.** `~/.spyder/pigeon/identity.json` holds the daemon's long-term
+static key; the relay instance ID derives from it, so it is stable across
+restarts. `~/.spyder/pigeon/bindings.json` (0600) holds one pigeon v2
+pairing record per bound player, keyed by the player's instance ID.
+
+**Relay.** `--pigeon-relay URL`, then `SPYDER_PIGEON_RELAY`, then
+`https://carrier-pigeon.fly.dev`. An empty value disables pigeon.
+`--pigeon-relay-ca` / `SPYDER_PIGEON_RELAY_CA` names a PEM file to trust
+for a private relay. Registration failures are logged and retried with
+backoff (1 s doubling to 60 s); they never stop the daemon. If the listen
+pool stays empty for about 30 s, the daemon registers again. A
+`pigeon.NewLANServer` is passed to `Register`, so a co-located player that
+sets `PreferLAN` moves to a direct QUIC path.
+
+**Pairing.** `spyder pair` (verbs `pair_player`, `pair_status`,
+`pair_confirm`) mints a single-use token that lasts 5 minutes and prints
+it as a terminal QR code and as text. Once the player's handshake
+completes, both sides show pigeon's 6-digit code and the operator answers
+y/N. `spyder pair --auto-confirm` (`pair_player auto_confirm=true`)
+accepts the code without a human. Use it only when spyder delivered the
+token itself to a device it controls, for example over USB.
+`spyder pairings` lists the bindings with their live session counts, and
+`spyder pairings --revoke <peer_id>` (`pairing_revoke`) unbinds a player
+and ends its sessions.
+
+**Streams.** The player opens every stream; these names are the contract
+with the player side (🎯T93.3):
+
+| Stream | Content |
+|---|---|
+| `catalog` | spyder sends `{"v":1,"servers":[{"name":…,"orientation":…,"transports":[…]}]}` at once and again whenever the set of registered servers, or one of their hello fields, changes. `orientation` and `transports` are omitted when the server's sideband hello does not carry them. The player sends nothing; it closes the stream to stop. |
+| `wire/<server>` | The player's wire to `<server>`, bridged into the relay exactly as `/ws/wire?name=<server>` is: the same session allocation, `player_attached` / `player_detached`, per-session server instances and teardown. Players show up in `/stream/sessions` with `player_remote` set to `pigeon:<peer>` and path class `pigeon`. |
+
+Stream names are limited to 64 bytes, so a server whose name is longer
+than 59 bytes is listed in the catalogue but has no wire. A `wire/` stream
+for a server that is not registered is reset.
+
+**Wire framing.** Each wire message (one WebSocket binary message on the
+loopback hop) travels as one or more pigeon stream messages. The same
+framing is used in both directions:
+
+```
+byte 0    flags: bit 0 = FINAL (last fragment of this wire message);
+          bits 1-7 reserved (send 0, ignore on receipt)
+byte 1..  payload (may be empty)
+```
+
+The receiver concatenates the payloads up to and including the FINAL
+fragment. One pigeon record holds at most `cwire.MaxRecordPlaintext` =
+1 MiB − 17 bytes, so a fragment carries at most 1 MiB − 18 bytes of
+payload (`pigeonback.MaxFragmentPayload`). Receivers accept fragments of
+any size and cap a reassembled message at 16 MiB, the loopback relay's
+WebSocket read limit. The message type is not carried: every message
+arrives as binary. The player closes its wire with CloseWrite; spyder then
+detaches the session and closes its side. When the server goes away,
+spyder ends the player's stream.
+
+**Tests.** `internal/pigeonback` covers pairing with manual confirm, auto
+confirm and reject; bindings surviving a restart; revoke; the catalogue
+pushed on change; and wire messages larger than 1 MiB fragmented and
+reassembled in both directions. These run against an in-process pigeon
+relay. `make pigeon-relay-test` builds the real `pigeon` relay binary from
+the linked module and runs the same flow through it. It is part of
+`make test` and of the `pigeon-relay` tier in `make test-report`.

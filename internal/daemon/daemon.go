@@ -7,6 +7,8 @@ package daemon
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -39,6 +41,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/memguard"
 	"github.com/marcelocantos/spyder/internal/notify"
 	"github.com/marcelocantos/spyder/internal/paths"
+	"github.com/marcelocantos/spyder/internal/pigeonback"
 	"github.com/marcelocantos/spyder/internal/playerweb"
 	"github.com/marcelocantos/spyder/internal/pool"
 	"github.com/marcelocantos/spyder/internal/poolstore"
@@ -65,6 +68,17 @@ type Config struct {
 	Version         string // emitted in serverInfo
 	TunneldAddr     string // Deprecated: tunneld is no longer used; field retained for backward compat.
 	SuperviseAgents bool   // production serve only: own one XCTest agent per tethered iOS device (🎯T163). Unit tests leave this false so Run does not launch a runner.
+
+	// PigeonRelay is the pigeon relay players bind through (🎯T93.2); ""
+	// disables the pigeon path. `spyder serve` defaults it to
+	// pigeonback.DefaultRelayURL; tests leave it empty.
+	PigeonRelay string
+	// PigeonRelayCA is an optional PEM file of certificates to trust for
+	// a private relay (otherwise the system roots).
+	PigeonRelayCA string
+	// PigeonStateDir overrides where the pigeon identity and bindings
+	// live (default paths.PigeonDir()).
+	PigeonStateDir string
 }
 
 // agentTickInterval is how often the production daemon health-checks
@@ -206,6 +220,14 @@ func Run(ctx context.Context, cfg Config) error {
 		if ownTunnel {
 			go mcpHandler.Health().Supervise(tunnelCtx, tunnelSup, tunnelHealthPolicy, tunnelHealthInterval)
 		}
+	}
+	// 🎯T93.2: register with the pigeon relay so bound players can reach
+	// this daemon's stream servers. Relay failures are logged and retried;
+	// they never stop the daemon.
+	if pb := mcpHandler.Pigeon(); pb != nil {
+		pigeonDone := make(chan struct{})
+		go func() { pb.Run(ctx); close(pigeonDone) }()
+		defer func() { pb.Close(); <-pigeonDone }()
 	}
 	// 🎯T99.5: SIGQUIT dumps goroutines under ~/.spyder/ without dying.
 	startDiagnostics()
@@ -510,8 +532,39 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 	// 🎯T100.3: launch_player needs the catalogue + listen port for STREAM_ADDR.
 	if handler != nil {
 		handler.SetStreamRelay(relay, spydermcpParseListenPort(cfg.Addr))
+		// 🎯T93.2: players bound over pigeon reach the same relay.
+		if pb := buildPigeon(cfg, relay); pb != nil {
+			handler.SetPigeon(pb)
+		}
 	}
 	return mux, resvStore, handler, logCapMgr, appChanMgr
+}
+
+// buildPigeon creates the pigeon backend (🎯T93.2), or nil when its state
+// cannot be loaded. A disabled relay still yields a backend so stored
+// bindings can be listed and revoked.
+func buildPigeon(cfg Config, relay *streamrelay.Relay) *pigeonback.Backend {
+	dir := cfg.PigeonStateDir
+	if dir == "" {
+		dir = paths.PigeonDir()
+	}
+	pcfg := pigeonback.Config{StreamRelay: relay, StateDir: dir, RelayURL: cfg.PigeonRelay, LAN: true}
+	if cfg.PigeonRelay != "" && cfg.PigeonRelayCA != "" {
+		pem, err := os.ReadFile(cfg.PigeonRelayCA)
+		pool := x509.NewCertPool()
+		if err != nil || !pool.AppendCertsFromPEM(pem) {
+			slog.Error("pigeon: cannot load relay CA; pigeon disabled", "path", cfg.PigeonRelayCA, "error", err)
+			pcfg.RelayURL = ""
+		} else {
+			pcfg.TLS = &tls.Config{RootCAs: pool}
+		}
+	}
+	pb, err := pigeonback.New(pcfg)
+	if err != nil {
+		slog.Error("pigeon: backend unavailable", "state_dir", dir, "error", err)
+		return nil
+	}
+	return pb
 }
 
 // spydermcpParseListenPort is a tiny local helper so daemon does not import

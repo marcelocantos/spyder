@@ -63,6 +63,8 @@ var toolDeadlineByName = func() map[string]func() time.Duration {
 	add(func() time.Duration { return DeadlineSystemAlertTap }, "system_alert_tap")
 	add(func() time.Duration { return 5 * time.Minute }, "agent_ensure")
 	add(func() time.Duration { return DeadlineDeviceOp }, "system_alert")
+	// pair_player dials the pigeon relay, retrying stalled dials (🎯T93.2).
+	add(func() time.Duration { return DeadlineDeviceOp }, "pair_player")
 	add(func() time.Duration { return DeadlineFastRead },
 		"verify_status", "verify_answer", "verify_abort", "verify_dismiss", "verify_detail",
 		"verify_review", "verify_report", "verify_now")
@@ -75,6 +77,7 @@ var toolDeadlineByName = func() map[string]func() time.Duration {
 		"notify_when_connected", "notifications", "notification_cancel",
 		"notification_subscribe", "notification_events", "event_publish",
 		"reservations", "runs_list", "runs_show",
+		"pair_status", "pair_confirm", "pairings", "pairing_revoke",
 		"app_channel_list", "app_channel_diagnose", "agent_status")
 	add(func() time.Duration { return DeadlineDeviceOp },
 		"screenshot", "launch_app", "terminate_app", "uninstall_app",

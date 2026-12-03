@@ -110,3 +110,9 @@ func CapturesBase() string {
 func CaptureDir(id string) string {
 	return filepath.Join(CapturesBase(), filepath.Base(id))
 }
+
+// PigeonDir holds the daemon's pigeon backend state (~/.spyder/pigeon):
+// its long-term identity and the bound players' pairing records (🎯T93.2).
+func PigeonDir() string {
+	return filepath.Join(Base(), "pigeon")
+}
