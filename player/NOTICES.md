@@ -37,6 +37,34 @@ which lets users rebuild and relink a modified FFmpeg.
 
 ## Vendored libraries
 
+### pigeon C core (🎯T93.3)
+- Source: https://github.com/marcelocantos/pigeon `c/include`, `c/src`,
+  copied into `vendor/pigeon/` (revision in `vendor/pigeon/VERSION`)
+- Licence: Apache-2.0
+- Copyright: © 2026 Marcelo Cantos.
+- Notice: Licence text `vendor/pigeon/LICENSE`.
+
+### libsodium
+- Source: https://github.com/jedisct1/libsodium (submodule at
+  `vendor/github.com/jedisct1/libsodium`; built by `vendor/pigeon/build-deps.sh`)
+- Licence: ISC
+- Copyright: © 2013–2025 Frank Denis.
+- Notice: See `vendor/github.com/jedisct1/libsodium/LICENSE`.
+
+### quictls (OpenSSL with QUIC)
+- Source: https://github.com/quictls/openssl (submodule at
+  `vendor/github.com/quictls/openssl`; built by `vendor/pigeon/build-deps.sh`)
+- Licence: Apache-2.0
+- Copyright: © 1998–2024 The OpenSSL Project Authors.
+- Notice: See `vendor/github.com/quictls/openssl/LICENSE.txt`.
+
+### ngtcp2
+- Source: https://github.com/ngtcp2/ngtcp2 (submodule at
+  `vendor/github.com/ngtcp2/ngtcp2`; built by `vendor/pigeon/build-deps.sh`)
+- Licence: MIT
+- Copyright: © 2016 ngtcp2 contributors.
+- Notice: See `vendor/github.com/ngtcp2/ngtcp2/COPYING`.
+
 ### FFmpeg
 - Source: https://github.com/FFmpeg/FFmpeg (full source vendored at
   `vendor/github.com/FFmpeg/FFmpeg`; prebuilt subset at `vendor/ffmpeg/`)

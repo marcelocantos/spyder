@@ -3,6 +3,8 @@
     android:installLocation="auto">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 🎯T93.3: Android 17 local-network protection; pigeon dials a LAN relay. -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
     <uses-feature android:glEsVersion="0x00020000" />
     <uses-feature

@@ -29,6 +29,7 @@
 namespace spyder {
 
 namespace cmdstream { class Cache; }
+class WsConnection;
 
 class PlayerWireBridge {
 public:
@@ -37,6 +38,10 @@ public:
         int port = 3030;
         std::string serverName = "server";
         int connectTimeoutMs = 2000;
+        // 🎯T93.3: an already-open connection carrying the stream wire (a
+        // pigeon `wire/<server>` stream). When set, connect() uses it instead
+        // of dialling the relay's /ws/wire WebSocket.
+        std::shared_ptr<WsConnection> connection;
     };
 
     // A decoded video frame ready for display. Owns its plane data so it

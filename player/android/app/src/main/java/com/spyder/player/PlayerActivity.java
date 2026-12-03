@@ -1,6 +1,11 @@
 package com.spyder.player;
 
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.Base64;
 import android.graphics.Insets;
 import android.os.Bundle;
 import android.os.Looper;
@@ -9,7 +14,13 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import org.libsdl.app.SDLActivity;
 
+import java.nio.ByteBuffer;
+import java.security.KeyStore;
 import java.util.concurrent.CountDownLatch;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 import java.util.concurrent.TimeUnit;
 
 public class PlayerActivity extends SDLActivity {
@@ -21,6 +32,15 @@ public class PlayerActivity extends SDLActivity {
     private static volatile String sServerName = null;
     // Optional forced sokol backend ("gles" / "vulkan"); null = probe decides.
     private static volatile String sRenderBackend = null;
+
+    // 🎯T93.3 pigeon launch extras (pigeon_token, pigeon_auto_confirm,
+    // pigeon_relay, pigeon_forget). Read once by native, like stream_addr.
+    private static volatile String sPigeonToken = null;
+    private static volatile boolean sPigeonAutoConfirm = false;
+    private static volatile String sPigeonRelay = null;
+    private static volatile boolean sPigeonForget = false;
+    private static volatile boolean sPigeonInsecure = false;
+    private static volatile Context sAppContext = null;
 
     // Display-cutout-only insets {left, right, top, bottom} px — drawSafe.
     // Pixel with no punch-hole stays {0,0,0,0} so drawSafe == full surface.
@@ -45,7 +65,17 @@ public class PlayerActivity extends SDLActivity {
             }
             String backend = intent.getStringExtra("render_backend");
             sRenderBackend = (backend != null && !backend.isEmpty()) ? backend : null;
+            String token = intent.getStringExtra("pigeon_token");
+            if (token != null && !token.isEmpty()) sPigeonToken = token;
+            sPigeonAutoConfirm = truthy(intent.getStringExtra("pigeon_auto_confirm"))
+                || intent.getBooleanExtra("pigeon_auto_confirm", false);
+            String relay = intent.getStringExtra("pigeon_relay");
+            if (relay != null && !relay.isEmpty()) sPigeonRelay = relay;
+            sPigeonForget = truthy(intent.getStringExtra("pigeon_forget"));
+            // Development relays with a self-signed certificate only.
+            sPigeonInsecure = truthy(intent.getStringExtra("pigeon_insecure"));
         }
+        sAppContext = getApplicationContext();
         super.onCreate(savedInstanceState);
         getWindow().getDecorView().setOnApplyWindowInsetsListener((v, ins) -> {
             Insets c = ins.getInsets(WindowInsets.Type.displayCutout());
@@ -80,6 +110,86 @@ public class PlayerActivity extends SDLActivity {
      */
     public static String getRenderBackend() {
         return sRenderBackend;
+    }
+
+    private static boolean truthy(String v) {
+        return v != null && (v.equals("1") || v.equalsIgnoreCase("true") || v.equalsIgnoreCase("yes"));
+    }
+
+    /** 🎯T93.3: pigeon pairing token from the intent (single use; cleared on read). */
+    public static String getPigeonToken() {
+        String t = sPigeonToken;
+        sPigeonToken = null;
+        return t;
+    }
+    public static boolean getPigeonAutoConfirm() { return sPigeonAutoConfirm; }
+    public static String getPigeonRelay() { return sPigeonRelay; }
+    public static boolean getPigeonForget() { return sPigeonForget; }
+    public static boolean getPigeonInsecure() { return sPigeonInsecure; }
+
+    // ── 🎯T93.3 secret store: AES-GCM under an Android Keystore key; the
+    // ciphertext (iv || ct, base64) lives in private SharedPreferences. ──
+    private static final String SECRET_KEY_ALIAS = "spyder-pigeon-secrets";
+    private static final String SECRET_PREFS = "pigeon_secrets";
+    private static final int GCM_IV_BYTES = 12;
+    private static final int GCM_TAG_BITS = 128;
+
+    private static SecretKey secretKey() throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if (ks.containsAlias(SECRET_KEY_ALIAS)) {
+            return ((KeyStore.SecretKeyEntry) ks.getEntry(SECRET_KEY_ALIAS, null)).getSecretKey();
+        }
+        KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        kg.init(new KeyGenParameterSpec.Builder(SECRET_KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build());
+        return kg.generateKey();
+    }
+
+    private static SharedPreferences secretPrefs() {
+        Context c = sAppContext;
+        return c == null ? null : c.getSharedPreferences(SECRET_PREFS, Context.MODE_PRIVATE);
+    }
+
+    public static byte[] secretLoad(String key) {
+        try {
+            SharedPreferences p = secretPrefs();
+            String b64 = p == null ? null : p.getString(key, null);
+            if (b64 == null) return null;
+            byte[] blob = Base64.decode(b64, Base64.NO_WRAP);
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.DECRYPT_MODE, secretKey(),
+                   new GCMParameterSpec(GCM_TAG_BITS, blob, 0, GCM_IV_BYTES));
+            return c.doFinal(blob, GCM_IV_BYTES, blob.length - GCM_IV_BYTES);
+        } catch (Exception e) {
+            android.util.Log.w("SpyderPlayer", "secretLoad " + key + ": " + e);
+            return null;
+        }
+    }
+
+    public static boolean secretSave(String key, byte[] value) {
+        try {
+            SharedPreferences p = secretPrefs();
+            if (p == null) return false;
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.ENCRYPT_MODE, secretKey());
+            byte[] iv = c.getIV();
+            byte[] ct = c.doFinal(value);
+            byte[] blob = ByteBuffer.allocate(iv.length + ct.length).put(iv).put(ct).array();
+            return p.edit().putString(key, Base64.encodeToString(blob, Base64.NO_WRAP)).commit();
+        } catch (Exception e) {
+            android.util.Log.w("SpyderPlayer", "secretSave " + key + ": " + e);
+            return false;
+        }
+    }
+
+    public static void secretErase(String key) {
+        SharedPreferences p = secretPrefs();
+        if (p != null) p.edit().remove(key).commit();
     }
 
     /** @deprecated Use {@link #getStreamAddr()}; kept for any old native stubs. */

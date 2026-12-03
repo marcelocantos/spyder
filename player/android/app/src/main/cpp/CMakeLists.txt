@@ -86,9 +86,38 @@ endforeach()
 target_link_libraries(spydersokol-gles PRIVATE GLESv3 EGL log)
 target_link_libraries(spydersokol-vk PRIVATE dl log)
 
+# 🎯T93.3 pigeon: the C core (vendor/pigeon) and its native deps (libsodium,
+# quictls, ngtcp2), cooked by vendor/pigeon/build-deps.sh with 16 KB pages.
+set(PIGEON_DIR ${PLAYER_ROOT}/vendor/pigeon)
+set(PIGEON_DEPS ${PIGEON_DIR}/build/android-arm64)
+execute_process(COMMAND ${PIGEON_DIR}/build-deps.sh android-arm64 RESULT_VARIABLE _pigeon_rc)
+if(NOT _pigeon_rc EQUAL 0)
+    message(FATAL_ERROR "pigeon deps failed (${PIGEON_DIR}/build-deps.sh android-arm64)")
+endif()
+set(PIGEON_C_SOURCES)
+foreach(_f pigeon.c crypto.c noise.c record.c session.c session_gen.c
+        session_handshake.c listener.c pairing.c pairing_driver_fsm.c
+        pairingceremony_gen.c wire_gen.c ngtcp2_transport.c listener_ngtcp2.c)
+    list(APPEND PIGEON_C_SOURCES ${PIGEON_DIR}/src/${_f})
+endforeach()
+add_library(pigeon_core STATIC ${PIGEON_C_SOURCES})
+target_compile_definitions(pigeon_core PRIVATE PIGEON_CRYPTO_LIBSODIUM PIGEON_MAX_MSG=1048576)
+target_include_directories(pigeon_core
+    PUBLIC ${PIGEON_DIR}/include
+    PRIVATE ${PIGEON_DIR}/include/pigeon ${PIGEON_DIR}/src ${PIGEON_DEPS}/include)
+target_link_libraries(pigeon_core PUBLIC
+    ${PIGEON_DEPS}/lib/libngtcp2_crypto_quictls.a
+    ${PIGEON_DEPS}/lib/libngtcp2.a
+    ${PIGEON_DEPS}/lib/libssl.a
+    ${PIGEON_DEPS}/lib/libcrypto.a
+    ${PIGEON_DEPS}/lib/libsodium.a)
+
 add_library(main SHARED
     ${CMAKE_CURRENT_SOURCE_DIR}/main.cpp
     ${PLAYER_ROOT}/player_core.cpp
+    ${PLAYER_ROOT}/player_pigeon.cpp
+    ${PLAYER_ROOT}/src/PigeonLink.cpp
+    ${PLAYER_ROOT}/src/SecretStore_android.cpp
     ${PLAYER_ROOT}/src/player_orientation_stub.cpp
     ${PLAYER_ROOT}/src/PlayerWireBridge.cpp
     ${PLAYER_ROOT}/src/WebSocketClient.cpp
@@ -149,6 +178,7 @@ target_include_directories(main PRIVATE
 )
 
 target_link_libraries(main PRIVATE
+    pigeon_core
     SDL3::SDL3
     spydersokol-gles
     spydersokol-vk

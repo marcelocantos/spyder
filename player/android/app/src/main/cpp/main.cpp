@@ -76,6 +76,37 @@ std::string intentStreamAddr() {
     return result;
 }
 
+// 🎯T93.3: PlayerActivity's static getters for the pigeon extras.
+std::string activityString(const char* method) {
+    JNIEnv* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+    if (!env) return {};
+    jclass cls = env->FindClass("com/spyder/player/PlayerActivity");
+    if (!cls) { env->ExceptionClear(); return {}; }
+    jmethodID mid = env->GetStaticMethodID(cls, method, "()Ljava/lang/String;");
+    if (!mid) { env->ExceptionClear(); env->DeleteLocalRef(cls); return {}; }
+    auto obj = static_cast<jstring>(env->CallStaticObjectMethod(cls, mid));
+    env->DeleteLocalRef(cls);
+    if (!obj) return {};
+    const char* chars = env->GetStringUTFChars(obj, nullptr);
+    std::string result = chars ? chars : "";
+    env->ReleaseStringUTFChars(obj, chars);
+    env->DeleteLocalRef(obj);
+    return result;
+}
+
+bool activityBool(const char* method) {
+    JNIEnv* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+    if (!env) return false;
+    jclass cls = env->FindClass("com/spyder/player/PlayerActivity");
+    if (!cls) { env->ExceptionClear(); return false; }
+    jmethodID mid = env->GetStaticMethodID(cls, method, "()Z");
+    bool v = false;
+    if (mid) v = env->CallStaticBooleanMethod(cls, mid) == JNI_TRUE;
+    else env->ExceptionClear();
+    env->DeleteLocalRef(cls);
+    return v;
+}
+
 // Check debug.spyder.stream_addr system property for direct connection.
 // Set via: adb shell setprop debug.spyder.stream_addr "192.168.1.100:3030"
 // Clear:  adb shell setprop debug.spyder.stream_addr ""
@@ -100,6 +131,7 @@ int main(int argc, char* argv[]) {
     // Server catalogue name (matches server catalogue registration / appName).
     // Override: adb … --es server_name "tiltbuggy"
     std::string serverName = "tiltbuggy";
+    bool serverNameGiven = false;
     {
         JNIEnv* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
         if (env) {
@@ -112,7 +144,10 @@ int main(int argc, char* argv[]) {
                     if (obj) {
                         const char* chars =
                             env->GetStringUTFChars(static_cast<jstring>(obj), nullptr);
-                        if (chars && chars[0]) serverName = chars;
+                        if (chars && chars[0]) {
+                            serverName = chars;
+                            serverNameGiven = true;
+                        }
                         if (chars) env->ReleaseStringUTFChars(
                             static_cast<jstring>(obj), chars);
                         env->DeleteLocalRef(obj);
@@ -128,9 +163,29 @@ int main(int argc, char* argv[]) {
     }
     SPDLOG_INFO("server name: {}", serverName);
 
+    // 🎯T93.3 pigeon: a pairing token (intent extra pigeon_token), or a
+    // stored binding with no stream_addr extra on this launch, selects pigeon.
+    //   adb shell am start -n com.spyder.player/.PlayerActivity \
+    //     --es pigeon_token <token> --es pigeon_auto_confirm 1 --es server_name tiltbuggy
+    const std::string intentAddr = intentStreamAddr();
+    {
+        PigeonOptions po;
+        po.token = activityString("getPigeonToken");
+        po.autoConfirm = activityBool("getPigeonAutoConfirm");
+        po.relayOverride = activityString("getPigeonRelay");
+        po.forget = activityBool("getPigeonForget");
+        po.insecureSkipVerify = activityBool("getPigeonInsecure");
+        if (!po.token.empty() || (intentAddr.empty() && !po.forget && pigeonBound())) {
+            if (serverNameGiven) po.serverName = serverName;
+            SPDLOG_INFO("pigeon mode (token={}, auto_confirm={}, preselect='{}')",
+                        po.token.empty() ? "no" : "yes", po.autoConfirm, po.serverName);
+            return playerPigeon(po);
+        }
+    }
+
     // Priority 1: stream_addr intent extra.
     {
-        std::string addr = intentStreamAddr();
+        const std::string& addr = intentAddr;
         if (!addr.empty()) {
             auto r = parseAddr(addr);
             SPDLOG_INFO("Intent stream_addr: {}:{}", r.host, r.port);

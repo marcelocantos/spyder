@@ -7,18 +7,48 @@
 #include <cstring>
 #include <string>
 
+// Transport choice (🎯T93.3):
+//   --pigeon-token <token>          pair with a spyder daemon, then play over pigeon
+//   (a stored binding, no --host/--port)  play over pigeon
+//   --host/--port, or no binding    the stream relay's WebSocket (unchanged)
+// Pigeon flags: --pigeon-auto-confirm, --pigeon-ca <pem>, --pigeon-insecure,
+// --pigeon-relay host:port, --pigeon-store <dir>, --pigeon-forget,
+// --pigeon-exit-after-session; --name preselects a catalogue entry.
 int main(int argc, char* argv[]) {
     std::string name = "server";
     std::string host = "localhost";
     int port = 3030;
+    bool addrGiven = false, nameGiven = false, wsOnly = false;
+    PigeonOptions po;
     PlayerOptions opts;
     for (int i = 1; i < argc; i++) {
         if (std::strcmp(argv[i], "--name") == 0 && i + 1 < argc) {
             name = argv[++i];
+            nameGiven = true;
         } else if (std::strcmp(argv[i], "--host") == 0 && i + 1 < argc) {
             host = argv[++i];
+            addrGiven = true;
         } else if (std::strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
             port = std::atoi(argv[++i]);
+            addrGiven = true;
+        } else if (std::strcmp(argv[i], "--ws") == 0) {
+            wsOnly = true;
+        } else if (std::strcmp(argv[i], "--pigeon-token") == 0 && i + 1 < argc) {
+            po.token = argv[++i];
+        } else if (std::strcmp(argv[i], "--pigeon-auto-confirm") == 0) {
+            po.autoConfirm = true;
+        } else if (std::strcmp(argv[i], "--pigeon-ca") == 0 && i + 1 < argc) {
+            po.caFile = argv[++i];
+        } else if (std::strcmp(argv[i], "--pigeon-insecure") == 0) {
+            po.insecureSkipVerify = true;
+        } else if (std::strcmp(argv[i], "--pigeon-relay") == 0 && i + 1 < argc) {
+            po.relayOverride = argv[++i];
+        } else if (std::strcmp(argv[i], "--pigeon-store") == 0 && i + 1 < argc) {
+            po.storeDir = argv[++i];
+        } else if (std::strcmp(argv[i], "--pigeon-forget") == 0) {
+            po.forget = true;
+        } else if (std::strcmp(argv[i], "--pigeon-exit-after-session") == 0) {
+            po.exitAfterSession = true;
         } else if (std::strcmp(argv[i], "--headless") == 0) {
             opts.headless = true;
         } else if (std::strcmp(argv[i], "--script") == 0 && i + 1 < argc) {
@@ -42,6 +72,11 @@ int main(int argc, char* argv[]) {
                 opts.initialH = h;
             }
         }
+    }
+    if (!wsOnly && (!po.token.empty() ||
+                    (!addrGiven && !po.forget && pigeonBound(po.storeDir)))) {
+        if (nameGiven) po.serverName = name;
+        return playerPigeon(po, opts);
     }
     return playerCore(host, port, name, opts);
 }

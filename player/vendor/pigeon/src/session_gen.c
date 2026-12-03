@@ -1,0 +1,672 @@
+// Copyright 2026 Marcelo Cantos
+// SPDX-License-Identifier: Apache-2.0
+
+// Code generated from protocol/*.yaml. DO NOT EDIT.
+
+#include "session_gen.h"
+#include <string.h>
+
+void pigeon_backend_machine_init(pigeon_backend_machine *m)
+{
+	memset(m, 0, sizeof(*m));
+	m->state = PIGEON_BACKEND_PAIRED;
+	m->received_peer_static = "none";
+	m->received_client_eph = "none";
+	m->backend_session_eph = "none";
+	m->ping_failures = 0;
+	m->backoff_level = 0;
+	m->b_active_path = "relay";
+	m->b_dispatcher_path = "relay";
+	m->monitor_target = "none";
+	m->alt_signal = "pending";
+}
+
+int pigeon_backend_handle_message(pigeon_backend_machine *m, session_msg_type msg)
+{
+	if (m->state == PIGEON_BACKEND_PAIRED && msg == PIGEON_SESSION_MSG_SESSION_MESSAGE1) {
+		// received_peer_static: recv_msg.static (set by action)
+		// received_client_eph: recv_msg.eph (set by action)
+		m->state = PIGEON_BACKEND_LOOKUP_RECORD;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_AWAIT_CONFIRM && msg == PIGEON_SESSION_MSG_SESSION_CONFIRM && m->guards[PIGEON_SESSION_GUARD_CONFIRM_VALID] && m->guards[PIGEON_SESSION_GUARD_CONFIRM_VALID](m->userdata)) {
+		// confirmed_session_key: recv_msg.key (set by action)
+		m->state = PIGEON_BACKEND_SESSION_ACTIVE;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_AWAIT_CONFIRM && msg == PIGEON_SESSION_MSG_SESSION_CONFIRM && m->guards[PIGEON_SESSION_GUARD_CONFIRM_INVALID] && m->guards[PIGEON_SESSION_GUARD_CONFIRM_INVALID](m->userdata)) {
+		m->state = PIGEON_BACKEND_PAIRED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_CANDIDATES_ADVERTISED && msg == PIGEON_SESSION_MSG_PAIR_CHECK && m->guards[PIGEON_SESSION_GUARD_CHALLENGE_VALID] && m->guards[PIGEON_SESSION_GUARD_CHALLENGE_VALID](m->userdata)) {
+		if (m->actions[PIGEON_SESSION_ACTION_ACTIVATE_LAN]) {
+			int err = m->actions[PIGEON_SESSION_ACTION_ACTIVATE_LAN](m->userdata);
+			if (err) return -err;
+		}
+		m->ping_failures = 0;
+		if (m->on_change) m->on_change("ping_failures", m->userdata);
+		m->backoff_level = 0;
+		if (m->on_change) m->on_change("backoff_level", m->userdata);
+		m->b_active_path = "alt";
+		if (m->on_change) m->on_change("b_active_path", m->userdata);
+		m->b_dispatcher_path = "alt";
+		if (m->on_change) m->on_change("b_dispatcher_path", m->userdata);
+		m->monitor_target = "alt";
+		if (m->on_change) m->on_change("monitor_target", m->userdata);
+		m->alt_signal = "ready";
+		if (m->on_change) m->on_change("alt_signal", m->userdata);
+		m->state = PIGEON_BACKEND_ALT_ACTIVE;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_CANDIDATES_ADVERTISED && msg == PIGEON_SESSION_MSG_PAIR_CHECK && m->guards[PIGEON_SESSION_GUARD_CHALLENGE_INVALID] && m->guards[PIGEON_SESSION_GUARD_CHALLENGE_INVALID](m->userdata)) {
+		m->state = PIGEON_BACKEND_RELAY_CONNECTED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_DEGRADED && msg == PIGEON_SESSION_MSG_PATH_PONG) {
+		if (m->actions[PIGEON_SESSION_ACTION_RESET_FAILURES]) {
+			int err = m->actions[PIGEON_SESSION_ACTION_RESET_FAILURES](m->userdata);
+			if (err) return -err;
+		}
+		m->ping_failures = 0;
+		if (m->on_change) m->on_change("ping_failures", m->userdata);
+		m->state = PIGEON_BACKEND_ALT_ACTIVE;
+		return 1;
+	}
+	return 0;
+}
+
+int pigeon_backend_step(pigeon_backend_machine *m, session_event_id event)
+{
+	if (m->state == PIGEON_BACKEND_LOOKUP_RECORD && event == PIGEON_SESSION_EVENT_LOOKUP && m->guards[PIGEON_SESSION_GUARD_RECORD_KNOWN] && m->guards[PIGEON_SESSION_GUARD_RECORD_KNOWN](m->userdata)) {
+		if (m->actions[PIGEON_SESSION_ACTION_WRITE_MESSAGE2]) {
+			int err = m->actions[PIGEON_SESSION_ACTION_WRITE_MESSAGE2](m->userdata);
+			if (err) return -err;
+		}
+		m->backend_session_eph = "backend_eph";
+		if (m->on_change) m->on_change("backend_session_eph", m->userdata);
+		m->state = PIGEON_BACKEND_AWAIT_CONFIRM;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_LOOKUP_RECORD && event == PIGEON_SESSION_EVENT_LOOKUP && m->guards[PIGEON_SESSION_GUARD_RECORD_UNKNOWN] && m->guards[PIGEON_SESSION_GUARD_RECORD_UNKNOWN](m->userdata)) {
+		m->state = PIGEON_BACKEND_PAIRED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_AWAIT_CONFIRM && event == PIGEON_SESSION_EVENT_HANDSHAKE_DEADLINE) {
+		m->state = PIGEON_BACKEND_PAIRED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_SESSION_ACTIVE && event == PIGEON_SESSION_EVENT_SESSION_ESTABLISHED) {
+		m->state = PIGEON_BACKEND_RELAY_CONNECTED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_RELAY_CONNECTED && event == PIGEON_SESSION_EVENT_CANDIDATES_GATHERED) {
+		m->state = PIGEON_BACKEND_CANDIDATES_ADVERTISED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_CANDIDATES_ADVERTISED && event == PIGEON_SESSION_EVENT_CANDIDATES_TIMEOUT) {
+		// backoff_level: Min(backoff_level + 1, max_backoff_level) (set by action)
+		m->alt_signal = "pending";
+		if (m->on_change) m->on_change("alt_signal", m->userdata);
+		m->state = PIGEON_BACKEND_RELAY_BACKOFF;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_ACTIVE && event == PIGEON_SESSION_EVENT_PING_TICK) {
+		m->state = PIGEON_BACKEND_ALT_ACTIVE;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_ACTIVE && event == PIGEON_SESSION_EVENT_PING_TIMEOUT) {
+		m->ping_failures = 1;
+		if (m->on_change) m->on_change("ping_failures", m->userdata);
+		m->state = PIGEON_BACKEND_ALT_DEGRADED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_DEGRADED && event == PIGEON_SESSION_EVENT_PING_TICK) {
+		m->state = PIGEON_BACKEND_ALT_DEGRADED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_ACTIVE && event == PIGEON_SESSION_EVENT_ALT_STREAM_ERROR) {
+		if (m->actions[PIGEON_SESSION_ACTION_FALLBACK_TO_RELAY]) {
+			int err = m->actions[PIGEON_SESSION_ACTION_FALLBACK_TO_RELAY](m->userdata);
+			if (err) return -err;
+		}
+		// backoff_level: Min(backoff_level + 1, max_backoff_level) (set by action)
+		m->b_active_path = "relay";
+		if (m->on_change) m->on_change("b_active_path", m->userdata);
+		m->b_dispatcher_path = "relay";
+		if (m->on_change) m->on_change("b_dispatcher_path", m->userdata);
+		m->monitor_target = "none";
+		if (m->on_change) m->on_change("monitor_target", m->userdata);
+		m->alt_signal = "pending";
+		if (m->on_change) m->on_change("alt_signal", m->userdata);
+		m->ping_failures = 0;
+		if (m->on_change) m->on_change("ping_failures", m->userdata);
+		m->state = PIGEON_BACKEND_RELAY_BACKOFF;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_DEGRADED && event == PIGEON_SESSION_EVENT_ALT_STREAM_ERROR) {
+		if (m->actions[PIGEON_SESSION_ACTION_FALLBACK_TO_RELAY]) {
+			int err = m->actions[PIGEON_SESSION_ACTION_FALLBACK_TO_RELAY](m->userdata);
+			if (err) return -err;
+		}
+		// backoff_level: Min(backoff_level + 1, max_backoff_level) (set by action)
+		m->b_active_path = "relay";
+		if (m->on_change) m->on_change("b_active_path", m->userdata);
+		m->b_dispatcher_path = "relay";
+		if (m->on_change) m->on_change("b_dispatcher_path", m->userdata);
+		m->monitor_target = "none";
+		if (m->on_change) m->on_change("monitor_target", m->userdata);
+		m->alt_signal = "pending";
+		if (m->on_change) m->on_change("alt_signal", m->userdata);
+		m->ping_failures = 0;
+		if (m->on_change) m->on_change("ping_failures", m->userdata);
+		m->state = PIGEON_BACKEND_RELAY_BACKOFF;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_DEGRADED && event == PIGEON_SESSION_EVENT_PING_TIMEOUT && m->guards[PIGEON_SESSION_GUARD_UNDER_MAX_FAILURES] && m->guards[PIGEON_SESSION_GUARD_UNDER_MAX_FAILURES](m->userdata)) {
+		m->ping_failures = m->ping_failures + 1;
+		if (m->on_change) m->on_change("ping_failures", m->userdata);
+		m->state = PIGEON_BACKEND_ALT_DEGRADED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_DEGRADED && event == PIGEON_SESSION_EVENT_PING_TIMEOUT && m->guards[PIGEON_SESSION_GUARD_AT_MAX_FAILURES] && m->guards[PIGEON_SESSION_GUARD_AT_MAX_FAILURES](m->userdata)) {
+		if (m->actions[PIGEON_SESSION_ACTION_FALLBACK_TO_RELAY]) {
+			int err = m->actions[PIGEON_SESSION_ACTION_FALLBACK_TO_RELAY](m->userdata);
+			if (err) return -err;
+		}
+		// backoff_level: Min(backoff_level + 1, max_backoff_level) (set by action)
+		m->b_active_path = "relay";
+		if (m->on_change) m->on_change("b_active_path", m->userdata);
+		m->b_dispatcher_path = "relay";
+		if (m->on_change) m->on_change("b_dispatcher_path", m->userdata);
+		m->monitor_target = "none";
+		if (m->on_change) m->on_change("monitor_target", m->userdata);
+		m->alt_signal = "pending";
+		if (m->on_change) m->on_change("alt_signal", m->userdata);
+		m->ping_failures = 0;
+		if (m->on_change) m->on_change("ping_failures", m->userdata);
+		m->state = PIGEON_BACKEND_RELAY_BACKOFF;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_RELAY_BACKOFF && event == PIGEON_SESSION_EVENT_BACKOFF_EXPIRED) {
+		m->state = PIGEON_BACKEND_CANDIDATES_ADVERTISED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_RELAY_BACKOFF && event == PIGEON_SESSION_EVENT_CANDIDATES_CHANGED) {
+		m->backoff_level = 0;
+		if (m->on_change) m->on_change("backoff_level", m->userdata);
+		m->state = PIGEON_BACKEND_CANDIDATES_ADVERTISED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_RELAY_CONNECTED && event == PIGEON_SESSION_EVENT_CANDIDATES_REFRESH_TICK && m->guards[PIGEON_SESSION_GUARD_LOCAL_CANDIDATES_AVAILABLE] && m->guards[PIGEON_SESSION_GUARD_LOCAL_CANDIDATES_AVAILABLE](m->userdata)) {
+		m->state = PIGEON_BACKEND_CANDIDATES_ADVERTISED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_CANDIDATES_ADVERTISED && event == PIGEON_SESSION_EVENT_APP_FORCE_FALLBACK) {
+		m->alt_signal = "pending";
+		if (m->on_change) m->on_change("alt_signal", m->userdata);
+		m->state = PIGEON_BACKEND_RELAY_CONNECTED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_ACTIVE && event == PIGEON_SESSION_EVENT_APP_FORCE_FALLBACK) {
+		if (m->actions[PIGEON_SESSION_ACTION_FALLBACK_TO_RELAY]) {
+			int err = m->actions[PIGEON_SESSION_ACTION_FALLBACK_TO_RELAY](m->userdata);
+			if (err) return -err;
+		}
+		// backoff_level: Min(backoff_level + 1, max_backoff_level) (set by action)
+		m->b_active_path = "relay";
+		if (m->on_change) m->on_change("b_active_path", m->userdata);
+		m->b_dispatcher_path = "relay";
+		if (m->on_change) m->on_change("b_dispatcher_path", m->userdata);
+		m->monitor_target = "none";
+		if (m->on_change) m->on_change("monitor_target", m->userdata);
+		m->alt_signal = "pending";
+		if (m->on_change) m->on_change("alt_signal", m->userdata);
+		m->ping_failures = 0;
+		if (m->on_change) m->on_change("ping_failures", m->userdata);
+		m->state = PIGEON_BACKEND_RELAY_BACKOFF;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_DEGRADED && event == PIGEON_SESSION_EVENT_APP_FORCE_FALLBACK) {
+		if (m->actions[PIGEON_SESSION_ACTION_FALLBACK_TO_RELAY]) {
+			int err = m->actions[PIGEON_SESSION_ACTION_FALLBACK_TO_RELAY](m->userdata);
+			if (err) return -err;
+		}
+		// backoff_level: Min(backoff_level + 1, max_backoff_level) (set by action)
+		m->b_active_path = "relay";
+		if (m->on_change) m->on_change("b_active_path", m->userdata);
+		m->b_dispatcher_path = "relay";
+		if (m->on_change) m->on_change("b_dispatcher_path", m->userdata);
+		m->monitor_target = "none";
+		if (m->on_change) m->on_change("monitor_target", m->userdata);
+		m->alt_signal = "pending";
+		if (m->on_change) m->on_change("alt_signal", m->userdata);
+		m->ping_failures = 0;
+		if (m->on_change) m->on_change("ping_failures", m->userdata);
+		m->state = PIGEON_BACKEND_RELAY_BACKOFF;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_RELAY_CONNECTED && event == PIGEON_SESSION_EVENT_DISCONNECT) {
+		m->state = PIGEON_BACKEND_PAIRED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_RELAY_CONNECTED && event == PIGEON_SESSION_EVENT_APP_SEND) {
+		m->state = PIGEON_BACKEND_RELAY_CONNECTED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_CANDIDATES_ADVERTISED && event == PIGEON_SESSION_EVENT_APP_SEND) {
+		m->state = PIGEON_BACKEND_CANDIDATES_ADVERTISED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_ACTIVE && event == PIGEON_SESSION_EVENT_APP_SEND) {
+		m->state = PIGEON_BACKEND_ALT_ACTIVE;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_DEGRADED && event == PIGEON_SESSION_EVENT_APP_SEND) {
+		m->state = PIGEON_BACKEND_ALT_DEGRADED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_RELAY_BACKOFF && event == PIGEON_SESSION_EVENT_APP_SEND) {
+		m->state = PIGEON_BACKEND_RELAY_BACKOFF;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_RELAY_CONNECTED && event == PIGEON_SESSION_EVENT_RELAY_STREAM_DATA) {
+		m->state = PIGEON_BACKEND_RELAY_CONNECTED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_CANDIDATES_ADVERTISED && event == PIGEON_SESSION_EVENT_RELAY_STREAM_DATA) {
+		m->state = PIGEON_BACKEND_CANDIDATES_ADVERTISED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_ACTIVE && event == PIGEON_SESSION_EVENT_RELAY_STREAM_DATA) {
+		m->state = PIGEON_BACKEND_ALT_ACTIVE;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_DEGRADED && event == PIGEON_SESSION_EVENT_RELAY_STREAM_DATA) {
+		m->state = PIGEON_BACKEND_ALT_DEGRADED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_RELAY_BACKOFF && event == PIGEON_SESSION_EVENT_RELAY_STREAM_DATA) {
+		m->state = PIGEON_BACKEND_RELAY_BACKOFF;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_RELAY_CONNECTED && event == PIGEON_SESSION_EVENT_RELAY_STREAM_ERROR) {
+		m->state = PIGEON_BACKEND_RELAY_CONNECTED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_CANDIDATES_ADVERTISED && event == PIGEON_SESSION_EVENT_RELAY_STREAM_ERROR) {
+		m->state = PIGEON_BACKEND_CANDIDATES_ADVERTISED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_ACTIVE && event == PIGEON_SESSION_EVENT_RELAY_STREAM_ERROR) {
+		m->state = PIGEON_BACKEND_ALT_ACTIVE;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_DEGRADED && event == PIGEON_SESSION_EVENT_RELAY_STREAM_ERROR) {
+		m->state = PIGEON_BACKEND_ALT_DEGRADED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_RELAY_BACKOFF && event == PIGEON_SESSION_EVENT_RELAY_STREAM_ERROR) {
+		m->state = PIGEON_BACKEND_RELAY_BACKOFF;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_RELAY_CONNECTED && event == PIGEON_SESSION_EVENT_APP_SEND_DATAGRAM) {
+		m->state = PIGEON_BACKEND_RELAY_CONNECTED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_CANDIDATES_ADVERTISED && event == PIGEON_SESSION_EVENT_APP_SEND_DATAGRAM) {
+		m->state = PIGEON_BACKEND_CANDIDATES_ADVERTISED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_ACTIVE && event == PIGEON_SESSION_EVENT_APP_SEND_DATAGRAM) {
+		m->state = PIGEON_BACKEND_ALT_ACTIVE;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_DEGRADED && event == PIGEON_SESSION_EVENT_APP_SEND_DATAGRAM) {
+		m->state = PIGEON_BACKEND_ALT_DEGRADED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_RELAY_BACKOFF && event == PIGEON_SESSION_EVENT_APP_SEND_DATAGRAM) {
+		m->state = PIGEON_BACKEND_RELAY_BACKOFF;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_RELAY_CONNECTED && event == PIGEON_SESSION_EVENT_RELAY_DATAGRAM) {
+		m->state = PIGEON_BACKEND_RELAY_CONNECTED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_CANDIDATES_ADVERTISED && event == PIGEON_SESSION_EVENT_RELAY_DATAGRAM) {
+		m->state = PIGEON_BACKEND_CANDIDATES_ADVERTISED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_ACTIVE && event == PIGEON_SESSION_EVENT_RELAY_DATAGRAM) {
+		m->state = PIGEON_BACKEND_ALT_ACTIVE;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_DEGRADED && event == PIGEON_SESSION_EVENT_RELAY_DATAGRAM) {
+		m->state = PIGEON_BACKEND_ALT_DEGRADED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_RELAY_BACKOFF && event == PIGEON_SESSION_EVENT_RELAY_DATAGRAM) {
+		m->state = PIGEON_BACKEND_RELAY_BACKOFF;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_ACTIVE && event == PIGEON_SESSION_EVENT_ALT_STREAM_DATA) {
+		m->state = PIGEON_BACKEND_ALT_ACTIVE;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_DEGRADED && event == PIGEON_SESSION_EVENT_ALT_STREAM_DATA) {
+		m->state = PIGEON_BACKEND_ALT_DEGRADED;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_ACTIVE && event == PIGEON_SESSION_EVENT_ALT_DATAGRAM) {
+		m->state = PIGEON_BACKEND_ALT_ACTIVE;
+		return 1;
+	}
+	if (m->state == PIGEON_BACKEND_ALT_DEGRADED && event == PIGEON_SESSION_EVENT_ALT_DATAGRAM) {
+		m->state = PIGEON_BACKEND_ALT_DEGRADED;
+		return 1;
+	}
+	return 0;
+}
+
+void pigeon_client_machine_init(pigeon_client_machine *m)
+{
+	memset(m, 0, sizeof(*m));
+	m->state = PIGEON_CLIENT_PAIRED;
+	m->c_active_path = "relay";
+	m->c_dispatcher_path = "relay";
+	m->alt_signal = "pending";
+}
+
+int pigeon_client_handle_message(pigeon_client_machine *m, session_msg_type msg)
+{
+	if (m->state == PIGEON_CLIENT_AWAIT_MESSAGE2 && msg == PIGEON_SESSION_MSG_SESSION_MESSAGE2) {
+		m->state = PIGEON_CLIENT_SESSION_ACTIVE;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_RELAY_CONNECTED && msg == PIGEON_SESSION_MSG_CANDIDATES && m->guards[PIGEON_SESSION_GUARD_ALT_ENABLED] && m->guards[PIGEON_SESSION_GUARD_ALT_ENABLED](m->userdata)) {
+		if (m->actions[PIGEON_SESSION_ACTION_DIAL_CANDIDATE]) {
+			int err = m->actions[PIGEON_SESSION_ACTION_DIAL_CANDIDATE](m->userdata);
+			if (err) return -err;
+		}
+		m->state = PIGEON_CLIENT_PAIR_DIALING;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_RELAY_CONNECTED && msg == PIGEON_SESSION_MSG_CANDIDATES && m->guards[PIGEON_SESSION_GUARD_ALT_DISABLED] && m->guards[PIGEON_SESSION_GUARD_ALT_DISABLED](m->userdata)) {
+		m->state = PIGEON_CLIENT_RELAY_CONNECTED;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_PAIR_CHECKING && msg == PIGEON_SESSION_MSG_PAIR_CHECK_ACK) {
+		if (m->actions[PIGEON_SESSION_ACTION_ACTIVATE_LAN]) {
+			int err = m->actions[PIGEON_SESSION_ACTION_ACTIVATE_LAN](m->userdata);
+			if (err) return -err;
+		}
+		m->c_active_path = "alt";
+		if (m->on_change) m->on_change("c_active_path", m->userdata);
+		m->c_dispatcher_path = "alt";
+		if (m->on_change) m->on_change("c_dispatcher_path", m->userdata);
+		m->alt_signal = "ready";
+		if (m->on_change) m->on_change("alt_signal", m->userdata);
+		m->state = PIGEON_CLIENT_ALT_ACTIVE;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_ALT_ACTIVE && msg == PIGEON_SESSION_MSG_PATH_PING) {
+		m->state = PIGEON_CLIENT_ALT_ACTIVE;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_ALT_ACTIVE && msg == PIGEON_SESSION_MSG_CANDIDATES && m->guards[PIGEON_SESSION_GUARD_ALT_ENABLED] && m->guards[PIGEON_SESSION_GUARD_ALT_ENABLED](m->userdata)) {
+		if (m->actions[PIGEON_SESSION_ACTION_DIAL_CANDIDATE]) {
+			int err = m->actions[PIGEON_SESSION_ACTION_DIAL_CANDIDATE](m->userdata);
+			if (err) return -err;
+		}
+		m->state = PIGEON_CLIENT_PAIR_DIALING;
+		return 1;
+	}
+	return 0;
+}
+
+int pigeon_client_step(pigeon_client_machine *m, session_event_id event)
+{
+	if (m->state == PIGEON_CLIENT_PAIRED && event == PIGEON_SESSION_EVENT_APP_LAUNCH) {
+		m->state = PIGEON_CLIENT_RECONNECT;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_RECONNECT && event == PIGEON_SESSION_EVENT_RELAY_CONNECTED) {
+		m->state = PIGEON_CLIENT_AWAIT_MESSAGE2;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_SESSION_ACTIVE && event == PIGEON_SESSION_EVENT_SESSION_ESTABLISHED) {
+		m->state = PIGEON_CLIENT_RELAY_CONNECTED;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_PAIR_DIALING && event == PIGEON_SESSION_EVENT_DIAL_OK) {
+		m->state = PIGEON_CLIENT_PAIR_CHECKING;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_PAIR_DIALING && event == PIGEON_SESSION_EVENT_DIAL_FAILED) {
+		m->state = PIGEON_CLIENT_RELAY_CONNECTED;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_PAIR_CHECKING && event == PIGEON_SESSION_EVENT_VERIFY_TIMEOUT) {
+		m->c_dispatcher_path = "relay";
+		if (m->on_change) m->on_change("c_dispatcher_path", m->userdata);
+		m->state = PIGEON_CLIENT_RELAY_CONNECTED;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_ALT_ACTIVE && event == PIGEON_SESSION_EVENT_ALT_ERROR) {
+		if (m->actions[PIGEON_SESSION_ACTION_FALLBACK_TO_RELAY]) {
+			int err = m->actions[PIGEON_SESSION_ACTION_FALLBACK_TO_RELAY](m->userdata);
+			if (err) return -err;
+		}
+		m->c_active_path = "relay";
+		if (m->on_change) m->on_change("c_active_path", m->userdata);
+		m->c_dispatcher_path = "relay";
+		if (m->on_change) m->on_change("c_dispatcher_path", m->userdata);
+		m->alt_signal = "pending";
+		if (m->on_change) m->on_change("alt_signal", m->userdata);
+		m->state = PIGEON_CLIENT_RELAY_FALLBACK;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_ALT_ACTIVE && event == PIGEON_SESSION_EVENT_ALT_STREAM_ERROR) {
+		if (m->actions[PIGEON_SESSION_ACTION_FALLBACK_TO_RELAY]) {
+			int err = m->actions[PIGEON_SESSION_ACTION_FALLBACK_TO_RELAY](m->userdata);
+			if (err) return -err;
+		}
+		m->c_active_path = "relay";
+		if (m->on_change) m->on_change("c_active_path", m->userdata);
+		m->c_dispatcher_path = "relay";
+		if (m->on_change) m->on_change("c_dispatcher_path", m->userdata);
+		m->alt_signal = "pending";
+		if (m->on_change) m->on_change("alt_signal", m->userdata);
+		m->state = PIGEON_CLIENT_RELAY_FALLBACK;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_RELAY_FALLBACK && event == PIGEON_SESSION_EVENT_RELAY_OK) {
+		m->state = PIGEON_CLIENT_RELAY_CONNECTED;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_PAIR_DIALING && event == PIGEON_SESSION_EVENT_APP_FORCE_FALLBACK) {
+		m->state = PIGEON_CLIENT_RELAY_CONNECTED;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_PAIR_CHECKING && event == PIGEON_SESSION_EVENT_APP_FORCE_FALLBACK) {
+		m->c_dispatcher_path = "relay";
+		if (m->on_change) m->on_change("c_dispatcher_path", m->userdata);
+		m->state = PIGEON_CLIENT_RELAY_CONNECTED;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_ALT_ACTIVE && event == PIGEON_SESSION_EVENT_APP_FORCE_FALLBACK) {
+		if (m->actions[PIGEON_SESSION_ACTION_FALLBACK_TO_RELAY]) {
+			int err = m->actions[PIGEON_SESSION_ACTION_FALLBACK_TO_RELAY](m->userdata);
+			if (err) return -err;
+		}
+		m->c_active_path = "relay";
+		if (m->on_change) m->on_change("c_active_path", m->userdata);
+		m->c_dispatcher_path = "relay";
+		if (m->on_change) m->on_change("c_dispatcher_path", m->userdata);
+		m->alt_signal = "pending";
+		if (m->on_change) m->on_change("alt_signal", m->userdata);
+		m->state = PIGEON_CLIENT_RELAY_CONNECTED;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_RELAY_CONNECTED && event == PIGEON_SESSION_EVENT_DISCONNECT) {
+		m->state = PIGEON_CLIENT_PAIRED;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_RELAY_CONNECTED && event == PIGEON_SESSION_EVENT_APP_SEND) {
+		m->state = PIGEON_CLIENT_RELAY_CONNECTED;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_PAIR_DIALING && event == PIGEON_SESSION_EVENT_APP_SEND) {
+		m->state = PIGEON_CLIENT_PAIR_DIALING;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_PAIR_CHECKING && event == PIGEON_SESSION_EVENT_APP_SEND) {
+		m->state = PIGEON_CLIENT_PAIR_CHECKING;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_ALT_ACTIVE && event == PIGEON_SESSION_EVENT_APP_SEND) {
+		m->state = PIGEON_CLIENT_ALT_ACTIVE;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_RELAY_FALLBACK && event == PIGEON_SESSION_EVENT_APP_SEND) {
+		m->state = PIGEON_CLIENT_RELAY_FALLBACK;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_RELAY_CONNECTED && event == PIGEON_SESSION_EVENT_RELAY_STREAM_DATA) {
+		m->state = PIGEON_CLIENT_RELAY_CONNECTED;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_PAIR_DIALING && event == PIGEON_SESSION_EVENT_RELAY_STREAM_DATA) {
+		m->state = PIGEON_CLIENT_PAIR_DIALING;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_PAIR_CHECKING && event == PIGEON_SESSION_EVENT_RELAY_STREAM_DATA) {
+		m->state = PIGEON_CLIENT_PAIR_CHECKING;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_ALT_ACTIVE && event == PIGEON_SESSION_EVENT_RELAY_STREAM_DATA) {
+		m->state = PIGEON_CLIENT_ALT_ACTIVE;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_RELAY_FALLBACK && event == PIGEON_SESSION_EVENT_RELAY_STREAM_DATA) {
+		m->state = PIGEON_CLIENT_RELAY_FALLBACK;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_RELAY_CONNECTED && event == PIGEON_SESSION_EVENT_RELAY_STREAM_ERROR) {
+		m->state = PIGEON_CLIENT_RELAY_CONNECTED;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_PAIR_DIALING && event == PIGEON_SESSION_EVENT_RELAY_STREAM_ERROR) {
+		m->state = PIGEON_CLIENT_PAIR_DIALING;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_PAIR_CHECKING && event == PIGEON_SESSION_EVENT_RELAY_STREAM_ERROR) {
+		m->state = PIGEON_CLIENT_PAIR_CHECKING;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_ALT_ACTIVE && event == PIGEON_SESSION_EVENT_RELAY_STREAM_ERROR) {
+		m->state = PIGEON_CLIENT_ALT_ACTIVE;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_RELAY_FALLBACK && event == PIGEON_SESSION_EVENT_RELAY_STREAM_ERROR) {
+		m->state = PIGEON_CLIENT_RELAY_FALLBACK;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_RELAY_CONNECTED && event == PIGEON_SESSION_EVENT_APP_SEND_DATAGRAM) {
+		m->state = PIGEON_CLIENT_RELAY_CONNECTED;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_PAIR_DIALING && event == PIGEON_SESSION_EVENT_APP_SEND_DATAGRAM) {
+		m->state = PIGEON_CLIENT_PAIR_DIALING;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_PAIR_CHECKING && event == PIGEON_SESSION_EVENT_APP_SEND_DATAGRAM) {
+		m->state = PIGEON_CLIENT_PAIR_CHECKING;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_ALT_ACTIVE && event == PIGEON_SESSION_EVENT_APP_SEND_DATAGRAM) {
+		m->state = PIGEON_CLIENT_ALT_ACTIVE;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_RELAY_FALLBACK && event == PIGEON_SESSION_EVENT_APP_SEND_DATAGRAM) {
+		m->state = PIGEON_CLIENT_RELAY_FALLBACK;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_RELAY_CONNECTED && event == PIGEON_SESSION_EVENT_RELAY_DATAGRAM) {
+		m->state = PIGEON_CLIENT_RELAY_CONNECTED;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_PAIR_DIALING && event == PIGEON_SESSION_EVENT_RELAY_DATAGRAM) {
+		m->state = PIGEON_CLIENT_PAIR_DIALING;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_PAIR_CHECKING && event == PIGEON_SESSION_EVENT_RELAY_DATAGRAM) {
+		m->state = PIGEON_CLIENT_PAIR_CHECKING;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_ALT_ACTIVE && event == PIGEON_SESSION_EVENT_RELAY_DATAGRAM) {
+		m->state = PIGEON_CLIENT_ALT_ACTIVE;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_RELAY_FALLBACK && event == PIGEON_SESSION_EVENT_RELAY_DATAGRAM) {
+		m->state = PIGEON_CLIENT_RELAY_FALLBACK;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_ALT_ACTIVE && event == PIGEON_SESSION_EVENT_ALT_STREAM_DATA) {
+		m->state = PIGEON_CLIENT_ALT_ACTIVE;
+		return 1;
+	}
+	if (m->state == PIGEON_CLIENT_ALT_ACTIVE && event == PIGEON_SESSION_EVENT_ALT_DATAGRAM) {
+		m->state = PIGEON_CLIENT_ALT_ACTIVE;
+		return 1;
+	}
+	return 0;
+}
+
+void pigeon_relay_machine_init(pigeon_relay_machine *m)
+{
+	memset(m, 0, sizeof(*m));
+	m->state = PIGEON_RELAY_IDLE;
+	m->relay_bridge = "idle";
+}
+
+int pigeon_relay_handle_message(pigeon_relay_machine *m, session_msg_type msg)
+{
+	(void)m;
+	(void)msg;
+	return 0;
+}
+
+int pigeon_relay_step(pigeon_relay_machine *m, session_event_id event)
+{
+	if (m->state == PIGEON_RELAY_IDLE && event == PIGEON_SESSION_EVENT_BACKEND_REGISTER) {
+		m->state = PIGEON_RELAY_BACKEND_REGISTERED;
+		return 1;
+	}
+	if (m->state == PIGEON_RELAY_BACKEND_REGISTERED && event == PIGEON_SESSION_EVENT_CLIENT_CONNECT) {
+		if (m->actions[PIGEON_SESSION_ACTION_BRIDGE_STREAMS]) {
+			int err = m->actions[PIGEON_SESSION_ACTION_BRIDGE_STREAMS](m->userdata);
+			if (err) return -err;
+		}
+		m->relay_bridge = "active";
+		if (m->on_change) m->on_change("relay_bridge", m->userdata);
+		m->state = PIGEON_RELAY_BRIDGED;
+		return 1;
+	}
+	if (m->state == PIGEON_RELAY_BRIDGED && event == PIGEON_SESSION_EVENT_CLIENT_DISCONNECT) {
+		if (m->actions[PIGEON_SESSION_ACTION_UNBRIDGE]) {
+			int err = m->actions[PIGEON_SESSION_ACTION_UNBRIDGE](m->userdata);
+			if (err) return -err;
+		}
+		m->relay_bridge = "idle";
+		if (m->on_change) m->on_change("relay_bridge", m->userdata);
+		m->state = PIGEON_RELAY_BACKEND_REGISTERED;
+		return 1;
+	}
+	if (m->state == PIGEON_RELAY_BACKEND_REGISTERED && event == PIGEON_SESSION_EVENT_BACKEND_DISCONNECT) {
+		m->state = PIGEON_RELAY_IDLE;
+		return 1;
+	}
+	return 0;
+}
+

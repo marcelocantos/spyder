@@ -13,6 +13,11 @@
 //
 // Example (simulator):  xcrun simctl launch <udid> com.spyder.player -stream_addr 192.168.1.217:3030
 // Example (device):     spyder launch-player Jevons [--server tiltbuggy]
+//
+// Pigeon (🎯T93.3): -pigeon_token <token> [-pigeon_auto_confirm 1] pairs with a
+// spyder daemon; afterwards a launch with no -stream_addr reconnects with the
+// stored binding (Keychain) and shows the daemon's catalogue. -server_name
+// preselects a catalogue entry; -pigeon_relay host:port overrides the relay.
 
 #include <TargetConditionals.h>
 #include "player_core.h"
@@ -142,6 +147,11 @@ int main(int argc, char* argv[]) {
     std::string host;
     uint16_t port = kDefaultPort;
     std::string serverName = "tiltbuggy";
+    bool serverNameGiven = false;
+    PigeonOptions pigeon;
+    auto truthy = [](const std::string& v) {
+        return v == "1" || v == "true" || v == "yes" || v == "YES";
+    };
 
     // Helper: parse "host:port" or "host" into host/port.
     auto parseAddr = [&](const std::string& s) {
@@ -165,7 +175,79 @@ int main(int argc, char* argv[]) {
         } else if ((std::strcmp(a, "-server_name") == 0 || std::strcmp(a, "--server_name") == 0)
                    && i + 1 < argc) {
             serverName = argv[++i];
+            serverNameGiven = true;
+        } else if (std::strcmp(a, "-pigeon_token") == 0 && i + 1 < argc) {
+            pigeon.token = argv[++i];
+        } else if (std::strcmp(a, "-pigeon_auto_confirm") == 0 && i + 1 < argc) {
+            pigeon.autoConfirm = truthy(argv[++i]);
+        } else if (std::strcmp(a, "-pigeon_relay") == 0 && i + 1 < argc) {
+            pigeon.relayOverride = argv[++i];
+        } else if (std::strcmp(a, "-pigeon_insecure") == 0 && i + 1 < argc) {
+            pigeon.insecureSkipVerify = truthy(argv[++i]);
+        } else if (std::strcmp(a, "-pigeon_forget") == 0 && i + 1 < argc) {
+            pigeon.forget = truthy(argv[++i]);
         }
+    }
+    const bool argvAddr = !host.empty();
+    // spyder launch_app passes `env` as the process environment.
+    auto envOr = [](const char* upper, const char* lower) -> std::string {
+        if (const char* v = std::getenv(upper); v && v[0]) return v;
+        if (const char* v = std::getenv(lower); v && v[0]) return v;
+        return {};
+    };
+    if (pigeon.token.empty()) pigeon.token = envOr("PIGEON_TOKEN", "pigeon_token");
+    if (std::string v = envOr("PIGEON_AUTO_CONFIRM", "pigeon_auto_confirm"); !v.empty())
+        pigeon.autoConfirm = truthy(v);
+    if (std::string v = envOr("PIGEON_INSECURE", "pigeon_insecure"); !v.empty())
+        pigeon.insecureSkipVerify = truthy(v);
+    if (std::string v = envOr("PIGEON_RELAY", "pigeon_relay"); !v.empty()) pigeon.relayOverride = v;
+    if (std::string v = envOr("SERVER_NAME", "server_name"); !v.empty() && !serverNameGiven) {
+        serverName = v;
+        serverNameGiven = true;
+    }
+
+    // 🎯T93.3 pigeon. A pairing token can also arrive as Documents/pigeon_token
+    // (spyder writes it over house_arrest, like stream_addr) or in
+    // NSUserDefaults (simctl launch args); it is single use, so the file is
+    // removed once read. A token, or a stored binding with no stream_addr on
+    // this launch's argv, selects pigeon; otherwise the WebSocket path below.
+    @autoreleasepool {
+        NSArray* paths = NSSearchPathForDirectoriesInDomains(
+            NSDocumentDirectory, NSUserDomainMask, YES);
+        NSString* docs = paths.firstObject;
+        NSUserDefaults* defs = [NSUserDefaults standardUserDefaults];
+        auto readDoc = [&](NSString* name) -> std::string {
+            if (!docs) return {};
+            NSString* path = [docs stringByAppendingPathComponent:name];
+            NSString* v = [NSString stringWithContentsOfFile:path
+                                                    encoding:NSUTF8StringEncoding
+                                                       error:nil];
+            if (!v) return {};
+            [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+            v = [v stringByTrimmingCharactersInSet:
+                       [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            return std::string(v.UTF8String);
+        };
+        if (pigeon.token.empty()) pigeon.token = readDoc(@"pigeon_token");
+        if (std::string v = readDoc(@"pigeon_auto_confirm"); !v.empty()) pigeon.autoConfirm = truthy(v);
+        if (std::string v = readDoc(@"pigeon_server_name"); !v.empty()) {
+            serverName = v;
+            serverNameGiven = true;
+        }
+        if (pigeon.token.empty()) {
+            if (NSString* t = [defs stringForKey:@"pigeon_token"]; t.length > 0) {
+                pigeon.token = std::string(t.UTF8String);
+                [defs removeObjectForKey:@"pigeon_token"];
+            }
+        }
+        if (NSString* v = [defs stringForKey:@"pigeon_auto_confirm"]; v.length > 0)
+            pigeon.autoConfirm = truthy(std::string(v.UTF8String));
+    }
+    if (!pigeon.token.empty() || (!argvAddr && !pigeon.forget && pigeonBound())) {
+        if (serverNameGiven) pigeon.serverName = serverName;
+        SPDLOG_INFO("pigeon mode (token={}, auto_confirm={}, preselect='{}')",
+                    pigeon.token.empty() ? "no" : "yes", pigeon.autoConfirm, pigeon.serverName);
+        return playerPigeon(pigeon);
     }
 
     // Priority 2: Documents files written by spyder (house_arrest/AFC).

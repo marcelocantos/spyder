@@ -108,10 +108,16 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
     //
     // Safe rects are not known before SessionConfig, and are not “updated”
     // after it. They are computed for the first time after policy is on glass.
-    spyder::PlayerWireBridge wire({host, port, serverName});
+    auto setEnd = [&](PlayerOptions::End e) {
+        if (opts.endReason) *opts.endReason = e;
+    };
+    setEnd(PlayerOptions::End::Error);
+    spyder::PlayerWireBridge::Config wcfg{host, port, serverName};
+    wcfg.connection = opts.connection;
+    spyder::PlayerWireBridge wire(std::move(wcfg));
     wire::SessionConfig cfg{};
     if (!wire.connect(cfg)) {
-        SDL_Quit();
+        if (!opts.keepSdl) SDL_Quit();
         return 1;
     }
     SPDLOG_INFO("SessionConfig: sensors={:#x} orientation={} transport={} flags={:#x}",
@@ -460,6 +466,7 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
         auto pump = render.pumpEvents();
         if (pump.quit) {
             SPDLOG_INFO("player: exit — SDL quit event");
+            setEnd(PlayerOptions::End::UserQuit);
             break;
         }
         if (pump.surfaceChanged) sendViewerDiscovery();
@@ -496,12 +503,14 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
                          });
         } else if (script && opts.exitAfterScript) {
             SPDLOG_INFO("player: script complete — exiting");
+            setEnd(PlayerOptions::End::ScriptDone);
             break;
         }
 
         const uint64_t tPump0 = SDL_GetPerformanceCounter();
         if (!wire.pump()) {
             SPDLOG_INFO("player: exit — wire closed");
+            setEnd(PlayerOptions::End::WireClosed);
             break;
         }
         // 🎯T154 SP2T: server→player durable push (stream / detach). Write
@@ -718,7 +727,7 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
         trace << "{\"k\":\"exit\",\"t_ms\":" << SDL_GetTicks()
               << ",\"frames\":" << frameCount << "}\n";
     }
-    SDL_Quit();
+    if (!opts.keepSdl) SDL_Quit();
     SPDLOG_INFO("Player exited ({} frames decoded)", frameCount);
     return 0;
 }

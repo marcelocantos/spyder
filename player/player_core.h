@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #pragma once
+#include <memory>
 #include <string>
+
+namespace spyder { class WsConnection; }
 
 // Spyder player core — H.264 stream glass.
 // Connects to the stream relay (spyder serve) at host:port, pairs with the
@@ -21,8 +24,34 @@ struct PlayerOptions {
     int deviceClassOverride = -1;  // wire deviceClass (1 phone, 2 tablet, 3 desktop)
     bool exitAfterScript = false;  // quit once the script has fully played
     int initialW = 0, initialH = 0; // glass geometry override (oracle parity)
+
+    // 🎯T93.3 pigeon: run the session over this already-open wire (a pigeon
+    // `wire/<server>` stream) instead of the relay WebSocket, and leave SDL
+    // initialised on return so the catalogue picker can take the screen back.
+    std::shared_ptr<spyder::WsConnection> connection;
+    bool keepSdl = false;
+    // Why the session loop ended (set when non-null).
+    enum class End { Error, UserQuit, WireClosed, ScriptDone };
+    End* endReason = nullptr;
 };
 
 int playerCore(const std::string& host, int port,
                const std::string& serverName = "server",
                const PlayerOptions& opts = {});
+
+// 🎯T93.3: the player bound to a spyder daemon over pigeon (player_pigeon.cpp).
+struct PigeonOptions {
+    std::string token;           // pairing token (pigeon_token); pairs first when set
+    bool autoConfirm = false;    // accept the confirmation code without a human
+    std::string serverName;      // preselect this catalogue entry once (server_name)
+    std::string caFile;          // trust this relay certificate (PEM)
+    bool insecureSkipVerify = false;
+    std::string relayOverride;   // "host:port" to dial instead of the binding's relay
+    std::string storeDir;        // desktop: keep identity/binding here
+    bool forget = false;         // drop the stored binding first
+    bool exitAfterSession = false; // quit instead of returning to the list
+};
+
+// True when a binding is stored (storeDir: desktop override, else default).
+bool pigeonBound(const std::string& storeDir = {});
+int playerPigeon(const PigeonOptions&, const PlayerOptions& = {});

@@ -10,3 +10,12 @@
 [submodule "player/vendor/github.com/libsdl-org/SDL_image"]
 	path = player/vendor/github.com/libsdl-org/SDL_image
 	url = https://github.com/libsdl-org/SDL_image.git
+[submodule "player/vendor/github.com/jedisct1/libsodium"]
+	path = player/vendor/github.com/jedisct1/libsodium
+	url = https://github.com/jedisct1/libsodium.git
+[submodule "player/vendor/github.com/ngtcp2/ngtcp2"]
+	path = player/vendor/github.com/ngtcp2/ngtcp2
+	url = https://github.com/ngtcp2/ngtcp2.git
+[submodule "player/vendor/github.com/quictls/openssl"]
+	path = player/vendor/github.com/quictls/openssl
+	url = https://github.com/quictls/openssl.git

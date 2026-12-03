@@ -28,7 +28,8 @@ INCLUDES = \
 	-I$(PLAYER_ROOT)/vendor/deepparser \
 	-I$(PLAYER_ROOT)/vendor/lunasvg/include \
 	-I$(PLAYER_ROOT)/vendor/lunasvg/plutovg/include \
-	-I$(PLAYER_ROOT)/vendor/sokol
+	-I$(PLAYER_ROOT)/vendor/sokol \
+	-I$(PLAYER_ROOT)/vendor/pigeon/include
 
 DEFS = \
 	-DSQLITE_ENABLE_SESSION -DSQLITE_ENABLE_PREUPDATE_HOOK -DSQLITE_ENABLE_DESERIALIZE \
@@ -61,6 +62,9 @@ FRAMEWORKS = \
 CXX_SRC = \
 	$(PLAYER_ROOT)/main.cpp \
 	$(PLAYER_ROOT)/player_core.cpp \
+	$(PLAYER_ROOT)/player_pigeon.cpp \
+	$(PLAYER_ROOT)/src/PigeonLink.cpp \
+	$(PLAYER_ROOT)/src/SecretStore_file.cpp \
 	$(PLAYER_ROOT)/src/PlayerRender.cpp \
 	$(PLAYER_ROOT)/src/PlayerWireBridge.cpp \
 	$(PLAYER_ROOT)/src/WebSocketClient.cpp \
@@ -97,10 +101,34 @@ C_SRC = \
 	$(PLAYER_ROOT)/vendor/deepparser/parse.c \
 	$(wildcard $(PLAYER_ROOT)/vendor/lunasvg/plutovg/source/*.c)
 
+# 🎯T93.3 pigeon C core (vendor/pigeon, copied from pigeon master) and its
+# native deps (libsodium, quictls, ngtcp2: submodules, cooked by
+# vendor/pigeon/build-deps.sh into vendor/pigeon/build/macos).
+.DEFAULT_GOAL := all
+PIGEON_DIR  := $(PLAYER_ROOT)/vendor/pigeon
+PIGEON_DEPS := $(PIGEON_DIR)/build/macos
+PIGEON_SRC = $(addprefix $(PIGEON_DIR)/src/, \
+	pigeon.c crypto.c noise.c record.c session.c session_gen.c \
+	session_handshake.c listener.c pairing.c pairing_driver_fsm.c \
+	pairingceremony_gen.c wire_gen.c ngtcp2_transport.c listener_ngtcp2.c)
+PIGEON_OBJ = $(patsubst $(PLAYER_ROOT)/%.c,$(BUILD_DIR)/%.o,$(PIGEON_SRC))
+PIGEON_CFLAGS = -std=c11 -O2 -DPIGEON_CRYPTO_LIBSODIUM -DPIGEON_MAX_MSG=1048576 \
+	-I$(PIGEON_DIR)/include -I$(PIGEON_DIR)/include/pigeon -I$(PIGEON_DIR)/src \
+	-I$(PIGEON_DEPS)/include
+PIGEON_LIBS = $(addprefix $(PIGEON_DEPS)/lib/, \
+	libngtcp2_crypto_quictls.a libngtcp2.a libssl.a libcrypto.a libsodium.a)
+
+$(PIGEON_DEPS)/.stamp:
+	$(PIGEON_DIR)/build-deps.sh macos
+
+$(PIGEON_OBJ): $(BUILD_DIR)/vendor/pigeon/%.o: $(PIGEON_DIR)/%.c $(PIGEON_DEPS)/.stamp
+	@mkdir -p $(dir $@)
+	$(CC) $(PIGEON_CFLAGS) -MMD -MP -c $< -o $@
+
 CXX_OBJ = $(patsubst $(PLAYER_ROOT)/%.cpp,$(BUILD_DIR)/%.o,$(filter %.cpp,$(CXX_SRC)))
 MM_OBJ  = $(patsubst $(PLAYER_ROOT)/%.mm,$(BUILD_DIR)/%.o,$(MM_SRC))
 C_OBJ   = $(patsubst $(PLAYER_ROOT)/%.c,$(BUILD_DIR)/%.o,$(C_SRC))
-OBJS    = $(CXX_OBJ) $(MM_OBJ) $(C_OBJ)
+OBJS    = $(CXX_OBJ) $(MM_OBJ) $(C_OBJ) $(PIGEON_OBJ)
 
 .PHONY: all player clean check-wire check-blobstore web check-wire-web
 
@@ -221,7 +249,7 @@ $(PLAYER): $(OBJS)
 	@mkdir -p $(dir $@)
 	@test -f $(PLAYER_ROOT)/vendor/sdl3/lib/macos-arm64/libSDL3.a || { \
 	  echo "error: missing vendored SDL under player/vendor/sdl3"; exit 1; }
-	$(CXX) $(CXXFLAGS) $^ $(SDL_LIBS) $(FRAMEWORKS) -o $@
+	$(CXX) $(CXXFLAGS) $^ $(SDL_LIBS) $(PIGEON_LIBS) $(FRAMEWORKS) -o $@
 	@echo "built $@ (spyder player — protocol-only to ge servers)"
 
 $(BUILD_DIR)/%.o: $(PLAYER_ROOT)/%.cpp

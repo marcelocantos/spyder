@@ -57,6 +57,30 @@ set(PLAYER_SOURCES
     ${PLUTOVG_SRC}
 )
 
+# 🎯T93.3 pigeon: the C core (vendor/pigeon) compiled here, its native deps
+# (libsodium, quictls, ngtcp2) cooked per SDK by vendor/pigeon/build-deps.sh.
+set(PIGEON_DIR ${PLAYER_ROOT}/vendor/pigeon)
+foreach(_sdk iphoneos iphonesimulator)
+    execute_process(COMMAND ${PIGEON_DIR}/build-deps.sh ${_sdk} RESULT_VARIABLE _rc)
+    if(NOT _rc EQUAL 0)
+        message(FATAL_ERROR "pigeon deps for ${_sdk} failed (${PIGEON_DIR}/build-deps.sh ${_sdk})")
+    endif()
+endforeach()
+set(PIGEON_C_SOURCES)
+foreach(_f pigeon.c crypto.c noise.c record.c session.c session_gen.c
+        session_handshake.c listener.c pairing.c pairing_driver_fsm.c
+        pairingceremony_gen.c wire_gen.c ngtcp2_transport.c listener_ngtcp2.c)
+    list(APPEND PIGEON_C_SOURCES ${PIGEON_DIR}/src/${_f})
+endforeach()
+set_source_files_properties(${PIGEON_C_SOURCES} PROPERTIES
+    COMPILE_DEFINITIONS "PIGEON_CRYPTO_LIBSODIUM;PIGEON_MAX_MSG=1048576"
+    INCLUDE_DIRECTORIES "${PIGEON_DIR}/include/pigeon;${PIGEON_DIR}/src;${PIGEON_DIR}/build/iphoneos/include")
+list(APPEND PLAYER_SOURCES
+    ${PLAYER_ROOT}/player_pigeon.cpp
+    ${PLAYER_ROOT}/src/PigeonLink.cpp
+    ${PLAYER_ROOT}/src/SecretStore_ios.mm
+    ${PIGEON_C_SOURCES})
+
 set_source_files_properties(${PLAYER_ROOT}/src/SokolSurface_apple.mm
     PROPERTIES COMPILE_FLAGS "-fobjc-arc")
 
@@ -89,6 +113,7 @@ function(add_player_variant target_name bundle_id info_plist xcassets_dir)
         ${PLAYER_ROOT}/vendor/lunasvg/include
         ${PLAYER_ROOT}/vendor/lunasvg/plutovg/include
         ${PLAYER_ROOT}/vendor/sokol
+        ${PIGEON_DIR}/include
         ${CMAKE_CURRENT_SOURCE_DIR}
     )
 
@@ -100,6 +125,11 @@ function(add_player_variant target_name bundle_id info_plist xcassets_dir)
         -lharfbuzz
         -lplutosvg
         -lplutovg
+        -lngtcp2_crypto_quictls
+        -lngtcp2
+        -lssl
+        -lcrypto
+        -lsodium
     )
 
     target_link_libraries(${target_name} PRIVATE
@@ -151,8 +181,8 @@ function(add_player_variant target_name bundle_id info_plist xcassets_dir)
         XCODE_GENERATE_SCHEME TRUE
         XCODE_SCHEME_ENABLE_GPU_API_VALIDATION OFF
         XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET 16.3
-        "XCODE_ATTRIBUTE_LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" "${SDL_DEVICE_DIR}"
-        "XCODE_ATTRIBUTE_LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" "${SDL_SIM_DIR}"
+        "XCODE_ATTRIBUTE_LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" "${SDL_DEVICE_DIR} ${PIGEON_DIR}/build/iphoneos/lib"
+        "XCODE_ATTRIBUTE_LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" "${SDL_SIM_DIR} ${PIGEON_DIR}/build/iphonesimulator/lib"
     )
 endfunction()
 

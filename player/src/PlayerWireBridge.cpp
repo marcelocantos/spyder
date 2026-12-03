@@ -147,10 +147,14 @@ PlayerWireBridge::PlayerWireBridge(Config config)
 PlayerWireBridge::~PlayerWireBridge() = default;
 
 bool PlayerWireBridge::connect(wire::SessionConfig& outConfig) {
-    const std::string path = "/ws/wire?preference=" + i_->cfg.serverName
-                           + "&name=" + i_->cfg.serverName;
-    i_->conn = spyder::connectWebSocket(i_->cfg.host, i_->cfg.port, path,
-                                    i_->cfg.connectTimeoutMs);
+    if (i_->cfg.connection) {
+        i_->conn = i_->cfg.connection;
+    } else {
+        const std::string path = "/ws/wire?preference=" + i_->cfg.serverName
+                               + "&name=" + i_->cfg.serverName;
+        i_->conn = spyder::connectWebSocket(i_->cfg.host, i_->cfg.port, path,
+                                        i_->cfg.connectTimeoutMs);
+    }
     if (!i_->conn || !i_->conn->isOpen()) {
         SPDLOG_ERROR("PlayerWireBridge: failed to connect to stream relay");
         return false;
