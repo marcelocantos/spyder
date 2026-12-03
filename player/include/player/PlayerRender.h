@@ -32,6 +32,8 @@
 
 namespace spyder {
 
+namespace cmdstream { class Cache; }
+
 class PlayerRender {
 public:
     struct Config {
@@ -109,6 +111,17 @@ public:
     void uploadCmdImage(const CmdImageUpload&);
     void drawCmdSpriteRun(const CmdSpriteRunDraw&);
     void endCmdFrame(); // marks cmdstream mode for render()
+
+    // 🎯T256: replay one or more full sokol SP2S packets in arrival order onto
+    // the local GPU swapchain. Returns true if a frame was presented.
+    struct SokolPacketView {
+        uint32_t seq = 0;
+        const uint8_t* data = nullptr;
+        size_t size = 0;
+    };
+    bool replaySokolPackets(cmdstream::Cache* cache,
+                            const std::vector<SokolPacketView>& packets,
+                            uint32_t& outPresentedSeq);
 
     // Drain SDL events. Returns:
     //   quit           — SDL_EVENT_QUIT received

@@ -74,6 +74,33 @@ enum class Op : uint16_t {
     // MakeEncodedImage: u32 id, u8 format (0=png), Hash encoded_bytes
     // Player decodes to RGBA (w/h from decode). Flatten fallback = MakeImage.
     MakeEncodedImage = 42,
+
+    // ── Full sokol_gfx command-stream ops (🎯T128.2.2 / 🎯T128.2.4 / 🎯T204.2) ──
+    SgMakeBuffer      = 50,
+    SgDestroyBuffer   = 51,
+    SgUpdateBuffer    = 52,
+    SgAppendBuffer    = 53,
+    SgMakeImage       = 54,
+    SgDestroyImage    = 55,
+    SgUpdateImage     = 56,
+    SgMakeSampler     = 57,
+    SgDestroySampler  = 58,
+    SgMakeView        = 59,
+    SgDestroyView     = 60,
+    SgMakeShader      = 61,
+    SgDestroyShader   = 62,
+    SgMakePipeline    = 63,
+    SgDestroyPipeline = 64,
+    SgBeginPass       = 65,
+    SgEndPass         = 66,
+    SgCommit          = 67,
+    SgApplyViewport   = 68,
+    SgApplyScissor    = 69,
+    SgApplyPipeline   = 70,
+    SgApplyBindings   = 71,
+    SgApplyUniforms   = 72,
+    SgDraw            = 73,
+    SgResetStateCache = 74,
 };
 
 // Encoded-image format tag for Op::MakeEncodedImage.
@@ -240,7 +267,7 @@ public:
     Stats stats() const { return stats_; }
     void resetStats() { stats_ = {}; }
 
-private:
+    // Low-level wire primitives (used by CmdStreamSg serializers).
     void putU8(uint8_t v);
     void putU16(uint16_t v);
     void putU32(uint32_t v);
@@ -248,8 +275,10 @@ private:
     void putF32(float v);
     void putHash(const Hash& h);
     void putBytes(const void* p, size_t n);
+    void putStr(const char* s);
     void putOp(Op op);
 
+private:
     Cache* cache_ = nullptr; // optional: record what we have sent
     std::vector<uint8_t> buf_;
     // Hashes already fully transferred in this Writer's lifetime (and/or
@@ -280,6 +309,7 @@ public:
         float f32();
         Hash hash();
         std::span<const uint8_t> bytes(size_t n);
+        std::string str();
         bool remain() const { return ok && p < end; }
     };
 

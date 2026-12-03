@@ -442,6 +442,9 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
     // Present-rate meter for the ≥55 fps gate (cmdstream + video).
     uint64_t fpsWindowStart = SDL_GetPerformanceCounter();
     uint64_t fpsWindowFrames = 0;
+    bool fpsWindowCmdstream = false;
+    size_t fpsWindowLastWire = 0;
+    uint32_t fpsWindowLastSeq = 0;
     const uint64_t freq = SDL_GetPerformanceFrequency();
 
     while (!spyder::shouldQuit()) {
@@ -514,28 +517,50 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
         const uint64_t tPump1 = SDL_GetPerformanceCounter();
 
         bool presentedCmd = false;
+        bool presentedSokol = false;
         bool got = false;
+        std::vector<spyder::PlayerWireBridge::SokolPacket> sokolPkts;
         if (opts.headless) {
             // Drain and count frames; no GPU. Trace a heartbeat each frame
             // so the oracle can assert sustained delivery.
-            if (wire.pollCmdFrame(cmdFrame) || wire.pollFrame(decodedFrame)) {
+            if (wire.pollSokolPackets(sokolPkts)) {
+                frameCount += static_cast<int>(sokolPkts.size());
+                fpsWindowFrames += static_cast<int>(sokolPkts.size());
+                cmdFrame.seq = sokolPkts.back().seq;
+                cmdFrame.serverUs = sokolPkts.back().serverUs;
+                got = true;
+            } else if (wire.pollCmdFrame(cmdFrame) || wire.pollFrame(decodedFrame)) {
                 frameCount++;
                 fpsWindowFrames++;
                 got = true;
-                // 🎯T159: sampled emit→receipt latency for the oracle's
-                // live tier (same host as the server ⇒ same clock).
-                if (trace.good() && cmdFrame.serverUs != 0 &&
-                    (frameCount % 60) == 0) {
-                    using namespace std::chrono;
-                    const uint64_t epochUs =
-                        static_cast<uint64_t>(duration_cast<microseconds>(
-                            system_clock::now().time_since_epoch()).count());
-                    trace << "{\"k\":\"frame_meta\",\"seq\":"
-                          << cmdFrame.seq << ",\"server_us\":"
-                          << cmdFrame.serverUs << ",\"recv_us\":" << epochUs
-                          << "}\n";
-                    trace.flush();
-                }
+            }
+            if (got && trace.good() && cmdFrame.serverUs != 0 &&
+                (frameCount % 60) == 0) {
+                using namespace std::chrono;
+                const uint64_t epochUs =
+                    static_cast<uint64_t>(duration_cast<microseconds>(
+                        system_clock::now().time_since_epoch()).count());
+                trace << "{\"k\":\"frame_meta\",\"seq\":"
+                      << cmdFrame.seq << ",\"server_us\":"
+                      << cmdFrame.serverUs << ",\"recv_us\":" << epochUs
+                      << "}\n";
+                trace.flush();
+            }
+        } else if (wire.pollSokolPackets(sokolPkts)) {
+            std::vector<spyder::PlayerRender::SokolPacketView> views;
+            views.reserve(sokolPkts.size());
+            for (const auto& p : sokolPkts) {
+                views.push_back({p.seq, p.payload.data(), p.payload.size()});
+            }
+            uint32_t presSeq = 0;
+            if (render.replaySokolPackets(wire.cmdCache(), views, presSeq)) {
+                cmdFrame.seq = presSeq;
+                cmdFrame.serverUs = sokolPkts.back().serverUs;
+                frameCount++;
+                fpsWindowFrames++;
+                got = true;
+                presentedCmd = true;
+                presentedSokol = true;
             }
         } else if (wire.pollCmdFrame(cmdFrame)) {
             render.beginCmdFrame(cmdFrame.contentW, cmdFrame.contentH);
@@ -571,7 +596,7 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
         const uint64_t tUp1 = SDL_GetPerformanceCounter();
 
         spyder::PlayerRender::RenderStats rs{};
-        if (!opts.headless) rs = render.render();
+        if (!opts.headless && !presentedSokol) rs = render.render();
         if (presentedCmd) {
             const uint64_t nowUs =
                 SDL_GetPerformanceCounter() * 1000000ull / freq;
@@ -611,6 +636,11 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
             ptLastUs = nowUs;
         }
         auto stats = wire.lastPumpStats();
+        if (stats.framesThisTick > 0) {
+            if (stats.cmdstream) fpsWindowCmdstream = true;
+            if (stats.lastWireBytes > 0) fpsWindowLastWire = stats.lastWireBytes;
+            fpsWindowLastSeq = stats.lastSeq;
+        }
         const float tickHz = float(freq);
         playerLog.record({SDL_GetPerformanceCounter(),
                           stats.framesThisTick, stats.lastSeq,
@@ -625,21 +655,30 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
         if (winSec >= 1.0) {
             const double fps = double(fpsWindowFrames) / winSec;
 #ifdef __EMSCRIPTEN__
-            spyder_browser_note_fps(fps, stats.cmdstream ? 1 : 0);
+            spyder_browser_note_fps(fps, fpsWindowCmdstream ? 1 : 0);
 #endif
             SPDLOG_INFO("PlayerFPS: {:.1f} fps over {:.2f}s ({} frames) "
                         "cmdstream={} last_wire={}B last_seq={}",
                         fps, winSec, fpsWindowFrames,
-                        stats.cmdstream ? 1 : 0,
-                        stats.lastWireBytes, stats.lastSeq);
+                        fpsWindowCmdstream ? 1 : 0,
+                        fpsWindowLastWire, fpsWindowLastSeq);
             fpsWindowStart = now;
             fpsWindowFrames = 0;
+            fpsWindowCmdstream = false;
+            fpsWindowLastWire = 0;
         }
 
 #ifdef __EMSCRIPTEN__
         // Yield to the browser event loop each iteration (ASYNCIFY):
         // delivers WebSocket messages, input events, and display refresh.
         spyderWebYield();
+#else
+        // In SokolSurface / headless mode there is no SDL_Renderer vsync wait
+        // on idle ticks; sleep 1 ms when nothing was presented so we do not
+        // busy-spin a core at 300k+ ticks/s.
+        if (!got && !presentedSokol && rs.renderMs == 0.0f) {
+            SDL_Delay(1);
+        }
 #endif
     }
 

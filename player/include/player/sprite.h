@@ -6,6 +6,9 @@
 #pragma once
 
 #include <player/Linalg.h>
+#ifndef SPYDER_PLAYER_NO_SOKOL
+#include "sokol_gfx.h"
+#endif
 
 #include <cstdint>
 #include <vector>
@@ -17,8 +20,13 @@ struct Rect {
 };
 
 struct Sprite {
+#ifdef SPYDER_PLAYER_NO_SOKOL
     struct { uint32_t id = 0; } tex;
     struct { uint32_t id = 0; } view;
+#else
+    sg_image tex{};
+    sg_view view{};
+#endif
     int width = 0;
     int height = 0;
 

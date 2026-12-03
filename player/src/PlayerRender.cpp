@@ -13,7 +13,16 @@
 #include "CutoutInsets.h"
 
 #include <SDL3/SDL.h>
+#include <SDL3_image/SDL_image.h>
 #include <spdlog/spdlog.h>
+
+#ifndef SPYDER_PLAYER_NO_SOKOL
+#include <player/SokolReplay.h>
+#include <player/SokolSurface.h>
+#include <player/SokolVideoQuad.h>
+#include <cstdlib>
+#include <filesystem>
+#endif
 
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
@@ -35,6 +44,13 @@ struct PlayerRender::Impl {
     SDL_Texture* videoTex = nullptr;
     int texW = 0, texH = 0;
     SDL_PixelFormat texFormat = SDL_PIXELFORMAT_UNKNOWN;
+
+#ifndef SPYDER_PLAYER_NO_SOKOL
+    std::unique_ptr<SokolSurface> sokolSurface;
+    std::unique_ptr<SokolReplay> sokolReplay;
+    std::unique_ptr<SokolVideoQuad> videoQuad;
+    bool usingSokol = false;
+#endif
 
     // 🎯T128 cmdstream sprite textures (image_id → SDL_Texture RGBA).
     std::unordered_map<uint32_t, SDL_Texture*> cmdTextures;
@@ -136,6 +152,9 @@ PlayerRender::PlayerRender(const Config& cfg)
     Uint32 flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (cfg.borderless) flags |= SDL_WINDOW_BORDERLESS;
 #endif
+#if !defined(SPYDER_PLAYER_NO_SOKOL) && defined(__APPLE__)
+    if (!cfg.headless) flags |= SDL_WINDOW_METAL;
+#endif
 
     i_->window = SDL_CreateWindow("Spyder Player", winW, winH, flags);
     if (!i_->window) {
@@ -155,14 +174,32 @@ PlayerRender::PlayerRender(const Config& cfg)
         SPDLOG_INFO("PlayerRender: headless — no renderer/decoder");
         return; // window (dummy driver) exists for size queries only
     }
+#ifndef SPYDER_PLAYER_NO_SOKOL
+    i_->sokolSurface = std::make_unique<SokolSurface>(i_->window);
+    if (i_->sokolSurface && i_->sokolSurface->valid()) {
+        i_->videoQuad = std::make_unique<SokolVideoQuad>();
+        i_->usingSokol = true;
+        SPDLOG_INFO("PlayerRender: using SokolSurface (cmdstream replay + H.264 video quad)");
+    } else {
+        SPDLOG_WARN("PlayerRender: SokolSurface init failed — falling back to SDL_Renderer");
+        i_->sokolSurface.reset();
+        i_->renderer = SDL_CreateRenderer(i_->window, nullptr);
+    }
+#else
     i_->renderer = SDL_CreateRenderer(i_->window, nullptr);
     if (!i_->renderer) {
         SPDLOG_ERROR("PlayerRender: SDL_CreateRenderer failed: {}", SDL_GetError());
     }
+#endif
 }
 
 PlayerRender::~PlayerRender() {
     if (i_->accelSensor) SDL_CloseSensor(i_->accelSensor);
+#ifndef SPYDER_PLAYER_NO_SOKOL
+    i_->sokolReplay.reset();
+    i_->videoQuad.reset();
+    i_->sokolSurface.reset();
+#endif
     for (auto& kv : i_->cmdTextures) {
         if (kv.second) SDL_DestroyTexture(kv.second);
     }
@@ -361,12 +398,20 @@ void PlayerRender::fillPlayerCapabilities(wire::PlayerCapabilities& out) const {
     out.sokolBackend = wire::kSokolBackendNone;
     out.shaderFormats = 0;
     out.textureFormats = wire::kTexFmtNone;
-    // When SPYDER_PLAYER_NO_SOKOL is removed (🎯T256), the live sokol context
-    // populates sokolBackend, shaderFormats, textureFormats and sets
-    // kTransportBitCommandStream here.
+#ifndef SPYDER_PLAYER_NO_SOKOL
+    if (i_->sokolSurface && i_->sokolSurface->valid()) {
+        i_->sokolSurface->fillCapabilities(out);
+    }
+#endif
 }
 
 void PlayerRender::updateVideoTexture(const VideoFrame& frame) {
+#ifndef SPYDER_PLAYER_NO_SOKOL
+    if (i_->usingSokol && i_->videoQuad) {
+        i_->videoQuad->upload(frame);
+        return;
+    }
+#endif
     if (!i_->renderer) return;
 
     SDL_PixelFormat sdlFormat = SDL_PIXELFORMAT_UNKNOWN;
@@ -455,6 +500,91 @@ void PlayerRender::endCmdFrame() {
     // render() consumes cmdRuns when cmdFramePending.
 }
 
+bool PlayerRender::replaySokolPackets(cmdstream::Cache* cache,
+                                      const std::vector<SokolPacketView>& packets,
+                                      uint32_t& outPresentedSeq) {
+#ifndef SPYDER_PLAYER_NO_SOKOL
+    if (!i_->usingSokol || !i_->sokolSurface || !i_->sokolSurface->valid() ||
+        packets.empty() || !cache) {
+        return false;
+    }
+    if (!i_->sokolReplay) {
+        i_->sokolReplay = std::make_unique<SokolReplay>(cache);
+    }
+
+    sg_swapchain sc{};
+    if (!i_->sokolSurface->acquireSwapchain(sc)) return false;
+
+    // 🎯T204.7 Parity oracle: if SPYDER_PARITY_OUT_DIR + SPYDER_PARITY_SEQ
+    // match the final packet we are about to draw, arm drawable readback.
+    static const int parityTargetSeq = [] {
+        if (const char* e = std::getenv("SPYDER_PARITY_SEQ"); e && *e) {
+            return std::atoi(e);
+        }
+        return -1;
+    }();
+    static const char* parityOutDir = std::getenv("SPYDER_PARITY_OUT_DIR");
+
+    bool presented = false;
+    for (size_t idx = 0; idx < packets.size(); ++idx) {
+        const auto& pkt = packets[idx];
+        const bool isLast = (idx + 1 == packets.size());
+        const bool isParityTarget =
+            (parityOutDir && *parityOutDir &&
+             parityTargetSeq >= 0 && static_cast<int>(pkt.seq) == parityTargetSeq);
+        const bool doDraw = isLast || isParityTarget;
+        if (isParityTarget) {
+            const uint32_t capSeq = pkt.seq;
+            i_->sokolSurface->captureNextFrame([capSeq](const uint8_t* rgba, int w, int h) {
+                std::error_code ec;
+                std::filesystem::create_directories(parityOutDir, ec);
+                const std::string path = std::string(parityOutDir) + "/player_" +
+                                         std::to_string(capSeq) + ".png";
+                SDL_Surface* surf = SDL_CreateSurfaceFrom(
+                    w, h, SDL_PIXELFORMAT_RGBA32, const_cast<uint8_t*>(rgba), w * 4);
+                if (surf) {
+                    if (IMG_SavePNG(surf, path.c_str())) {
+                        SPDLOG_INFO("ParityOracle: saved player frame seq={} ({}x{}) -> {}",
+                                    capSeq, w, h, path);
+                    } else {
+                        SPDLOG_ERROR("ParityOracle: IMG_SavePNG {} failed: {}",
+                                     path, SDL_GetError());
+                    }
+                    SDL_DestroySurface(surf);
+                }
+            });
+        }
+        SokolReplay::FrameInfo info{};
+        if (i_->sokolReplay->replay(
+                std::span<const uint8_t>(pkt.data, pkt.size), sc, doDraw, info)) {
+            if (isParityTarget && !isLast && info.committed) {
+                // Flush parity capture immediately before drawing the trailing packet.
+                i_->sokolSurface->presentFrame();
+                if (!i_->sokolSurface->acquireSwapchain(sc)) {
+                    outPresentedSeq = info.seq;
+                    return true;
+                }
+            }
+            if (isLast) {
+                outPresentedSeq = info.seq;
+                presented = info.committed;
+            }
+        } else {
+            SPDLOG_WARN("PlayerRender: SokolReplay failed on seq={} ({} bytes)",
+                        pkt.seq, pkt.size);
+        }
+    }
+    if (!presented) {
+        i_->sokolSurface->captureNextFrame(nullptr);
+    }
+    i_->sokolSurface->presentFrame();
+    return presented;
+#else
+    (void)cache; (void)packets; (void)outPresentedSeq;
+    return false;
+#endif
+}
+
 PlayerRender::PumpResult PlayerRender::pumpEvents() {
     PumpResult r;
     SDL_Event e;
@@ -469,12 +599,26 @@ PlayerRender::PumpResult PlayerRender::pumpEvents() {
         case SDL_EVENT_WINDOW_SAFE_AREA_CHANGED:
         case SDL_EVENT_DISPLAY_ORIENTATION:
             r.surfaceChanged = true;
+#ifndef SPYDER_PLAYER_NO_SOKOL
+            if (i_->sokolSurface && i_->window) {
+                int pw = 0, ph = 0;
+                if (SDL_GetWindowSizeInPixels(i_->window, &pw, &ph) && pw > 0 && ph > 0) {
+                    i_->sokolSurface->onResize(pw, ph);
+                }
+            }
+#endif
             break;
         case SDL_EVENT_DID_ENTER_BACKGROUND:
             r.lifecycleKind = wire::kLifeBackground;
+#ifndef SPYDER_PLAYER_NO_SOKOL
+            if (i_->sokolSurface) i_->sokolSurface->onBackground();
+#endif
             break;
         case SDL_EVENT_DID_ENTER_FOREGROUND:
             r.lifecycleKind = wire::kLifeForeground;
+#ifndef SPYDER_PLAYER_NO_SOKOL
+            if (i_->sokolSurface) i_->sokolSurface->onForeground();
+#endif
             break;
         case SDL_EVENT_LOW_MEMORY:
             r.lifecycleKind = wire::kLifeMemory;
@@ -556,6 +700,22 @@ PlayerRender::PumpResult PlayerRender::pumpEvents() {
 
 PlayerRender::RenderStats PlayerRender::render() {
     RenderStats s;
+#ifndef SPYDER_PLAYER_NO_SOKOL
+    if (i_->usingSokol) {
+        if (!i_->sokolSurface || !i_->sokolSurface->valid() ||
+            !i_->videoQuad || !i_->videoQuad->hasFrame()) {
+            return s;
+        }
+        const uint64_t t0 = SDL_GetPerformanceCounter();
+        sg_swapchain sc{};
+        if (!i_->sokolSurface->acquireSwapchain(sc)) return s;
+        i_->videoQuad->draw(sc);
+        i_->sokolSurface->presentFrame();
+        const uint64_t t1 = SDL_GetPerformanceCounter();
+        s.renderMs = float(t1 - t0) * 1000.f / float(SDL_GetPerformanceFrequency());
+        return s;
+    }
+#endif
     if (!i_->renderer) return s;
 
     const uint64_t tDrainStart = SDL_GetPerformanceCounter();

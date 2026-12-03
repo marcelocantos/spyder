@@ -27,14 +27,14 @@ INCLUDES = \
 	-I$(PLAYER_ROOT)/vendor/freetype/include \
 	-I$(PLAYER_ROOT)/vendor/deepparser \
 	-I$(PLAYER_ROOT)/vendor/lunasvg/include \
-	-I$(PLAYER_ROOT)/vendor/lunasvg/plutovg/include
+	-I$(PLAYER_ROOT)/vendor/lunasvg/plutovg/include \
+	-I$(PLAYER_ROOT)/vendor/sokol
 
 DEFS = \
 	-DSQLITE_ENABLE_SESSION -DSQLITE_ENABLE_PREUPDATE_HOOK -DSQLITE_ENABLE_DESERIALIZE \
 	-DLUNASVG_BUILD_STATIC \
 	-DASIO_STANDALONE \
-	-DSPYDER_DESKTOP \
-	-DSPYDER_PLAYER_NO_SOKOL
+	-DSPYDER_DESKTOP
 
 CXXFLAGS ?= -std=c++20 -O2 -fobjc-arc
 CFLAGS   ?= -std=c11 -O2
@@ -65,6 +65,9 @@ CXX_SRC = \
 	$(PLAYER_ROOT)/src/PlayerWireBridge.cpp \
 	$(PLAYER_ROOT)/src/WebSocketClient.cpp \
 	$(PLAYER_ROOT)/src/CmdStream.cpp \
+	$(PLAYER_ROOT)/src/CmdStreamSg.cpp \
+	$(PLAYER_ROOT)/src/SokolReplay.cpp \
+	$(PLAYER_ROOT)/src/SokolVideoQuad.cpp \
 	$(PLAYER_ROOT)/src/Signal.cpp \
 	$(PLAYER_ROOT)/src/Resource.cpp \
 	$(PLAYER_ROOT)/src/FileIO.cpp \
@@ -73,11 +76,13 @@ CXX_SRC = \
 	$(PLAYER_ROOT)/src/Immersive_stub.cpp \
 	$(PLAYER_ROOT)/src/CutoutInsets_stub.cpp \
 	$(PLAYER_ROOT)/src/player_orientation_stub.cpp \
+	$(PLAYER_ROOT)/src/player_sprite_stub.cpp \
 	$(PLAYER_ROOT)/src/player_stubs.cpp \
 	$(PLAYER_ROOT)/vendor/src/sqlpipe.cpp \
 	$(wildcard $(PLAYER_ROOT)/vendor/lunasvg/source/*.cpp)
 
 MM_SRC = \
+	$(PLAYER_ROOT)/src/SokolSurface_apple.mm \
 	$(PLAYER_ROOT)/src/VideoDecoder_apple.mm \
 	$(PLAYER_ROOT)/src/FontLoader_apple.mm
 
@@ -131,6 +136,7 @@ WEB_CXX_SRC = \
 	$(PLAYER_ROOT)/src/Immersive_stub.cpp \
 	$(PLAYER_ROOT)/src/CutoutInsets_stub.cpp \
 	$(PLAYER_ROOT)/src/player_orientation_stub.cpp \
+	$(PLAYER_ROOT)/src/player_sprite_stub.cpp \
 	$(PLAYER_ROOT)/src/player_stubs.cpp \
 	$(PLAYER_ROOT)/vendor/src/sqlpipe.cpp \
 	$(wildcard $(PLAYER_ROOT)/vendor/lunasvg/source/*.cpp)

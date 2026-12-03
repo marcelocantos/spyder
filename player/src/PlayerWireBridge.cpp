@@ -92,6 +92,8 @@ struct PlayerWireBridge::Impl {
 
     // 🎯T128 — content-addressed resource cache for SP2S frames.
     cmdstream::Cache cmdCache;
+    // 🎯T256 — ordered full-sokol SP2S packet queue (never drops resource ops).
+    std::vector<SokolPacket> sokolQueue;
     uint8_t transport = wire::kTransportH264;
     // 🎯T156 display fix: image uploads must survive display-frame skipping.
     // The pending display frame is latest-only, but a skipped frame may be
@@ -284,6 +286,11 @@ bool PlayerWireBridge::pump() {
         uint32_t magic = 0;
         std::memcpy(&magic, data.data(), 4);
         if (magic == wire::kVideoStreamMagic) {
+            if (i_->transport == wire::kTransportCommandStream) {
+                // Drop any pre-negotiation H.264 AU so VideoDecoder is never
+                // created during a cmdstream session.
+                continue;
+            }
             // 🎯T142: validate the wire length before deriving any pointer/size.
             // Guards unsigned underflow of (length - 5), 32-bit overflow of
             // (8 + length), and the OOB seq/AVCC reads on a malformed message.
@@ -362,14 +369,66 @@ bool PlayerWireBridge::pump() {
             i_->stats.lastSeq = seq;
             haveDisplayFrame = true; // decoded into pending via callback soon
         } else if (magic == wire::kCommandStreamMagic) {
-            // 🎯T128 — SP2S. Prefer SpriteRun (draw-list) → CmdDisplayFrame.
-            // Legacy Present still fills DecodedFrame for SDL blit.
+            // 🎯T128 / 🎯T256 — SP2S.
             if (data.size() < sizeof(wire::MessageHeader)) continue;
             uint32_t length = 0;
             std::memcpy(&length, data.data() + 4, 4);
             if (data.size() < sizeof(wire::MessageHeader) + length) continue;
             const auto* payload = reinterpret_cast<const uint8_t*>(
                 data.data() + sizeof(wire::MessageHeader));
+
+#ifndef SPYDER_PLAYER_NO_SOKOL
+            // Peek past FrameBegin (+ any leading Blob/BlobRef ops) to detect
+            // full sokol ops (Op::Sg* >= 50). Hand full sokol payloads verbatim
+            // to SokolReplay in arrival order so resource state never drops.
+            {
+                cmdstream::Reader::Cursor peek{payload, payload + length, true};
+                uint32_t peekSeq = 0;
+                bool isFullSokol = false;
+                while (peek.remain()) {
+                    const uint16_t raw = peek.u16();
+                    if (!peek.ok) break;
+                    const auto op = static_cast<cmdstream::Op>(raw);
+                    if (op == cmdstream::Op::FrameBegin) {
+                        peekSeq = peek.u32();
+                        (void)peek.u8();
+                        (void)peek.u16();
+                        (void)peek.u16();
+                        continue;
+                    }
+                    if (op == cmdstream::Op::Blob) {
+                        (void)peek.hash();
+                        const uint32_t sz = peek.u32();
+                        (void)peek.bytes(sz);
+                        continue;
+                    }
+                    if (op == cmdstream::Op::BlobRef) {
+                        (void)peek.hash();
+                        continue;
+                    }
+                    if (raw >= static_cast<uint16_t>(cmdstream::Op::SgMakeBuffer)) {
+                        isFullSokol = true;
+                    }
+                    break;
+                }
+                if (isFullSokol) {
+                    SokolPacket pkt;
+                    pkt.seq = peekSeq;
+                    pkt.serverUs = (i_->metaSeq == peekSeq) ? i_->metaServerUs : 0;
+                    pkt.payload.assign(payload, payload + length);
+                    {
+                        std::lock_guard<std::mutex> lock(i_->frameMutex);
+                        i_->sokolQueue.push_back(std::move(pkt));
+                    }
+                    i_->stats.framesThisTick++;
+                    i_->stats.lastSeq = peekSeq;
+                    i_->stats.lastWireBytes = length;
+                    i_->stats.cmdstream = true;
+                    haveDisplayFrame = true;
+                    continue;
+                }
+            }
+#endif
 
             struct Ctx {
                 cmdstream::Cache* cache = nullptr;
@@ -750,6 +809,18 @@ bool PlayerWireBridge::pollFrame(DecodedFrame& out) {
     std::swap(out, i_->pending);
     i_->pendingReady = false;
     return true;
+}
+
+bool PlayerWireBridge::pollSokolPackets(std::vector<SokolPacket>& out) {
+    std::lock_guard<std::mutex> lock(i_->frameMutex);
+    if (i_->sokolQueue.empty()) return false;
+    out.swap(i_->sokolQueue);
+    i_->sokolQueue.clear();
+    return true;
+}
+
+cmdstream::Cache* PlayerWireBridge::cmdCache() {
+    return &i_->cmdCache;
 }
 
 int PlayerWireBridge::pollArmState() {

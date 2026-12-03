@@ -118,8 +118,18 @@ void Writer::putHash(const Hash& h) {
     buf_.insert(buf_.end(), h.begin(), h.end());
 }
 void Writer::putBytes(const void* p, size_t n) {
+    if (n == 0 || !p) return;
     auto* b = static_cast<const uint8_t*>(p);
     buf_.insert(buf_.end(), b, b + n);
+}
+void Writer::putStr(const char* s) {
+    if (!s || !*s) {
+        putU16(0);
+        return;
+    }
+    const size_t n = std::min<size_t>(std::strlen(s), 65535);
+    putU16(static_cast<uint16_t>(n));
+    putBytes(s, n);
 }
 void Writer::putOp(Op op) {
     putU16(static_cast<uint16_t>(op));
@@ -378,6 +388,13 @@ std::span<const uint8_t> Reader::Cursor::bytes(size_t n) {
     auto s = std::span<const uint8_t>(p, n);
     p += n;
     return s;
+}
+std::string Reader::Cursor::str() {
+    const uint16_t n = u16();
+    if (!ok || n == 0) return {};
+    auto s = bytes(n);
+    if (!ok) return {};
+    return std::string(reinterpret_cast<const char*>(s.data()), s.size());
 }
 
 bool Reader::decode(std::span<const uint8_t> payload,

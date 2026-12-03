@@ -28,6 +28,8 @@
 
 namespace spyder {
 
+namespace cmdstream { class Cache; }
+
 class PlayerWireBridge {
 public:
     struct Config {
@@ -143,6 +145,17 @@ public:
         bool hasPresent = false; // legacy Present path still fills pollFrame
     };
     bool pollCmdFrame(CmdDisplayFrame& out);
+
+    // 🎯T256 full sokol command-stream packets (Op::Sg* >= 50). Preserved in
+    // exact arrival order so no Blob / SgMake* / SgDestroy* / SgUpdate* is
+    // ever dropped.
+    struct SokolPacket {
+        uint32_t seq = 0;
+        uint64_t serverUs = 0;
+        std::vector<uint8_t> payload;
+    };
+    bool pollSokolPackets(std::vector<SokolPacket>& out);
+    cmdstream::Cache* cmdCache();
 
     // 🎯T158: server-owned arm state (SP2A). Returns -1 when no new state
     // arrived since the last poll; else 0/1. The glass applies this to
