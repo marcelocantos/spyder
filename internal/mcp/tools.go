@@ -901,9 +901,15 @@ func (h *Handler) handleTerminateAppContext(ctx context.Context, args map[string
 	if err := device.TerminateAppContext(ctx, adapter, id, bundleID); err != nil {
 		if appGone(err, bundleID) {
 			h.launched.Forget(id, bundleID)
+			if strings.HasPrefix(bundleID, playerBundleID) {
+				h.playerForwards.cleanup(id)
+			}
 			return toolText(fmt.Sprintf("%s already not running on %s", bundleID, dev))
 		}
 		return toolErr("terminate_app %s on %s: %v", bundleID, dev, err)
+	}
+	if strings.HasPrefix(bundleID, playerBundleID) {
+		h.playerForwards.cleanup(id)
 	}
 	// A successful kill request does not mean the process has exited yet.
 	// In particular, iOS appservice can acknowledge KillProcess while the
@@ -1204,6 +1210,8 @@ func (h *Handler) handleRelease(args map[string]any) (*mcpgo.CallToolResult, err
 	if err := h.reservations.Release(dev, owner); err != nil {
 		return toolErr("%v", err)
 	}
+	h.playerForwards.cleanup(canonical)
+	h.playerForwards.cleanup(dev)
 
 	// Close the matching run, if any. Best-effort.
 	if h.runs != nil {

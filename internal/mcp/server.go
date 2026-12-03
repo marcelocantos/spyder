@@ -138,6 +138,8 @@ type Handler struct {
 	streamRelay StreamServers
 	// streamListenPort is the HTTP port spyder serve binds (for STREAM_ADDR).
 	streamListenPort int
+	// playerForwards tracks per-device USB/adb-reverse relay forwards (🎯T257).
+	playerForwards playerForwardTracker
 
 	// dispatchWatch monitors long tool calls for wedged-but-alive stalls (🎯T99.3).
 	dispatchWatch *health.ProgressWatchdog

@@ -30,6 +30,10 @@ set(PLAYER_SOURCES
     ${PLAYER_ROOT}/src/VideoDecoder_apple.mm
     ${PLAYER_ROOT}/src/PlayerRender.cpp
     ${PLAYER_ROOT}/src/CmdStream.cpp
+    ${PLAYER_ROOT}/src/CmdStreamSg.cpp
+    ${PLAYER_ROOT}/src/SokolSurface_apple.mm
+    ${PLAYER_ROOT}/src/SokolReplay.cpp
+    ${PLAYER_ROOT}/src/SokolVideoQuad.cpp
     ${PLAYER_ROOT}/src/Signal.cpp
     ${PLAYER_ROOT}/src/Resource.cpp
     ${PLAYER_ROOT}/src/FileIO.cpp
@@ -52,6 +56,9 @@ set(PLAYER_SOURCES
     ${PLUTOVG_SRC}
 )
 
+set_source_files_properties(${PLAYER_ROOT}/src/SokolSurface_apple.mm
+    PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+
 set(SDL_DEVICE_DIR ${PLAYER_ROOT}/vendor/sdl3/lib/ios-arm64)
 set(SDL_SIM_DIR ${PLAYER_ROOT}/vendor/sdl3/lib/ios-arm64-simulator)
 
@@ -61,7 +68,6 @@ function(add_player_variant target_name bundle_id info_plist xcassets_dir)
     target_compile_definitions(${target_name} PRIVATE
         ASIO_STANDALONE
         SPYDER_IOS
-        SPYDER_PLAYER_NO_SOKOL
         SQLITE_ENABLE_SESSION
         SQLITE_ENABLE_PREUPDATE_HOOK
         SQLITE_ENABLE_DESERIALIZE
@@ -81,17 +87,18 @@ function(add_player_variant target_name bundle_id info_plist xcassets_dir)
         ${PLAYER_ROOT}/vendor/deepparser
         ${PLAYER_ROOT}/vendor/lunasvg/include
         ${PLAYER_ROOT}/vendor/lunasvg/plutovg/include
+        ${PLAYER_ROOT}/vendor/sokol
         ${CMAKE_CURRENT_SOURCE_DIR}
     )
 
     target_link_libraries(${target_name} PRIVATE
-        ${SDL_DEVICE_DIR}/libSDL3.a
-        ${SDL_DEVICE_DIR}/libSDL3_image.a
-        ${SDL_DEVICE_DIR}/libSDL3_ttf.a
-        ${SDL_DEVICE_DIR}/libfreetype.a
-        ${SDL_DEVICE_DIR}/libharfbuzz.a
-        ${SDL_DEVICE_DIR}/libplutosvg.a
-        ${SDL_DEVICE_DIR}/libplutovg.a
+        -lSDL3
+        -lSDL3_image
+        -lSDL3_ttf
+        -lfreetype
+        -lharfbuzz
+        -lplutosvg
+        -lplutovg
     )
 
     target_link_libraries(${target_name} PRIVATE

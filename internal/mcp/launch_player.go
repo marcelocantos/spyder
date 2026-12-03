@@ -12,11 +12,24 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/streamrelay"
 )
 
 // Default player package id across platforms (🎯T100.3).
 const playerBundleID = "com.spyder.player"
+
+func playerBundleIDForVariant(platform, variant string) string {
+	if strings.EqualFold(platform, "ios") {
+		switch variant {
+		case "landscape":
+			return "com.spyder.player.land"
+		case "portrait":
+			return "com.spyder.player.port"
+		}
+	}
+	return playerBundleID
+}
 
 // Player artifact path env overrides (optional).
 const (
@@ -73,16 +86,17 @@ func (h *Handler) handleLaunchPlayer(args map[string]any) (*mcpgo.CallToolResult
 		return toolErr("launch_player: %v", err)
 	}
 
-	host, err := pickAppChannelHost(platform, id)
-	if err != nil {
-		return toolErr("launch_player: stream host: %v", err)
-	}
 	port := h.streamPort()
-	streamAddr := fmt.Sprintf("%s:%d", host, port)
+	streamAddr, fwdCleanup, err := setupPlayerRelayForward(adapter, platform, id, port)
+	if err != nil {
+		return toolErr("launch_player: stream forward: %v", err)
+	}
+	h.playerForwards.replace(id, fwdCleanup)
 
 	variant := h.orientationVariant(serverName) // portrait|landscape|any
-	path, err := resolvePlayerPath(platform, pathOverride, variant)
+	path, err := resolvePlayerPathForDevice(platform, id, pathOverride, variant)
 	if err != nil {
+		h.playerForwards.cleanup(id)
 		return toolErr("launch_player: %v", err)
 	}
 
@@ -96,7 +110,7 @@ func (h *Handler) handleLaunchPlayer(args map[string]any) (*mcpgo.CallToolResult
 	}
 
 	// Prefer deploy when we have an artifact path; desktop may launch binary.
-	bundleID := playerBundleID
+	bundleID := playerBundleIDForVariant(platform, variant)
 	if path != "" {
 		envAny := make(map[string]any, len(env))
 		for k, v := range env {
@@ -112,9 +126,11 @@ func (h *Handler) handleLaunchPlayer(args map[string]any) (*mcpgo.CallToolResult
 			"env":       envAny,
 		}, true /*allowPlayer*/)
 		if derr != nil {
+			h.playerForwards.cleanup(id)
 			return nil, derr
 		}
 		if deployRes != nil && deployRes.IsError {
+			h.playerForwards.cleanup(id)
 			return deployRes, nil
 		}
 		// Parse pid from deploy JSON when present.
@@ -139,9 +155,11 @@ func (h *Handler) handleLaunchPlayer(args map[string]any) (*mcpgo.CallToolResult
 	// No path: launch already-installed player.
 	env, err = h.ensureAppChannelEnv(env, platform, id, bundleID)
 	if err != nil {
+		h.playerForwards.cleanup(id)
 		return toolErr("launch_player: %v", err)
 	}
 	if err := adapter.LaunchApp(id, bundleID, env); err != nil {
+		h.playerForwards.cleanup(id)
 		return toolErr("launch_player: launch %s on %s: %v", bundleID, dev, err)
 	}
 	pid, _ := adapter.AppPID(id, bundleID)
@@ -215,13 +233,17 @@ func (h *Handler) orientationVariant(serverName string) string {
 
 // resolvePlayerPath picks the player artifact for platform + orientation variant.
 func resolvePlayerPath(platform, override, variant string) (string, error) {
+	return resolvePlayerPathForDevice(platform, "", override, variant)
+}
+
+func resolvePlayerPathForDevice(platform, deviceID, override, variant string) (string, error) {
 	if override != "" {
 		if _, err := os.Stat(override); err != nil {
 			return "", fmt.Errorf("path %q: %w", override, err)
 		}
 		return override, nil
 	}
-	candidates := playerPathCandidates(platform, variant)
+	candidates := playerPathCandidatesForDevice(platform, deviceID, variant)
 	for _, c := range candidates {
 		if c == "" {
 			continue
@@ -262,6 +284,10 @@ func playerLibexecDir() string {
 // player/), then repo-relative dev build outputs. resolvePlayerPath's
 // override= parameter is checked ahead of all of these by the caller.
 func playerPathCandidates(platform, variant string) []string {
+	return playerPathCandidatesForDevice(platform, "", variant)
+}
+
+func playerPathCandidatesForDevice(platform, deviceID, variant string) []string {
 	cwd, _ := os.Getwd()
 	libexec := playerLibexecDir()
 	switch strings.ToLower(platform) {
@@ -271,11 +297,11 @@ func playerPathCandidates(platform, variant string) []string {
 		if env != "" {
 			paths = append(paths, env)
 		}
-		// Install layout (🎯T102): iOS is excluded from the public Homebrew
-		// formula (per-developer codesign/provisioning is not multi-tenant —
-		// see tapper/formula_includes.rb caveats), but a locally re-signed
-		// drop still resolves here first if present.
-		if libexec != "" {
+		sdkSuffix := "iphoneos"
+		if deviceID != "" && device.IsSimulatorID(deviceID) {
+			sdkSuffix = "iphonesimulator"
+		}
+		if libexec != "" && sdkSuffix == "iphoneos" {
 			switch variant {
 			case "portrait":
 				paths = append(paths, filepath.Join(libexec, "ios", "PlayerPort.app"))
@@ -284,24 +310,26 @@ func playerPathCandidates(platform, variant string) []string {
 			}
 			paths = append(paths, filepath.Join(libexec, "ios", "Player.app"))
 		}
-		// Orientation variants (🎯T100.4).
+		// Orientation variants (🎯T100.4 / 🎯T256.2).
 		switch variant {
 		case "portrait":
 			paths = append(paths,
+				filepath.Join(cwd, "player/ios/build/xcode/Debug-"+sdkSuffix+"/PlayerPort.app"),
+				filepath.Join(cwd, "player/ios/build/xcode/Release-"+sdkSuffix+"/PlayerPort.app"),
 				filepath.Join(cwd, "player/ios/build/xcode/Debug-Port/PlayerPort.app"),
 				filepath.Join(cwd, "player/ios/build/xcode/Debug/PlayerPort.app"),
 			)
 		case "landscape":
 			paths = append(paths,
+				filepath.Join(cwd, "player/ios/build/xcode/Debug-"+sdkSuffix+"/PlayerLand.app"),
+				filepath.Join(cwd, "player/ios/build/xcode/Release-"+sdkSuffix+"/PlayerLand.app"),
 				filepath.Join(cwd, "player/ios/build/xcode/Debug-Land/PlayerLand.app"),
 				filepath.Join(cwd, "player/ios/build/xcode/Debug/PlayerLand.app"),
 			)
 		}
-		// Xcode CONFIGURATION_BUILD_DIR is Debug-iphoneos / Release-iphoneos
-		// for device SDKs; plain Debug/ is only used by some older layouts.
 		paths = append(paths,
-			filepath.Join(cwd, "player/ios/build/xcode/Debug-iphoneos/Player.app"),
-			filepath.Join(cwd, "player/ios/build/xcode/Release-iphoneos/Player.app"),
+			filepath.Join(cwd, "player/ios/build/xcode/Debug-"+sdkSuffix+"/Player.app"),
+			filepath.Join(cwd, "player/ios/build/xcode/Release-"+sdkSuffix+"/Player.app"),
 			filepath.Join(cwd, "player/ios/build/xcode/Debug/Player.app"),
 			filepath.Join(cwd, "player/ios/build/xcode/Release/Player.app"),
 		)

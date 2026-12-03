@@ -62,6 +62,7 @@ static std::deque<std::string> g_httpQueue;
 static std::once_flag g_httpOnce;
 
 static void enqueueHttpLog(std::string body) {
+    if (g_logHost.empty() || g_logHost == "usbmux" || g_logHost == "listen") return;
     std::call_once(g_httpOnce, [] {
         std::thread([] {
             for (;;) {

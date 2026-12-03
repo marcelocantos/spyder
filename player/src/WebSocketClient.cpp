@@ -271,47 +271,92 @@ std::shared_ptr<WsConnection> connectWebSocket(
 {
     try {
         auto io = std::make_unique<asio::io_context>();
-        tcp::resolver resolver(*io);
-        auto endpoints = resolver.resolve(host, std::to_string(port));
-
         tcp::socket socket(*io);
 
-        if (connectTimeoutMs > 0) {
-            // Async connect with timeout
-            asio::steady_timer timer(*io);
-            timer.expires_after(std::chrono::milliseconds(connectTimeoutMs));
+        if (host == "usbmux" || host == "listen") {
+            // 🎯T257 iOS usbmux reverse tunnel: host connects into device
+            // 127.0.0.1:<port> via usbmux (ios_forward.go) and splices to
+            // spyder's loopback relay. Once TCP is accepted, this side still
+            // acts as the WebSocket client (sends GET /ws/wire Upgrade).
+            tcp::acceptor acceptor(*io);
+            tcp::endpoint ep(asio::ip::make_address("127.0.0.1"), port);
+            acceptor.open(ep.protocol());
+            acceptor.set_option(asio::socket_base::reuse_address(true));
+            acceptor.bind(ep);
+            acceptor.listen(1);
+            SPDLOG_INFO("WebSocketClient: listening on 127.0.0.1:{} for usbmux relay forward", port);
 
-            asio::error_code connectEc;
+            const int waitMs = std::max(connectTimeoutMs, 15000);
+            asio::steady_timer timer(*io);
+            timer.expires_after(std::chrono::milliseconds(waitMs));
+            asio::error_code acceptEc;
             bool timedOut = false;
 
-            asio::async_connect(socket, endpoints,
-                [&](const asio::error_code& ec, const tcp::endpoint&) {
-                    connectEc = ec;
-                    timer.cancel();
-                });
-
+            acceptor.async_accept(socket, [&](const asio::error_code& ec) {
+                acceptEc = ec;
+                timer.cancel();
+            });
             timer.async_wait([&](const asio::error_code& ec) {
-                if (!ec) {  // timer expired (not canceled)
+                if (!ec) {
                     timedOut = true;
-                    socket.close();
+                    asio::error_code ignore;
+                    acceptor.close(ignore);
                 }
             });
-
             io->run();
+            asio::error_code ignore;
+            acceptor.close(ignore);
 
             if (timedOut) {
-                SPDLOG_WARN("WebSocket connect timed out after {}ms", connectTimeoutMs);
+                SPDLOG_WARN("WebSocket usbmux accept timed out after {}ms on port {}", waitMs, port);
                 return nullptr;
             }
-            if (connectEc) {
-                SPDLOG_WARN("WebSocket connect failed: {}", connectEc.message());
+            if (acceptEc) {
+                SPDLOG_WARN("WebSocket usbmux accept failed: {}", acceptEc.message());
                 return nullptr;
             }
-
-            // Reset io_context for subsequent synchronous operations
             io->restart();
         } else {
-            asio::connect(socket, endpoints);
+            tcp::resolver resolver(*io);
+            auto endpoints = resolver.resolve(host, std::to_string(port));
+
+            if (connectTimeoutMs > 0) {
+                // Async connect with timeout
+                asio::steady_timer timer(*io);
+                timer.expires_after(std::chrono::milliseconds(connectTimeoutMs));
+
+                asio::error_code connectEc;
+                bool timedOut = false;
+
+                asio::async_connect(socket, endpoints,
+                    [&](const asio::error_code& ec, const tcp::endpoint&) {
+                        connectEc = ec;
+                        timer.cancel();
+                    });
+
+                timer.async_wait([&](const asio::error_code& ec) {
+                    if (!ec) {  // timer expired (not canceled)
+                        timedOut = true;
+                        socket.close();
+                    }
+                });
+
+                io->run();
+
+                if (timedOut) {
+                    SPDLOG_WARN("WebSocket connect timed out after {}ms", connectTimeoutMs);
+                    return nullptr;
+                }
+                if (connectEc) {
+                    SPDLOG_WARN("WebSocket connect failed: {}", connectEc.message());
+                    return nullptr;
+                }
+
+                // Reset io_context for subsequent synchronous operations
+                io->restart();
+            } else {
+                asio::connect(socket, endpoints);
+            }
         }
 
         // Generate a client key (16 bytes base64-encoded)
@@ -319,9 +364,10 @@ std::shared_ptr<WsConnection> connectWebSocket(
             reinterpret_cast<const uint8_t*>("spyder-ws-client"), 16);
 
         // Send WebSocket upgrade request
+        const std::string httpHost = (host == "usbmux" || host == "listen") ? "127.0.0.1" : host;
         std::ostringstream req;
         req << "GET " << path << " HTTP/1.1\r\n"
-            << "Host: " << host << ":" << port << "\r\n"
+            << "Host: " << httpHost << ":" << port << "\r\n"
             << "Upgrade: websocket\r\n"
             << "Connection: Upgrade\r\n"
             << "Sec-WebSocket-Key: " << clientKey << "\r\n"

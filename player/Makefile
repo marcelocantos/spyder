@@ -214,15 +214,17 @@ $(PLAYER): $(OBJS)
 
 $(BUILD_DIR)/%.o: $(PLAYER_ROOT)/%.cpp
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) $(INCLUDES) $(DEFS) -c $< -o $@
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(DEFS) -MMD -MP -c $< -o $@
 
 $(BUILD_DIR)/%.o: $(PLAYER_ROOT)/%.mm
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) $(INCLUDES) $(DEFS) -c $< -o $@
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(DEFS) -MMD -MP -c $< -o $@
 
 $(BUILD_DIR)/%.o: $(PLAYER_ROOT)/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(INCLUDES) $(DEFS) -c $< -o $@
+	$(CC) $(CFLAGS) $(INCLUDES) $(DEFS) -MMD -MP -c $< -o $@
+
+-include $(OBJS:.o=.d)
 
 clean:
 	rm -rf $(BUILD_DIR) $(PLAYER)

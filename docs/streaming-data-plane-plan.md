@@ -139,3 +139,28 @@ A "Stream" panel in `internal/dashboard/index.html`:
 
 relay (done) → ge server streaming (1–3) → class-1 oracle (4) → browser player
 → input (prefer JSON format) → perceptual acceptance in the dashboard. the old ged daemon is fully retired (T91.4 was its last pin).
+
+## Relay Reachability & LAN Exposure (🎯T257)
+
+The spyder daemon binds to loopback (`127.0.0.1:3030`) by default so the stream
+relay and MCP control plane are not exposed to untrusted Wi-Fi networks.
+
+Lab devices reach the loopback relay over USB without changing the bind address:
+
+- **Desktop / iOS Simulator**: direct loopback `127.0.0.1:3030`.
+- **Android devices and emulators**: `launch_player` (and matrix harnesses) run
+  `adb reverse tcp:3030 tcp:3030` (`internal/mcp/stream_forward.go`) and inject
+  `STREAM_ADDR=127.0.0.1:3030`. The reverse rule is removed on `terminate_app`
+  or device `release`.
+- **USB-attached iOS devices**: `launch_player` (or `bin/ios-usbmux-relay` for
+  standalone scripts) opens a usbmux TCP forward to the player's loopback
+  listener (`STREAM_ADDR=usbmux:3039`) and splices it to `127.0.0.1:3030`. The
+  usbmux forward is torn down on `terminate_app` or `release`.
+
+### Opt-in LAN bind (`SPYDER_ADDR`)
+
+Setting `SPYDER_ADDR=:3030` (or `spyder serve --addr :3030`) is an **explicit
+owner opt-in** for wireless/LAN playtesting. Note the exposure: spyder's stream
+relay and `/api/v1/` / `/mcp` endpoints on `:3030` are unauthenticated on the
+local network, so only bind off loopback on a trusted private LAN. Nothing in
+the device matrix or `launch_player` requires a LAN bind.
