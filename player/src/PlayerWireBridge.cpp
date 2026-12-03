@@ -385,6 +385,7 @@ bool PlayerWireBridge::pump() {
                 cmdstream::Reader::Cursor peek{payload, payload + length, true};
                 uint32_t peekSeq = 0;
                 bool isFullSokol = false;
+                bool sawBlobOp = false;
                 while (peek.remain()) {
                     const uint16_t raw = peek.u16();
                     if (!peek.ok) break;
@@ -400,11 +401,27 @@ bool PlayerWireBridge::pump() {
                         (void)peek.hash();
                         const uint32_t sz = peek.u32();
                         (void)peek.bytes(sz);
+                        sawBlobOp = true;
                         continue;
                     }
                     if (op == cmdstream::Op::BlobRef) {
                         (void)peek.hash();
+                        sawBlobOp = true;
                         continue;
+                    }
+                    if (op == cmdstream::Op::BlobChunk) {
+                        (void)peek.hash();
+                        (void)peek.u32(); // totalSize
+                        (void)peek.u32(); // offset
+                        const uint32_t sz = peek.u32();
+                        (void)peek.bytes(sz);
+                        isFullSokol = true;
+                        sawBlobOp = true;
+                        continue;
+                    }
+                    if (op == cmdstream::Op::FrameEnd || op == cmdstream::Op::End) {
+                        if (sawBlobOp) isFullSokol = true;
+                        break;
                     }
                     if (raw >= static_cast<uint16_t>(cmdstream::Op::SgMakeBuffer)) {
                         isFullSokol = true;

@@ -85,8 +85,28 @@ bool Cache::put(const Hash& h, const void* data, size_t n) {
     return put(h, std::move(v));
 }
 
+bool Cache::putChunk(const Hash& h, uint32_t totalSize, uint32_t offset,
+                     const void* data, uint32_t chunkLen) {
+    if (offset > totalSize || chunkLen > totalSize - offset) return false;
+    HashKey k{h};
+    auto& buf = partials_[k];
+    if (buf.size() != totalSize) {
+        buf.assign(totalSize, 0);
+    }
+    if (chunkLen > 0 && data) {
+        std::memcpy(buf.data() + offset, data, chunkLen);
+    }
+    if (offset + chunkLen == totalSize) {
+        std::vector<uint8_t> done = std::move(buf);
+        partials_.erase(k);
+        put(h, std::move(done));
+    }
+    return true;
+}
+
 void Cache::clear() {
     map_.clear();
+    partials_.clear();
     totalBytes_ = 0;
 }
 
@@ -438,6 +458,22 @@ bool Reader::decode(std::span<const uint8_t> payload,
             ++stats_.refBlobCount;
             Cursor empty{c.p, c.p, true};
             if (visit && !visit(op, empty, user)) return fail("blobref visitor", raw);
+            continue;
+        }
+        if (op == Op::BlobChunk) {
+            Hash h = c.hash();
+            uint32_t totalSize = c.u32();
+            uint32_t offset = c.u32();
+            uint32_t chunkLen = c.u32();
+            auto body = c.bytes(chunkLen);
+            if (!c.ok) return fail("blobchunk truncated", raw);
+            if (cache_ && !cache_->putChunk(h, totalSize, offset, body.data(), chunkLen)) {
+                return fail("blobchunk bounds", raw);
+            }
+            stats_.fullBlobBytes += chunkLen;
+            if (offset + chunkLen == totalSize) ++stats_.fullBlobCount;
+            Cursor empty{c.p, c.p, true};
+            if (visit && !visit(op, empty, user)) return fail("blobchunk visitor", raw);
             continue;
         }
         if (op == Op::End) break;

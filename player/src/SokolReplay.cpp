@@ -105,6 +105,7 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
             switch (op) {
             case Op::Blob:
             case Op::BlobRef:
+            case Op::BlobChunk:
             case Op::FrameEnd:
             case Op::End:
                 return true;
