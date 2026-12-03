@@ -32,6 +32,7 @@
 #include <atomic>
 #include <future>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -204,12 +205,12 @@ int playerPigeon(const PigeonOptions& po, const PlayerOptions& baseOpts) {
     auto startPair = [&] {
         const std::string tok = std::move(token);
         token.clear();
-        setStatus("Pairing…");
+        setStatus("Pairing...");
         job = std::async(std::launch::async, [&, tok] {
             std::string err;
             const bool ok = link.pair(tok, [&](const std::string& code) {
                 if (po.autoConfirm) {
-                    setStatus("Code " + code + " — accepted automatically");
+                    setStatus("Code " + code + " - accepted automatically");
                     return true;
                 }
                 std::future<bool> f;
@@ -230,7 +231,7 @@ int playerPigeon(const PigeonOptions& po, const PlayerOptions& baseOpts) {
         });
     };
     auto startConnect = [&] {
-        setStatus("Connecting to spyder " + shortID(link.peerInstanceID()) + "…");
+        setStatus("Connecting to spyder " + shortID(link.peerInstanceID()) + "...");
         job = std::async(std::launch::async, [&] {
             std::string err;
             if (link.connect(&err)) {
@@ -248,7 +249,10 @@ int playerPigeon(const PigeonOptions& po, const PlayerOptions& baseOpts) {
 
     bool quit = false;
     while (!quit && !spyder::shouldQuit()) {
-        Picker picker;
+        // Heap-held so it can be destroyed before the session: iOS allows one
+        // window per display, and the session creates its own.
+        auto pickerHolder = std::make_unique<Picker>();
+        Picker& picker = *pickerHolder;
         if (!picker.ok()) { rc = 1; break; }
         std::optional<std::string> chosen;
         int selected = 0;
@@ -322,6 +326,8 @@ int playerPigeon(const PigeonOptions& po, const PlayerOptions& baseOpts) {
                     tapY = e.tfinger.y * float(h);
                 }
                 if (tapY) {
+                    SPDLOG_INFO("picker: tap at y={:.0f}px (rows from {:.0f}px, {:.0f}px each, {} rows)",
+                                *tapY, rowTop, rowH, rowCount);
                     if (!code.empty()) {
                         // Top half accepts, bottom half rejects (see the prompt).
                         int w = 0, h = 0;
@@ -351,7 +357,7 @@ int playerPigeon(const PigeonOptions& po, const PlayerOptions& baseOpts) {
                 st = status;
             }
             const std::string who = link.bound() ? "Bound to spyder " + shortID(link.peerInstanceID())
-                                                 : "Not bound — launch with a pigeon pairing token";
+                                                 : "Not bound - launch with a pigeon pairing token";
             y += picker.text(who, pad, y, 16 * d, kDim) + 4 * d;
             if (!st.empty()) y += picker.text(st, pad, y, 16 * d, kDim) + 4 * d;
             y += 16 * d;
@@ -382,6 +388,7 @@ int playerPigeon(const PigeonOptions& po, const PlayerOptions& baseOpts) {
             SDL_Delay(16);
         }
 
+        pickerHolder.reset();
         if (!chosen) break;
 
         // Play the chosen server over pigeon; the picker window is gone.
