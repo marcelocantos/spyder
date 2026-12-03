@@ -4,6 +4,7 @@
 #include "player_core.h"
 #include <SDL3/SDL_main.h>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -73,10 +74,16 @@ int main(int argc, char* argv[]) {
             }
         }
     }
+#ifndef __EMSCRIPTEN__  // the browser glass has no pigeon C client (🎯T101.8 is its path)
     if (!wsOnly && (!po.token.empty() ||
                     (!addrGiven && !po.forget && pigeonBound(po.storeDir)))) {
         if (nameGiven) po.serverName = name;
         return playerPigeon(po, opts);
     }
+#else
+    (void)wsOnly;
+    (void)addrGiven;
+    (void)nameGiven;
+#endif
     return playerCore(host, port, name, opts);
 }
