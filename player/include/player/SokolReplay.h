@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <span>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace spyder {
@@ -59,6 +60,11 @@ private:
     // Coalesced buffer/image updates across multi-packet pump batches so
     // sg_update_buffer / sg_update_image is never called twice per sokol frame.
     std::unordered_map<uint32_t, std::vector<uint8_t>> pendingBufUpdates_;
+    // Buffers already given an sg_update_buffer since the last sg_commit. A
+    // second update in the same sokol frame (a packet dropped or cut short
+    // before its commit, then a resync) stays pending until the next frame
+    // rather than failing VALIDATE_UPDATEBUF_ONCE.
+    std::unordered_set<uint32_t> bufUpdatedThisFrame_;
     std::unordered_map<uint32_t, std::vector<std::vector<uint8_t>>> pendingImgUpdates_;
     void flushPendingUpdates();
     // Apply a queued update for one buffer now (before it is bound), so the

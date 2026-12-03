@@ -68,25 +68,33 @@ void SokolReplay::reset() {
     buffers_.clear();
     appendOffsetRemap_.clear();
     pendingBufUpdates_.clear();
+    bufUpdatedThisFrame_.clear();
     pendingImgUpdates_.clear();
 }
 
 void SokolReplay::flushPendingBuffer(uint32_t srvId) {
     auto pit = pendingBufUpdates_.find(srvId);
     if (pit == pendingBufUpdates_.end()) return;
+    if (bufUpdatedThisFrame_.contains(srvId)) return;  // next frame
     if (auto it = buffers_.find(srvId); it != buffers_.end() && !pit->second.empty()) {
         sg_update_buffer(it->second, sg_range{pit->second.data(), pit->second.size()});
+        bufUpdatedThisFrame_.insert(srvId);
     }
     pendingBufUpdates_.erase(pit);
 }
 
 void SokolReplay::flushPendingUpdates() {
-    for (auto& kv : pendingBufUpdates_) {
-        if (auto it = buffers_.find(kv.first); it != buffers_.end() && !kv.second.empty()) {
-            sg_update_buffer(it->second, sg_range{kv.second.data(), kv.second.size()});
+    for (auto pit = pendingBufUpdates_.begin(); pit != pendingBufUpdates_.end();) {
+        if (bufUpdatedThisFrame_.contains(pit->first)) {
+            ++pit;  // already updated this sokol frame; apply after the commit
+            continue;
         }
+        if (auto it = buffers_.find(pit->first); it != buffers_.end() && !pit->second.empty()) {
+            sg_update_buffer(it->second, sg_range{pit->second.data(), pit->second.size()});
+            bufUpdatedThisFrame_.insert(pit->first);
+        }
+        pit = pendingBufUpdates_.erase(pit);
     }
-    pendingBufUpdates_.clear();
     for (auto& kv : pendingImgUpdates_) {
         if (auto it = images_.find(kv.first); it != images_.end() && !kv.second.empty()) {
             sg_image_data data{};
@@ -453,6 +461,7 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
             case Op::SgCommit:
                 if (cx->applyDraws) {
                     sg_commit();
+                    self->bufUpdatedThisFrame_.clear();
                     cx->info->committed = true;
                 }
                 self->appendOffsetRemap_.clear();
@@ -594,7 +603,10 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
         // Close it so the stream recovers when the resync frame arrives.
         if (ctx.applyDraws && ctx.inAnyPass) {
             sg_end_pass();
-            if (ctx.inSwapchainPass) sg_commit();
+            if (ctx.inSwapchainPass) {
+                sg_commit();
+                bufUpdatedThisFrame_.clear();
+            }
         }
     }
     return ok;
