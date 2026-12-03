@@ -21,6 +21,7 @@
 
 #include <TargetConditionals.h>
 #include "player_core.h"
+#include <player/UdpTcpTunnel.h>
 #include <SDL3/SDL_main.h>
 #include <spdlog/spdlog.h>
 #include <spdlog/sinks/base_sink.h>
@@ -149,6 +150,7 @@ int main(int argc, char* argv[]) {
     std::string serverName = "tiltbuggy";
     bool serverNameGiven = false;
     PigeonOptions pigeon;
+    int usbTunnelTcpPort = 0;
     auto truthy = [](const std::string& v) {
         return v == "1" || v == "true" || v == "yes" || v == "YES";
     };
@@ -186,6 +188,8 @@ int main(int argc, char* argv[]) {
             pigeon.insecureSkipVerify = truthy(argv[++i]);
         } else if (std::strcmp(a, "-pigeon_forget") == 0 && i + 1 < argc) {
             pigeon.forget = truthy(argv[++i]);
+        } else if (std::strcmp(a, "-pigeon_usb_tunnel") == 0 && i + 1 < argc) {
+            usbTunnelTcpPort = std::atoi(argv[++i]);
         }
     }
     const bool argvAddr = !host.empty();
@@ -201,6 +205,22 @@ int main(int argc, char* argv[]) {
     if (std::string v = envOr("PIGEON_INSECURE", "pigeon_insecure"); !v.empty())
         pigeon.insecureSkipVerify = truthy(v);
     if (std::string v = envOr("PIGEON_RELAY", "pigeon_relay"); !v.empty()) pigeon.relayOverride = v;
+    if (std::string v = envOr("PIGEON_USB_TUNNEL", "pigeon_usb_tunnel"); !v.empty())
+        usbTunnelTcpPort = std::atoi(v.c_str());
+    // Lab devices whose network path is unusable: tunnel pigeon's UDP over a
+    // TCP port the host reaches through usbmux (`ios forward`). The relay
+    // override must then name a loopback port, which the tunnel serves.
+    if (usbTunnelTcpPort > 0) {
+        const auto colon = pigeon.relayOverride.rfind(':');
+        const int udpPort = colon == std::string::npos
+            ? 0 : std::atoi(pigeon.relayOverride.c_str() + colon + 1);
+        if (udpPort > 0) {
+            spyder::startUdpTcpTunnel(static_cast<uint16_t>(usbTunnelTcpPort),
+                                      static_cast<uint16_t>(udpPort));
+        } else {
+            SPDLOG_WARN("pigeon usb tunnel needs -pigeon_relay 127.0.0.1:<port>");
+        }
+    }
     if (std::string v = envOr("SERVER_NAME", "server_name"); !v.empty() && !serverNameGiven) {
         serverName = v;
         serverNameGiven = true;

@@ -70,6 +70,7 @@ CXX_SRC = \
 	$(PLAYER_ROOT)/src/WebSocketClient.cpp \
 	$(PLAYER_ROOT)/src/CmdStream.cpp \
 	$(PLAYER_ROOT)/src/BlobStore.cpp \
+	$(PLAYER_ROOT)/src/UdpTcpTunnel.cpp \
 	$(PLAYER_ROOT)/src/CmdStreamSg.cpp \
 	$(PLAYER_ROOT)/src/SokolReplay.cpp \
 	$(PLAYER_ROOT)/src/SokolVideoQuad.cpp \
@@ -158,6 +159,7 @@ WEB_CXX_SRC = \
 	$(PLAYER_ROOT)/src/FontLoader_web.cpp \
 	$(PLAYER_ROOT)/src/CmdStream.cpp \
 	$(PLAYER_ROOT)/src/BlobStore.cpp \
+	$(PLAYER_ROOT)/src/UdpTcpTunnel.cpp \
 	$(PLAYER_ROOT)/src/Signal.cpp \
 	$(PLAYER_ROOT)/src/Resource.cpp \
 	$(PLAYER_ROOT)/src/FileIO.cpp \

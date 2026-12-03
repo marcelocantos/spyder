@@ -31,6 +31,7 @@ set(PLAYER_SOURCES
     ${PLAYER_ROOT}/src/PlayerRender.cpp
     ${PLAYER_ROOT}/src/CmdStream.cpp
     ${PLAYER_ROOT}/src/BlobStore.cpp
+    ${PLAYER_ROOT}/src/UdpTcpTunnel.cpp
     ${PLAYER_ROOT}/src/CmdStreamSg.cpp
     ${PLAYER_ROOT}/src/SokolSurface_apple.mm
     ${PLAYER_ROOT}/src/SokolReplay.cpp
