@@ -573,6 +573,14 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
     if (!ok) {
         SPDLOG_ERROR("SokolReplay: SP2S decode/replay failed (seq={} ops={})",
                      outInfo.seq, outInfo.opCount);
+        // A packet that fails mid-pass (e.g. a BlobRef the cache could not
+        // resolve — ge 🎯T204.9 asks the server to resend) must not leave the
+        // sokol pass open: the next packet's sg_begin_pass would assert.
+        // Close it so the stream recovers when the resync frame arrives.
+        if (ctx.applyDraws && ctx.inAnyPass) {
+            sg_end_pass();
+            if (ctx.inSwapchainPass) sg_commit();
+        }
     }
     return ok;
 }

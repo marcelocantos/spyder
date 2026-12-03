@@ -45,6 +45,18 @@ std::vector<uint8_t> runs(size_t n, uint8_t seed) {
     return v;
 }
 
+std::vector<uint8_t> noise(size_t n, uint32_t seed) {
+    std::vector<uint8_t> v(n);
+    uint32_t x = seed * 2654435761u + 1;
+    for (auto& b : v) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        b = uint8_t(x);
+    }
+    return v;
+}
+
 void u16(std::vector<uint8_t>& v, uint16_t x) {
     v.push_back(uint8_t(x));
     v.push_back(uint8_t(x >> 8));
@@ -134,7 +146,9 @@ int main() {
         CHECK(r.stats().wireBlobBytes < r.stats().fullBlobBytes);
         store->flush();
         CHECK(store->count() == 2);  // tiny is transient (and under kMinBodyBytes)
-        CHECK(store->totalBytes() == a.size() + b.size());
+        // Stored LZ4-compressed: well under the raw size, header included.
+        CHECK(store->totalBytes() > 0);
+        CHECK(store->totalBytes() < (a.size() + b.size()) / 4);
 
         // Corrupt LZ4 body is rejected, nothing cached.
         std::vector<uint8_t> bad;
@@ -195,6 +209,34 @@ int main() {
         CHECK(store->count() == 1);
         auto missing = cache.takeMissing();
         CHECK(missing.size() == 1 && missing[0] == ha);
+        // Resync gate: non-cold packets are skipped until a cold frame.
+        CHECK(cache.awaitingResync());
+        auto frame = [&](uint8_t flags) {
+            std::vector<uint8_t> f;
+            u16(f, uint16_t(Op::FrameBegin));
+            u32(f, 9);
+            f.push_back(flags);
+            u16(f, 0);
+            u16(f, 0);
+            blobEx(f, a, kBlobFlagLz4 | kBlobFlagPersist);
+            u16(f, uint16_t(Op::FrameEnd));
+            return f;
+        };
+        auto visitFrames = [](Op op, Reader::Cursor& c, void*) -> bool {
+            if (op == Op::FrameBegin) {
+                (void)c.u32(); (void)c.u8(); (void)c.u16(); (void)c.u16();
+                return c.ok;
+            }
+            return op == Op::Blob || op == Op::FrameEnd || op == Op::BlobRef;
+        };
+        Reader rw(&cache);
+        CHECK(!rw.decode(frame(0), visitFrames, nullptr));
+        CHECK(rw.stats().skippedAwaitingResync == 1);
+        CHECK(!cache.get(ha));
+        Reader rc(&cache);
+        CHECK(rc.decode(frame(1), visitFrames, nullptr));
+        CHECK(!cache.awaitingResync());
+        CHECK(cache.get(ha) && *cache.get(ha) == a);
         auto sp2r = encodeBlobResend(missing);
         std::vector<Hash> lost;
         CHECK(parseBlobResend(sp2r.data(), sp2r.size(), lost));
@@ -207,13 +249,14 @@ int main() {
         fs::remove_all(dir);
         auto store = DiskBlobStore::open(dir.string(), 300 * 1024);
         std::vector<std::vector<uint8_t>> bodies;
-        for (uint8_t i = 0; i < 3; ++i) bodies.push_back(runs(100 * 1024, uint8_t(10 + i)));
+        // Incompressible bodies, so on-disk size ≈ raw size (+24 B header).
+        for (uint8_t i = 0; i < 3; ++i) bodies.push_back(noise(100 * 1024 - 24, 10u + i));
         for (const auto& body : bodies) {
             store->store(hashBytes(body.data(), body.size()), body);
             store->flush();
         }
         CHECK(store->count() == 3);
-        auto fourth = runs(100 * 1024, 20);
+        auto fourth = noise(100 * 1024 - 24, 20);
         store->store(hashBytes(fourth.data(), fourth.size()), fourth);
         store->flush();
         CHECK(store->count() == 3);
@@ -223,7 +266,7 @@ int main() {
 
         auto pinned = store->inventory();  // pins all three
         CHECK(pinned.size() == 3);
-        auto fifth = runs(100 * 1024, 30);
+        auto fifth = noise(100 * 1024 - 24, 30);
         store->store(hashBytes(fifth.data(), fifth.size()), fifth);
         store->flush();
         for (const auto& h : pinned) CHECK(store->load(h, out));

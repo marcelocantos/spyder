@@ -8,6 +8,7 @@
 
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_stdinc.h>
+#include <lz4.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -34,12 +35,111 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr uint64_t kMiB = 1024ull * 1024ull;
-constexpr uint64_t kDesktopBudgetBytes = 1024ull * kMiB;
+// Sized from yourworld2 (🎯T204.9, 2026-12-03): ~2.9 GB of raw assets per
+// desktop session, ~1.9 GB as stored (LZ4). 1 GB evicted the cubemap within
+// the first session; 4 GB keeps a whole session's assets.
+constexpr uint64_t kDesktopBudgetBytes = 4096ull * kMiB;
 constexpr uint64_t kMobileBudgetBytes = 512ull * kMiB;
 // Writes queued beyond this are dropped (the blob simply is not cached), so
 // a cold flood cannot hold unbounded body copies in memory.
 constexpr uint64_t kMaxPendingBytes = 256ull * kMiB;
 constexpr const char* kBlobSuffix = ".blob";
+
+// File = 24-byte header + body:
+//   u32 magic "SPB2" | u8 encoding | u8[3] 0 | u64 rawSize | u64 checksum(raw)
+// The body is an LZ4 block when that is smaller, else raw. The checksum
+// guards against disk corruption at ~10 GB/s; re-running the 128-bit FNV
+// content hash on load ran at 0.77 GB/s and cost ~4 s for yourworld2's 3 GB.
+constexpr uint32_t kFileMagic = 0x32425053;  // "SPB2"
+constexpr uint8_t kEncRaw = 0;
+constexpr uint8_t kEncLz4 = 1;
+constexpr size_t kHeaderBytes = 24;
+
+// XXH64-style four-lane 64-bit checksum (not a content address: only detects
+// a file that changed after it was written).
+uint64_t checksum64(const uint8_t* p, size_t n) {
+    constexpr uint64_t P1 = 0x9E3779B185EBCA87ull;
+    constexpr uint64_t P2 = 0xC2B2AE3D27D4EB4Full;
+    constexpr uint64_t P3 = 0x165667B19E3779F9ull;
+    auto rotl = [](uint64_t x, int r) { return (x << r) | (x >> (64 - r)); };
+    auto round = [&](uint64_t acc, uint64_t w) { return rotl(acc + w * P2, 31) * P1; };
+    uint64_t a = P1 + P2, b = P2, c = 0, d = 0 - P1;
+    size_t i = 0;
+    for (; i + 32 <= n; i += 32) {
+        uint64_t w[4];
+        std::memcpy(w, p + i, 32);
+        a = round(a, w[0]);
+        b = round(b, w[1]);
+        c = round(c, w[2]);
+        d = round(d, w[3]);
+    }
+    uint64_t h = rotl(a, 1) + rotl(b, 7) + rotl(c, 12) + rotl(d, 18) + n;
+    for (; i < n; ++i) h = rotl(h ^ (p[i] * P3), 11) * P1;
+    h ^= h >> 33;
+    h *= P2;
+    h ^= h >> 29;
+    return h;
+}
+
+// Writes the header into out[0..24), growing `out` only if it is shorter.
+void putHeader(std::vector<uint8_t>& out, uint8_t enc, const std::vector<uint8_t>& raw) {
+    if (out.size() < kHeaderBytes) out.resize(kHeaderBytes);
+    const uint64_t rawSize = raw.size();
+    const uint64_t check = checksum64(raw.data(), raw.size());
+    std::memcpy(out.data(), &kFileMagic, 4);
+    out[4] = enc;
+    out[5] = out[6] = out[7] = 0;
+    std::memcpy(out.data() + 8, &rawSize, 8);
+    std::memcpy(out.data() + 16, &check, 8);
+}
+
+// Encode a body for disk: LZ4 when it saves at least 1/32.
+std::vector<uint8_t> encodeFile(const std::vector<uint8_t>& raw) {
+    std::vector<uint8_t> out;
+    if (raw.size() < static_cast<size_t>(LZ4_MAX_INPUT_SIZE)) {
+        const int bound = LZ4_compressBound(static_cast<int>(raw.size()));
+        out.resize(kHeaderBytes + static_cast<size_t>(bound));
+        const int n = LZ4_compress_default(
+            reinterpret_cast<const char*>(raw.data()),
+            reinterpret_cast<char*>(out.data() + kHeaderBytes),
+            static_cast<int>(raw.size()), bound);
+        if (n > 0 && static_cast<size_t>(n) < raw.size() - raw.size() / 32) {
+            out.resize(kHeaderBytes + static_cast<size_t>(n));
+            putHeader(out, kEncLz4, raw);
+            return out;
+        }
+    }
+    out.clear();
+    putHeader(out, kEncRaw, raw);
+    out.insert(out.end(), raw.begin(), raw.end());
+    return out;
+}
+
+bool decodeFile(const std::vector<uint8_t>& file, std::vector<uint8_t>& raw) {
+    if (file.size() < kHeaderBytes) return false;
+    uint32_t magic = 0;
+    uint64_t rawSize = 0, check = 0;
+    std::memcpy(&magic, file.data(), 4);
+    std::memcpy(&rawSize, file.data() + 8, 8);
+    std::memcpy(&check, file.data() + 16, 8);
+    if (magic != kFileMagic || rawSize > (uint64_t(1) << 32)) return false;
+    const uint8_t* body = file.data() + kHeaderBytes;
+    const size_t bodyLen = file.size() - kHeaderBytes;
+    if (file[4] == kEncRaw) {
+        if (bodyLen != rawSize) return false;
+        raw.assign(body, body + bodyLen);
+    } else if (file[4] == kEncLz4) {
+        raw.resize(rawSize);
+        const int got = LZ4_decompress_safe(reinterpret_cast<const char*>(body),
+                                            reinterpret_cast<char*>(raw.data()),
+                                            static_cast<int>(bodyLen),
+                                            static_cast<int>(rawSize));
+        if (got < 0 || static_cast<uint64_t>(got) != rawSize) return false;
+    } else {
+        return false;
+    }
+    return checksum64(raw.data(), raw.size()) == check;
+}
 
 std::string keyOf(const cmdstream::Hash& h) {
     return std::string(reinterpret_cast<const char*>(h.data()), h.size());
@@ -78,7 +178,8 @@ struct DiskBlobStore::M {
     };
     struct Job {
         cmdstream::Hash h{};
-        std::vector<uint8_t> bytes;  // empty → touch only
+        std::vector<uint8_t> bytes;  // raw body; becomes the file image
+        uint64_t rawSize = 0;
         bool touchOnly = false;
     };
 
@@ -151,6 +252,7 @@ struct DiskBlobStore::M {
             if (job.touchOnly) {
                 fs::last_write_time(path, fs::file_time_type::clock::now(), ec);
             } else {
+                job.bytes = encodeFile(job.bytes);  // off the decode thread
                 fs::create_directories(path.parent_path(), ec);
                 // Unique per process: two glasses on one machine share the dir.
                 const fs::path tmp = path.string() + "." + std::to_string(::getpid()) + ".tmp";
@@ -177,7 +279,7 @@ struct DiskBlobStore::M {
             if (!job.touchOnly) {
                 const std::string k = keyOf(job.h);
                 pendingWrites.erase(k);
-                pendingBytes -= job.bytes.size();
+                pendingBytes -= job.rawSize;
                 if (wrote && entries.find(k) == entries.end()) {
                     entries[k] = Entry{job.bytes.size(), nowTicks(), false, true};
                     total += job.bytes.size();
@@ -292,15 +394,14 @@ bool DiskBlobStore::load(const cmdstream::Hash& h, std::vector<uint8_t>& out) {
     const fs::path path = m->pathOf(h);
     bool ok = false;
     {
+        std::vector<uint8_t> file(size);
         std::ifstream f(path, std::ios::binary);
         if (f) {
-            out.resize(size);
-            f.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(size));
+            f.read(reinterpret_cast<char*>(file.data()), static_cast<std::streamsize>(size));
             ok = f.gcount() == static_cast<std::streamsize>(size) &&
-                 f.peek() == std::ifstream::traits_type::eof();
+                 f.peek() == std::ifstream::traits_type::eof() && decodeFile(file, out);
         }
     }
-    if (ok) ok = cmdstream::hashBytes(out.data(), out.size()) == h;
     std::lock_guard<std::mutex> lk(m->mu);
     auto it = m->entries.find(k);
     if (!ok) {
@@ -318,7 +419,7 @@ bool DiskBlobStore::load(const cmdstream::Hash& h, std::vector<uint8_t>& out) {
         it->second.lastUse = nowTicks();
         if (!it->second.touched) {
             it->second.touched = true;
-            m->jobs.push_back(M::Job{h, {}, true});
+            m->jobs.push_back(M::Job{h, {}, 0, true});
             m->cv.notify_one();
         }
     }
@@ -341,7 +442,7 @@ void DiskBlobStore::store(const cmdstream::Hash& h, const std::vector<uint8_t>& 
     }
     m->pendingWrites[k] = true;
     m->pendingBytes += bytes.size();
-    m->jobs.push_back(M::Job{h, bytes, false});
+    m->jobs.push_back(M::Job{h, bytes, bytes.size(), false});
     m->cv.notify_one();
 }
 
@@ -352,7 +453,7 @@ void DiskBlobStore::touch(const cmdstream::Hash& h) {
     it->second.lastUse = nowTicks();
     if (it->second.touched) return;
     it->second.touched = true;
-    m->jobs.push_back(M::Job{h, {}, true});
+    m->jobs.push_back(M::Job{h, {}, 0, true});
     m->cv.notify_one();
 }
 

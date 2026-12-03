@@ -164,6 +164,21 @@ bool Cache::ensure(const Hash& h) {
 void Cache::noteMissing(const Hash& h) {
     std::lock_guard<std::mutex> lk(missingMu_);
     missingList_.push_back(h);
+    if (!resyncPending_) {
+        resyncPending_ = true;
+        resyncSince_ = std::chrono::steady_clock::now();
+    }
+}
+
+bool Cache::awaitingResync() const {
+    std::lock_guard<std::mutex> lk(missingMu_);
+    return resyncPending_ &&
+           std::chrono::steady_clock::now() - resyncSince_ < kResyncTimeout;
+}
+
+void Cache::endResync() {
+    std::lock_guard<std::mutex> lk(missingMu_);
+    resyncPending_ = false;
 }
 
 std::vector<Hash> Cache::takeMissing() {
@@ -521,6 +536,20 @@ bool Reader::decode(std::span<const uint8_t> payload,
                     where, raw, size_t(c.p - base), payload.size());
         return false;
     };
+    if (cache_ && cache_->awaitingResync()) {
+        // After a miss, only a cold frame (the server's SP2R answer) may run.
+        Cursor peek = c;
+        bool cold = false;
+        if (peek.u16() == static_cast<uint16_t>(Op::FrameBegin)) {
+            (void)peek.u32();  // seq
+            cold = (peek.u8() & 1) != 0 && peek.ok;
+        }
+        if (!cold) {
+            ++stats_.skippedAwaitingResync;
+            return false;
+        }
+        cache_->endResync();
+    }
     while (c.remain()) {
         uint16_t raw = c.u16();
         if (!c.ok) return fail("op header truncated", 0);

@@ -8,13 +8,15 @@
 // again: at connect the player advertises what it holds (SP2H) and the server
 // answers with BlobRefs, which the in-memory cmdstream::Cache resolves here.
 //
-// Layout: <dir>/<hh>/<32 hex>.blob, raw (uncompressed) bytes. The directory is
+// Layout: <dir>/<hh>/<32 hex>.blob — a 24-byte header ("SPB2", encoding, raw
+// size, 64-bit checksum of the raw body) then the body, LZ4-compressed when
+// that is smaller. The directory is
 // the index — open() scans it, so there is no index file to corrupt. LRU order
 // is the file mtime, refreshed on use. Size is bounded by a byte budget;
 // eviction never removes a hash advertised to the server this session (pinned),
 // so the budget is a soft cap if a session adds more than it can evict.
-// Bodies are verified against their hash on load; a bad file is deleted and
-// reported as a miss (the player then asks the server to resend).
+// Bodies are verified against the stored checksum on load; a bad file is
+// deleted and reported as a miss (the player then asks the server to resend).
 #pragma once
 
 #include <player/CmdStream.h>
@@ -38,8 +40,8 @@ public:
                                                uint64_t budgetBytes);
 
     // The platform default: <SDL pref path squz/spyder-player>/blobs with
-    // 1 GB on desktop, 512 MB on iOS / Android. SPYDER_BLOB_CACHE_DIR and
-    // SPYDER_BLOB_CACHE_MB override; SPYDER_BLOB_CACHE_MB=0 disables. Returns
+    // 4 GB on desktop, 512 MB on iOS / Android (bytes on disk, compressed).
+    // SPYDER_BLOB_CACHE_DIR and SPYDER_BLOB_CACHE_MB override; SPYDER_BLOB_CACHE_MB=0 disables. Returns
     // nullptr when disabled or unavailable (browser glass).
     static std::unique_ptr<DiskBlobStore> openDefault();
 

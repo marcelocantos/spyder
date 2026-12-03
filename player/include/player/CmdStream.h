@@ -14,6 +14,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -223,8 +224,17 @@ public:
     void setStore(BlobStore* store) { store_ = store; }
     BlobStore* store() const { return store_; }
     // BlobRef misses recorded by Reader (player → SP2R). Thread-safe.
+    // A miss also starts "awaiting resync": the packet that missed was only
+    // partly applied, so its later blob bodies never reached the cache while
+    // the server counts them as held. Until a cold frame (FrameBegin flag
+    // bit0) arrives — the server's answer to SP2R — Reader::decode skips
+    // packets, so nothing half-built is replayed. Expires after
+    // kResyncTimeout in case the peer never answers (pre-v11 server).
     void noteMissing(const Hash& h);
     std::vector<Hash> takeMissing();
+    bool awaitingResync() const;
+    void endResync();
+    static constexpr std::chrono::milliseconds kResyncTimeout{2000};
     size_t size() const { return map_.size(); }
     size_t totalBytes() const { return totalBytes_; }
     void clear();
@@ -256,6 +266,8 @@ private:
     BlobStore* store_ = nullptr;
     mutable std::mutex missingMu_;
     std::vector<Hash> missingList_;
+    std::chrono::steady_clock::time_point resyncSince_{};
+    bool resyncPending_ = false;
 };
 
 // ── Durable-cache handshake payloads (🎯T204.9) ───────────────────
@@ -417,6 +429,7 @@ public:
         size_t opCount = 0;
         size_t wireBlobBytes = 0;  // body bytes as received (compressed size)
         size_t storeHits = 0;      // BlobRefs satisfied from the BlobStore
+        size_t skippedAwaitingResync = 0;  // packets dropped until a cold frame
     };
     Stats stats() const { return stats_; }
     void resetStats() { stats_ = {}; }
