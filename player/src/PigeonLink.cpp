@@ -15,6 +15,7 @@ extern "C" {
 #include <spdlog/spdlog.h>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -32,6 +33,8 @@ constexpr const char* kWirePrefix = "wire/";
 constexpr const char* kDefaultQuicPort = "4433"; // pigeon's raw-QUIC relay port
 
 constexpr uint8_t kFlagFinal = 0x01;
+// How long a closed wire waits for spyder to end its side before a reset.
+constexpr auto kCloseGrace = std::chrono::milliseconds(1500);
 // Largest fragment payload: one pigeon record less the flags byte.
 constexpr size_t kMaxFragmentPayload = PIGEON_MAX_RECORD_PLAINTEXT - 1;
 // Largest reassembled message (the daemon's cap too: its loopback relay's
@@ -157,12 +160,24 @@ public:
         return queue_.size();
     }
 
+    // Contract: the player ends its wire with CloseWrite; spyder then
+    // detaches the session and closes its side, which ends the reader. If
+    // that does not happen promptly, reset the stream to wake the reader.
     void close() override {
+        bool graceful = false;
         {
             std::lock_guard<std::mutex> lk(sendMu_);
             if (st_ && !closed_) {
                 closed_ = true;
-                // Reset ends our direction and wakes the blocked reader.
+                graceful = pigeon_stream_close_write(st_) == 0;
+                if (!graceful) pigeon_stream_reset(st_);
+            }
+        }
+        if (graceful) {
+            std::unique_lock<std::mutex> lk(mu_);
+            if (!cv_.wait_for(lk, kCloseGrace, [&] { return readerDone_; })) {
+                lk.unlock();
+                std::lock_guard<std::mutex> slk(sendMu_);
                 pigeon_stream_reset(st_);
             }
         }
@@ -296,11 +311,16 @@ struct PigeonLink::Impl {
         std::vector<uint8_t> buf(kRecvBuf);
         std::vector<uint8_t> msg;
         for (;;) {
-            int rv = 0;
-            if (!recvFragmented(catalogStream, buf, msg, rv)) {
+            // Each catalog message is one pigeon message of raw JSON (only
+            // wire/ streams are fragment-framed). A leading flags byte (0x00
+            // or 0x01, never '{') is tolerated and stripped.
+            const int rv = pigeon_stream_recv(catalogStream, buf.data(), buf.size());
+            if (rv < 0) {
                 SPDLOG_WARN("pigeon: catalog stream ended ({}); session is down", errName(rv));
                 break;
             }
+            msg.assign(buf.begin(), buf.begin() + rv);
+            if (!msg.empty() && (msg[0] == 0x00 || msg[0] == kFlagFinal)) msg.erase(msg.begin());
             std::vector<Server> next;
             try {
                 auto j = nlohmann::json::parse(msg.begin(), msg.end());
@@ -511,7 +531,12 @@ void PigeonLink::disconnect() {
         i_->wires.clear();
     }
     for (auto& w : wires) w->close();
-    if (i_->catalogStream) pigeon_stream_reset(i_->catalogStream);
+    // The player closes the catalog stream to stop it; the reset after that
+    // only wakes our own blocked reader.
+    if (i_->catalogStream) {
+        pigeon_stream_close_write(i_->catalogStream);
+        pigeon_stream_reset(i_->catalogStream);
+    }
     if (i_->catalogThread.joinable()) i_->catalogThread.join();
     std::lock_guard<std::mutex> lk(i_->mu);
     if (i_->catalogStream) {

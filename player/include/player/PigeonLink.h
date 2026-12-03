@@ -11,9 +11,12 @@
 //   catalog          daemon → player JSON {"v":1,"servers":[{"name",
 //                    "orientation","transports"}]} on open and on change
 //   wire/<server>    the stream wire, both directions
-// Every message on either stream is one or more pigeon messages: byte 0 is
-// flags (bit 0 = final fragment), bytes 1.. payload; the receiver
-// concatenates until the final fragment.
+// Each catalog message is one pigeon message of JSON. Each wire message is
+// one or more pigeon messages: byte 0 is flags (bit 0 = final fragment,
+// bits 1-7 reserved), bytes 1.. payload (at most 1 MiB - 18); the receiver
+// concatenates until the final fragment and caps a message at 16 MiB. The
+// player ends a wire with CloseWrite. Spyder's side of this contract is
+// documented in docs/streaming-data-plane-plan.md (Pigeon path).
 #pragma once
 
 #include <player/WebSocketClient.h>
