@@ -18,11 +18,20 @@ const (
 	PathLAN      PathClass = "lan"
 	PathPublic   PathClass = "public"
 	PathUnknown  PathClass = "unknown"
+	// PathPigeon is a player reached through a pigeon session (🎯T93.2);
+	// its remote reads "pigeon:<peer instance id>".
+	PathPigeon PathClass = "pigeon"
 )
+
+// PigeonRemotePrefix prefixes the telemetry remote of a pigeon player.
+const PigeonRemotePrefix = "pigeon:"
 
 // ClassifyRemote maps an http.Request.RemoteAddr-style "host:port" (or bare
 // host) to a PathClass. Non-IP hosts (e.g. unresolved names) are unknown.
 func ClassifyRemote(remote string) PathClass {
+	if strings.HasPrefix(remote, PigeonRemotePrefix) {
+		return PathPigeon
+	}
 	host := remote
 	if h, _, err := net.SplitHostPort(remote); err == nil {
 		host = h

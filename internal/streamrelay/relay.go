@@ -24,9 +24,11 @@ package streamrelay
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,17 +44,90 @@ const maxFrameBytes = 16 << 20
 // must not leave an accepted player and catalogue entry alive indefinitely.
 const wireAttachTimeout = 3 * time.Second
 
+// ErrNoSuchServer is returned by AttachPlayer when no streaming server is
+// registered under the requested name.
+var ErrNoSuchServer = errors.New("no such streaming server")
+
+// MsgConn is one player's message-framed connection: a WebSocket for the
+// browser and native players, or a pigeon stream (🎯T93.2). Each Read
+// returns one whole wire message; each Write sends one.
+type MsgConn interface {
+	Read(ctx context.Context) (websocket.MessageType, []byte, error)
+	Write(ctx context.Context, typ websocket.MessageType, data []byte) error
+	// CloseNow tears the connection down without a close handshake, so a
+	// blocked Read returns promptly.
+	CloseNow() error
+	// Close ends the connection cleanly.
+	Close(code websocket.StatusCode, reason string) error
+}
+
 // Relay orchestrates server/player pairing and byte-piping.
 type Relay struct {
 	mu       sync.Mutex
 	servers  map[string]*serverConn // by advertised name
 	sessions map[string]*session    // by session id
 	seq      uint64
+
+	// watchers are signalled whenever the server catalogue (names,
+	// orientation, transports) changes (🎯T93.2).
+	watchers map[int]chan struct{}
+	watchSeq int
 }
 
 // New returns an empty relay.
 func New() *Relay {
-	return &Relay{servers: map[string]*serverConn{}, sessions: map[string]*session{}}
+	return &Relay{servers: map[string]*serverConn{}, sessions: map[string]*session{}, watchers: map[int]chan struct{}{}}
+}
+
+// CatalogEntry is one registered streaming server as advertised to remote
+// players (🎯T93.2). Orientation and Transports are empty when the server's
+// hello did not carry them.
+type CatalogEntry struct {
+	Name        string   `json:"name"`
+	Orientation string   `json:"orientation,omitempty"`
+	Transports  []string `json:"transports,omitempty"`
+}
+
+// Catalog lists the registered streaming servers, sorted by name.
+func (r *Relay) Catalog() []CatalogEntry {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]CatalogEntry, 0, len(r.servers))
+	for name, sc := range r.servers {
+		e := CatalogEntry{Name: name, Orientation: sc.orientation}
+		if len(sc.transports) > 0 {
+			e.Transports = append([]string(nil), sc.transports...)
+		}
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// WatchCatalog returns a channel that receives a signal (coalesced; buffer
+// one) after every catalogue change, and a function that stops the watch.
+func (r *Relay) WatchCatalog() (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	r.mu.Lock()
+	r.watchSeq++
+	id := r.watchSeq
+	r.watchers[id] = ch
+	r.mu.Unlock()
+	return ch, func() {
+		r.mu.Lock()
+		delete(r.watchers, id)
+		r.mu.Unlock()
+	}
+}
+
+// catalogChangedLocked signals every catalogue watcher. Callers hold r.mu.
+func (r *Relay) catalogChangedLocked() {
+	for _, ch := range r.watchers {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
 }
 
 type serverConn struct {
@@ -65,6 +140,9 @@ type serverConn struct {
 	// orientation is optional sideband hello advertisement (🎯T100.4):
 	// "portrait" | "landscape" | "any" | "".
 	orientation string
+	// transports is the optional hello "transports" list (🎯T93.2),
+	// e.g. ["cmdstream","h264"]; nil when not advertised.
+	transports []string
 }
 
 func (s *serverConn) send(ctx context.Context, v any) error {
@@ -157,7 +235,7 @@ func (h *hopRates) snapshot(age time.Duration) (frames, bytes, maxSz, lastSz uin
 type session struct {
 	id           string
 	server       *serverConn
-	player       *websocket.Conn
+	player       MsgConn
 	playerRemote string
 	wireRemote   string // set when the server opens the per-session wire
 	wireCh       chan *websocket.Conn
@@ -248,6 +326,24 @@ func parseHelloOrientation(data []byte) string {
 	default:
 		return ""
 	}
+}
+
+// parseHelloTransports extracts an optional "transports" string list from a
+// sideband JSON message (🎯T93.2). Unknown shapes yield nil.
+func parseHelloTransports(data []byte) []string {
+	var msg struct {
+		Transports []string `json:"transports"`
+	}
+	if err := json.Unmarshal(data, &msg); err != nil || len(msg.Transports) == 0 {
+		return nil
+	}
+	var out []string
+	for _, t := range msg.Transports {
+		if t = strings.ToLower(strings.TrimSpace(t)); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // Servers lists connected streaming servers.
@@ -366,6 +462,7 @@ func (r *Relay) HandleServerSideband(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 	r.servers[name] = sc
+	r.catalogChangedLocked()
 	r.mu.Unlock()
 
 	if old != nil {
@@ -406,10 +503,18 @@ func (r *Relay) HandleServerSideband(w http.ResponseWriter, req *http.Request) {
 			break
 		}
 		if typ == websocket.MessageText || typ == websocket.MessageBinary {
-			if o := parseHelloOrientation(data); o != "" {
+			o := parseHelloOrientation(data)
+			tr := parseHelloTransports(data)
+			if o != "" || tr != nil {
 				r.mu.Lock()
 				if cur := r.servers[name]; cur == sc {
-					cur.orientation = o
+					if o != "" {
+						cur.orientation = o
+					}
+					if tr != nil {
+						cur.transports = tr
+					}
+					r.catalogChangedLocked()
 				}
 				r.mu.Unlock()
 			}
@@ -419,6 +524,7 @@ func (r *Relay) HandleServerSideband(w http.ResponseWriter, req *http.Request) {
 	var abandoned []*session
 	if r.servers[name] == sc {
 		delete(r.servers, name)
+		r.catalogChangedLocked()
 		for id, s := range r.sessions {
 			if s.server == sc {
 				delete(r.sessions, id)
@@ -536,16 +642,27 @@ func (r *Relay) servePlayer(w http.ResponseWriter, req *http.Request, name strin
 		return
 	}
 	c.SetReadLimit(maxFrameBytes)
+	if err := r.AttachPlayer(req.Context(), name, c, req.RemoteAddr); err != nil {
+		// The catalogue changed while the WebSocket handshake ran.
+		_ = c.CloseNow()
+	}
+}
 
-	playerRemote := req.RemoteAddr
-	ctx, cancel := context.WithCancel(req.Context())
+// AttachPlayer runs one player session over c against server <name>:
+// allocate a session, ask the server to open its wire, then pipe whole
+// messages both ways until either side closes or ctx ends. It blocks for
+// the session's lifetime and closes c before returning, except when it
+// returns ErrNoSuchServer (nothing was started; c is left to the caller).
+// playerRemote labels the player in telemetry ("pigeon:<peer>" for a
+// pigeon stream, 🎯T93.2).
+func (r *Relay) AttachPlayer(parent context.Context, name string, c MsgConn, playerRemote string) error {
+	ctx, cancel := context.WithCancel(parent)
 	r.mu.Lock()
-	// The catalogue may have changed while the WebSocket handshake ran.
-	if r.servers[name] != sc {
+	sc := r.servers[name]
+	if sc == nil {
 		r.mu.Unlock()
 		cancel()
-		_ = c.CloseNow()
-		return
+		return ErrNoSuchServer
 	}
 	r.seq++
 	id := fmt.Sprintf("s%d", r.seq)
@@ -619,10 +736,10 @@ func (r *Relay) servePlayer(w http.ResponseWriter, req *http.Request, name strin
 
 	// Ask the server to open the wire for this session.
 	sendCtx, stopSend := context.WithTimeout(ctx, wireAttachTimeout)
-	err = sc.send(sendCtx, map[string]any{"type": "player_attached", "session_id": id})
+	err := sc.send(sendCtx, map[string]any{"type": "player_attached", "session_id": id})
 	stopSend()
 	if err != nil {
-		return
+		return nil
 	}
 
 	// Wait for the server's wire.
@@ -633,9 +750,9 @@ func (r *Relay) servePlayer(w http.ResponseWriter, req *http.Request, name strin
 	case wire = <-sess.wireCh:
 	case <-attachTimer.C:
 		slog.Warn("streamrelay: wire attach timed out", "server", name, "session", id)
-		return
+		return nil
 	case <-ctx.Done():
-		return
+		return nil
 	}
 	defer wire.Close(websocket.StatusNormalClosure, "")
 
@@ -652,12 +769,13 @@ func (r *Relay) servePlayer(w http.ResponseWriter, req *http.Request, name strin
 		pcancel()
 	}()
 	<-pctx.Done()
+	return nil
 }
 
 // pipe copies whole WebSocket messages from src to dst verbatim (same message
 // type) until either side errors or ctx is cancelled. onMsg is invoked with
 // each payload size after a successful write (for 🎯T96 counters).
-func pipe(ctx context.Context, src, dst *websocket.Conn, onMsg func(int), tag string) {
+func pipe(ctx context.Context, src, dst MsgConn, onMsg func(int), tag string) {
 	for {
 		typ, data, err := src.Read(ctx)
 		if err != nil {
