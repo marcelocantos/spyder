@@ -67,6 +67,29 @@ void SokolReplay::reset() {
     images_.clear();
     buffers_.clear();
     appendOffsetRemap_.clear();
+    pendingBufUpdates_.clear();
+    pendingImgUpdates_.clear();
+}
+
+void SokolReplay::flushPendingUpdates() {
+    for (auto& kv : pendingBufUpdates_) {
+        if (auto it = buffers_.find(kv.first); it != buffers_.end() && !kv.second.empty()) {
+            sg_update_buffer(it->second, sg_range{kv.second.data(), kv.second.size()});
+        }
+    }
+    pendingBufUpdates_.clear();
+    for (auto& kv : pendingImgUpdates_) {
+        if (auto it = images_.find(kv.first); it != images_.end() && !kv.second.empty()) {
+            sg_image_data data{};
+            for (size_t i = 0; i < kv.second.size() && i < SG_MAX_MIPMAPS; ++i) {
+                if (!kv.second[i].empty()) {
+                    data.mip_levels[i] = sg_range{kv.second[i].data(), kv.second[i].size()};
+                }
+            }
+            sg_update_image(it->second, &data);
+        }
+    }
+    pendingImgUpdates_.clear();
 }
 
 bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
@@ -142,11 +165,13 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
                     return false;
                 }
                 self->buffers_[id] = h;
+                self->pendingBufUpdates_.erase(id);
                 return true;
             }
             case Op::SgDestroyBuffer: {
                 const uint32_t id = c.u32();
                 if (!c.ok) return false;
+                self->pendingBufUpdates_.erase(id);
                 if (auto it = self->buffers_.find(id); it != self->buffers_.end()) {
                     sg_destroy_buffer(it->second);
                     self->buffers_.erase(it);
@@ -157,8 +182,8 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
                 uint32_t id = 0;
                 std::span<const uint8_t> data;
                 if (!readSgUpdateBuffer(c, id, data)) return false;
-                if (auto it = self->buffers_.find(id); it != self->buffers_.end() && !data.empty()) {
-                    sg_update_buffer(it->second, sg_range{data.data(), data.size()});
+                if (!data.empty()) {
+                    self->pendingBufUpdates_[id].assign(data.begin(), data.end());
                 }
                 return true;
             }
@@ -195,11 +220,13 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
                     return false;
                 }
                 self->images_[id] = h;
+                self->pendingImgUpdates_.erase(id);
                 return true;
             }
             case Op::SgDestroyImage: {
                 const uint32_t id = c.u32();
                 if (!c.ok) return false;
+                self->pendingImgUpdates_.erase(id);
                 if (auto it = self->images_.find(id); it != self->images_.end()) {
                     sg_destroy_image(it->second);
                     self->images_.erase(it);
@@ -210,9 +237,19 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
                 uint32_t id = 0;
                 sg_image_data data{};
                 if (!readSgUpdateImage(c, id, data)) return false;
-                if (auto it = self->images_.find(id); it != self->images_.end()) {
-                    sg_update_image(it->second, &data);
+                std::vector<std::vector<uint8_t>> mips;
+                int maxMip = 0;
+                for (int i = 0; i < SG_MAX_MIPMAPS; ++i) {
+                    if (data.mip_levels[i].ptr && data.mip_levels[i].size > 0) maxMip = i + 1;
                 }
+                mips.resize(static_cast<size_t>(maxMip));
+                for (int i = 0; i < maxMip; ++i) {
+                    if (data.mip_levels[i].ptr && data.mip_levels[i].size > 0) {
+                        const auto* p = static_cast<const uint8_t*>(data.mip_levels[i].ptr);
+                        mips[i].assign(p, p + data.mip_levels[i].size);
+                    }
+                }
+                self->pendingImgUpdates_[id] = std::move(mips);
                 return true;
             }
 
@@ -356,6 +393,7 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
                 DecodedPass dp;
                 if (!readSgBeginPass(c, dp)) return false;
                 if (!cx->applyDraws) return true;
+                self->flushPendingUpdates();
                 sg_pass p{};
                 p.compute = dp.compute;
                 p.action = dp.action;

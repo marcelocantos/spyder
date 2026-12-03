@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <span>
 #include <unordered_map>
+#include <vector>
 
 namespace spyder {
 
@@ -55,6 +56,11 @@ private:
     std::unordered_map<uint32_t, sg_pipeline> pipelines_;
     // Per-frame remap for sg_append_buffer(bufId, expectedOffset -> localOffset).
     std::unordered_map<uint64_t, int32_t> appendOffsetRemap_;
+    // Coalesced buffer/image updates across multi-packet pump batches so
+    // sg_update_buffer / sg_update_image is never called twice per sokol frame.
+    std::unordered_map<uint32_t, std::vector<uint8_t>> pendingBufUpdates_;
+    std::unordered_map<uint32_t, std::vector<std::vector<uint8_t>>> pendingImgUpdates_;
+    void flushPendingUpdates();
 };
 
 } // namespace spyder
