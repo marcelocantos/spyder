@@ -111,6 +111,7 @@ struct StreamAudio::Impl {
     double queueSumMs = 0, targetSumMs = 0, audioLagSumMs = 0;
     double skewSumMs = 0, skewMinMs = 1e9, skewMaxMs = -1e9;
     int nSkew = 0;
+    float peak = 0.0f;  // loudest decoded sample in the window: proves audio, not silence
 
     ~Impl() { shutdown(); }
 
@@ -256,6 +257,7 @@ struct StreamAudio::Impl {
             for (int c = 0; c < ch; ++c) {
                 const float s = pcm[size_t(f) * ch + c];
                 sumSq += double(s) * s;
+                peak = std::max(peak, std::fabs(s));
                 if (onset < 0 && std::fabs(s) >= kOnsetLevel) onset = f;
             }
         }
@@ -292,17 +294,18 @@ struct StreamAudio::Impl {
         if (nPackets > 0) {
             SPDLOG_INFO("StreamAudio: pkts={} queue={:.1f}ms target={:.1f}ms "
                         "audio_lag={:.1f}ms video_lag={} av_skew avg={} min={} max={} "
-                        "ratio={:.4f} drops={} fills={} rebuffers={}",
+                        "ratio={:.4f} drops={} fills={} rebuffers={} peak={:.3f}",
                         nPackets, queueSumMs / nPackets, targetSumMs / nPackets,
                         audioLagSumMs / nPackets,
                         haveVideoLag ? fmt::format("{:.1f}ms", videoLagUs / 1e3) : "n/a",
                         nSkew ? fmt::format("{:.1f}ms", skewSumMs / nSkew) : "n/a",
                         nSkew ? fmt::format("{:.1f}ms", skewMinMs) : "n/a",
                         nSkew ? fmt::format("{:.1f}ms", skewMaxMs) : "n/a",
-                        ratio, drops, fills, resets);
+                        ratio, drops, fills, resets, peak);
         }
         statsStartUs = nowUs;
         nPackets = drops = fills = resets = nSkew = 0;
+        peak = 0.0f;
         queueSumMs = targetSumMs = audioLagSumMs = skewSumMs = 0;
         skewMinMs = 1e9;
         skewMaxMs = -1e9;
