@@ -71,6 +71,14 @@ public:
     void disconnect();
 
     State state() const;
+
+    // Android 17 local network protection (LocalNetwork.h): a session opened
+    // without the permission stays on the relay. lanAwaitsPermission: the
+    // system prompt is still showing. lanUpgradeReady: the permission has
+    // been granted since, so a reconnect would take the LAN path. Both poll
+    // the permission at most twice a second.
+    bool lanAwaitsPermission() const;
+    bool lanUpgradeReady() const;
     // The latest catalogue and a counter bumped on every update.
     std::vector<Server> catalog(uint64_t* generation = nullptr) const;
 

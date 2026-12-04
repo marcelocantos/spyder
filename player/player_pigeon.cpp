@@ -264,6 +264,14 @@ int playerPigeon(const PigeonOptions& po, const PlayerOptions& baseOpts) {
             if (!busy()) {
                 if (!token.empty()) {
                     startPair();
+                } else if (link.lanUpgradeReady()) {
+                    // The session started on the relay while the
+                    // local-network permission was missing; it is granted
+                    // now. Only the picker gets here, so no game is cut off.
+                    SPDLOG_INFO("pigeon: local-network permission granted; reconnecting for "
+                                "the LAN path");
+                    link.disconnect();
+                    startConnect();
                 } else if (link.bound() &&
                            link.state() != spyder::PigeonLink::State::Connected &&
                            SDL_GetTicks() >= nextConnectAt) {
@@ -273,7 +281,9 @@ int playerPigeon(const PigeonOptions& po, const PlayerOptions& baseOpts) {
             uint64_t gen = 0;
             const auto servers = link.catalog(&gen);
             const bool connected = link.state() == spyder::PigeonLink::State::Connected;
-            if (connected && !preselect.empty()) {
+            // Hold a preselected server while the local-network prompt is
+            // up: the answer decides whether it plays over the LAN.
+            if (connected && !preselect.empty() && !link.lanAwaitsPermission()) {
                 for (const auto& s : servers) {
                     if (s.name == preselect) {
                         SPDLOG_INFO("picker: preselected server '{}' is in the catalogue", s.name);

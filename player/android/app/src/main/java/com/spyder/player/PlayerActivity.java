@@ -82,7 +82,20 @@ public class PlayerActivity extends SDLActivity {
             cutoutInsets = new int[]{c.left, c.right, c.top, c.bottom};
             return ins;
         });
+        // Android 17: pigeon's LAN path needs ACCESS_LOCAL_NETWORK. Ask now,
+        // before the first connect; the session does not wait for the answer.
+        LocalNetworkAccess.requestIfNeeded(this);
     }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        if (!LocalNetworkAccess.onRequestPermissionsResult(this, requestCode, grantResults)) {
+            super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        }
+    }
+
+    /** spyder::localnet::Access as an int. Native: LocalNetwork_android.cpp. */
+    public int getLocalNetworkState() { return LocalNetworkAccess.state(this); }
 
     /** Cutouts only (not status/nav/gesture). Native: CutoutInsets_android.cpp. */
     public int[] getDisplayCutoutInsets() { return cutoutInsets; }
