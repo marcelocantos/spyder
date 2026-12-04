@@ -168,10 +168,13 @@ bool PlayerWireBridge::connect(wire::SessionConfig& outConfig) {
         uint32_t magic = 0;
         std::memcpy(&magic, msg.data(), 4);
         if (magic == wire::kSessionConfigMagic &&
-            msg.size() >= sizeof(wire::MessageHeader) + sizeof(wire::SessionConfig)) {
+            msg.size() >= sizeof(wire::MessageHeader) + wire::kSessionConfigMinBytes) {
+            // 🎯T219.1: a v11 server sends 8 bytes; trailing fields read 0.
+            outConfig = wire::SessionConfig{};
             std::memcpy(&outConfig,
                         msg.data() + sizeof(wire::MessageHeader),
-                        sizeof(wire::SessionConfig));
+                        std::min(msg.size() - sizeof(wire::MessageHeader),
+                                 sizeof(wire::SessionConfig)));
             return true;
         }
     }
@@ -202,6 +205,17 @@ bool PlayerWireBridge::sendDeviceInfo(const wire::DeviceInfo& devInfo) {
     // VideoDecoder is deferred until the first H.264 AU (see pump). Cmdstream
     // sessions never need VT/FFmpeg; constructing early was wasted work on the
     // post-DeviceInfo path that must stay lean on iOS.
+    return true;
+}
+
+bool PlayerWireBridge::sendMotionSample(const wire::MotionSample& sample) {
+    if (!i_->conn || !i_->conn->isOpen()) return false;
+    wire::MessageHeader hdr{wire::kMotionSampleMagic,
+                            static_cast<uint32_t>(sizeof(sample))};
+    uint8_t msg[sizeof(hdr) + sizeof(sample)];
+    std::memcpy(msg, &hdr, sizeof(hdr));
+    std::memcpy(msg + sizeof(hdr), &sample, sizeof(sample));
+    i_->conn->sendBinary(msg, sizeof(msg));
     return true;
 }
 
@@ -886,9 +900,10 @@ bool PlayerWireBridge::pump() {
             i_->metaSeq = fm.seq;
             i_->metaServerUs = fm.serverUs;
         } else if (magic == wire::kSessionConfigMagic &&
-                   data.size() >= sizeof(wire::MessageHeader) + sizeof(wire::SessionConfig)) {
+                   data.size() >= sizeof(wire::MessageHeader) + wire::kSessionConfigMinBytes) {
             wire::SessionConfig sc{};
-            std::memcpy(&sc, data.data() + sizeof(wire::MessageHeader), sizeof(sc));
+            std::memcpy(&sc, data.data() + sizeof(wire::MessageHeader),
+                        std::min(data.size() - sizeof(wire::MessageHeader), sizeof(sc)));
             i_->transport = sc.transport;
             SPDLOG_INFO("PlayerWireBridge: SessionConfig update transport={}",
                         sc.transport == wire::kTransportCommandStream ? "cmdstream" : "h264");

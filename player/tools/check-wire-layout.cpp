@@ -63,6 +63,14 @@ int main() {
     CHECK(kBlobInventoryFinal == 1u);
     CHECK(kMaxInventoryHashesPerMessage == 65536u);
     CHECK(kMaxResendHashesPerMessage == 4096u);
+    // v12 pending (🎯T219.1): SP2Q motion samples, SessionConfig.motionHz.
+    CHECK(kMotionSampleMagic == 0x53503251u);  // "SP2Q"
+    CHECK(sizeof(MotionSample) == 48);
+    CHECK(std::is_trivially_copyable_v<MotionSample>);
+    CHECK(kStreamFeatMotion == 16u);
+    CHECK(sizeof(SessionConfig) == 12);
+    CHECK(offsetof(SessionConfig, motionHz) == 8);
+    CHECK(kSessionConfigMinBytes == 8);
 
     std::printf("check-wire-layout OK "
                 "(MessageHeader=%zu SessionConfig=%zu DeviceInfo=%zu)\n",

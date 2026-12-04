@@ -10,6 +10,7 @@
 #include "src/InputScript.h"
 #include <optional>
 #include "player_orientation.h"
+#include "src/MotionStream.h"
 
 #include <player/FrameLog.h>
 #include <player/PlayerRender.h>
@@ -166,6 +167,9 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
     if (immersive) spyder::applyImmersive(true);
     if (noSaver) SDL_DisableScreenSaver();
     if (cfg.sensors & wire::kSensorAccelerometer) render.enableAccelerometer();
+    // 🎯T219.1 gyroscope / attitude → SP2Q (null unless asked and supported).
+    auto motion = spyder::MotionStreamer::create(cfg);
+    if (motion && motion->wantsGyro()) render.enableGyroscope();
 
     // Direct: playerForceOrientation from DirectRenderHost::send after host
     // is up. Stream: same call after immersive so DeviceInfo is measured on
@@ -477,6 +481,11 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
             wire.sendLifecycle(life);
         }
         for (auto& e : pump.upstreamEvents) wire.sendEvent(e);
+        if (motion) {
+            if (pump.hasGyro) motion->onGyro(pump.gyro, pump.gyroTimestampNs);
+            motion->tick(render.displayOrientation(), SDL_GetTicksNS(),
+                         [&](const wire::MotionSample& s) { wire.sendMotionSample(s); });
+        }
         // 🎯T158: server-owned arm state → relative-mouse delivery.
         if (const int arm = wire.pollArmState(); arm >= 0) {
             if (!opts.headless) render.setRelativeMouseArmed(arm == 1);

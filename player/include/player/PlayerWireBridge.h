@@ -106,6 +106,11 @@ public:
     // the callback runs on the pump thread.
     void setOnSessionConfigUpdate(std::function<void(const wire::SessionConfig&)>);
 
+    // 🎯T219.1 Player → server: SP2Q gyroscope / attitude sample. The
+    // caller sends only when SessionConfig asked and the player advertised
+    // kStreamFeatMotion (MotionStreamer).
+    bool sendMotionSample(const wire::MotionSample&);
+
     // Player → server: safe-area change (orientation / chrome).
     bool sendSafeAreaUpdate(const wire::SafeAreaUpdate&);
 

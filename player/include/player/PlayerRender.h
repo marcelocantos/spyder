@@ -66,6 +66,12 @@ public:
     // with kSensorAccelerometer). No sensor is fine: tilt gestures forward
     // raw to the server-side synthesizer.
     void enableAccelerometer();
+    // 🎯T219.1: open the gyroscope. Its samples do NOT go upstream as SP2I
+    // (the server would read them as the accelerometer); pumpEvents reports
+    // them in PumpResult::gyro for SP2Q (MotionStream.h).
+    void enableGyroscope();
+    // Live SDL_DisplayOrientation of the glass (frames SP2Q samples).
+    uint8_t displayOrientation() const;
     bool hasAccelerometer() const;
     // 🎯T158: apply the server's SP2A arm state to relative-mouse delivery.
     void setRelativeMouseArmed(bool armed);
@@ -134,6 +140,10 @@ public:
         uint8_t lifecycleKind = 0;
         uint8_t lifecycleMemoryLevel = 0;
         std::vector<SDL_Event> upstreamEvents;
+        // 🎯T219.1 latest gyroscope sample this pump (device frame, rad/s).
+        bool hasGyro = false;
+        float gyro[3] = {0.f, 0.f, 0.f};
+        uint64_t gyroTimestampNs = 0;
     };
     PumpResult pumpEvents();
 

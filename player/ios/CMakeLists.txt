@@ -44,6 +44,8 @@ set(PLAYER_SOURCES
     ${PLAYER_ROOT}/src/FontLoader_apple.mm
     ${PLAYER_ROOT}/src/Immersive_apple.mm
     ${PLAYER_ROOT}/src/CutoutInsets_stub.cpp
+    ${PLAYER_ROOT}/src/MotionStream.cpp
+    ${PLAYER_ROOT}/src/Attitude_apple.mm
     ${PLAYER_ROOT}/src/player_stubs.cpp
     ${PLAYER_ROOT}/src/player_sprite_stub.cpp
     ${PLAYER_ROOT}/vendor/src/sqlite3.c

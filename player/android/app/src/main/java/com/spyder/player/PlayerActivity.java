@@ -7,6 +7,8 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import android.graphics.Insets;
+import android.hardware.Sensor;
+import android.hardware.SensorManager;
 import android.os.Bundle;
 import android.os.Looper;
 import android.view.View;
@@ -46,6 +48,31 @@ public class PlayerActivity extends SDLActivity {
     // Pixel with no punch-hole stays {0,0,0,0} so drawSafe == full surface.
     private volatile int[] cutoutInsets = new int[]{0, 0, 0, 0};
 
+    // 🎯T219.1 Fused attitude for ge tilt parallax over the stream. Native
+    // (Attitude_android.cpp) starts it only when the session asks; it then
+    // follows onPause / onResume. Null until the first sample.
+    private SensorManager sensorManager;
+    private Sensor gameRotationVector;
+    private volatile int attitudePeriodUs = 0;  // 0 = not requested
+    private volatile float[] attitude = null;
+    private final android.hardware.SensorEventListener attitudeListener =
+        new android.hardware.SensorEventListener() {
+            @Override
+            public void onSensorChanged(android.hardware.SensorEvent ev) {
+                float qx = ev.values[0], qy = ev.values[1], qz = ev.values[2];
+                float qw;
+                if (ev.values.length > 3) {
+                    qw = ev.values[3];
+                } else {
+                    float ss = qx * qx + qy * qy + qz * qz;
+                    qw = ss < 1f ? (float) Math.sqrt(1f - ss) : 0f;
+                }
+                attitude = new float[]{qx, qy, qz, qw};
+            }
+            @Override
+            public void onAccuracyChanged(Sensor sensor, int accuracy) { }
+        };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         // Read intent extra before super.onCreate() loads native libraries
@@ -82,6 +109,47 @@ public class PlayerActivity extends SDLActivity {
             cutoutInsets = new int[]{c.left, c.right, c.top, c.bottom};
             return ins;
         });
+    }
+
+    /** 🎯T219.1: start TYPE_GAME_ROTATION_VECTOR at about {@code hz} (native). */
+    public void startAttitude(int hz) {
+        attitudePeriodUs = 1000000 / Math.max(1, hz);
+        registerAttitude();
+    }
+
+    /** 🎯T219.1: stop the attitude sensor (native). */
+    public void stopAttitude() {
+        attitudePeriodUs = 0;
+        if (sensorManager != null) sensorManager.unregisterListener(attitudeListener);
+        attitude = null;
+    }
+
+    /** 🎯T219.1: latest attitude {x, y, z, w}, or null before the first sample. */
+    public float[] getAttitude() { return attitude; }
+
+    private void registerAttitude() {
+        if (attitudePeriodUs <= 0) return;
+        if (sensorManager == null) {
+            sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+            gameRotationVector = sensorManager == null ? null
+                : sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
+        }
+        if (sensorManager != null && gameRotationVector != null) {
+            sensorManager.registerListener(attitudeListener, gameRotationVector,
+                attitudePeriodUs);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        registerAttitude();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (sensorManager != null) sensorManager.unregisterListener(attitudeListener);
     }
 
     /** Cutouts only (not status/nav/gesture). Native: CutoutInsets_android.cpp. */

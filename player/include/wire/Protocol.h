@@ -39,6 +39,7 @@ constexpr uint32_t kFrameMetaMagic      = 0x53503246;  // "SP2F" — server → 
 constexpr uint32_t kPlayerCapsMagic     = 0x5350324B;  // "SP2K" — player → server: graphics/transport capability record (🎯T128.9.1)
 constexpr uint32_t kBlobInventoryMagic  = 0x53503248;  // "SP2H" — player → server: content hashes the player's durable cache holds (🎯T204.9)
 constexpr uint32_t kBlobResendMagic     = 0x53503252;  // "SP2R" — player → server: BlobRef misses to resend (🎯T204.9)
+constexpr uint32_t kMotionSampleMagic   = 0x53503251;  // "SP2Q" — player → server: gyroscope / attitude sample (🎯T219.1)
 
 // 🎯T158: server → primary glass. The server owns AccelSynth and its arm
 // policy; the glass follows this signal for relative-mouse delivery only
@@ -71,6 +72,12 @@ struct FrameMeta {
 //      SP2R blob resend request (🎯T204.9). All gated on streamFeatures:
 //      a server never emits BlobEx to, nor expects SP2H/SP2R from, a player
 //      that did not advertise the matching bit.
+// v12 (pending integration): motion sensors (🎯T219.1). SessionConfig.sensors
+//      gains kSensorGyroscope / kSensorAttitude and SessionConfig grows a
+//      trailing motionHz (players tolerate the 8-byte v11 record). A player
+//      that advertises kStreamFeatMotion sends SP2Q MotionSample at that rate
+//      while the server asked for gyro or attitude; the server ignores SP2Q
+//      from a player that did not advertise the bit.
 constexpr uint16_t kProtocolVersion = 11;
 constexpr size_t   kMaxMessageSize = 512 * 1024 * 1024;  // 512MB (matches ged/bridge.go)
 
@@ -120,6 +127,9 @@ constexpr uint32_t kStreamFeatBlobInventory   = 1u << 1;
 // Player sends SP2R on a BlobRef cache miss; the server forgets those hashes
 // and re-emits a cold frame (full bodies for the forgotten hashes).
 constexpr uint32_t kStreamFeatBlobResend      = 1u << 2;
+// 🎯T219.1: player sends SP2Q MotionSample (gyroscope rate + fused attitude)
+// when SessionConfig.sensors asks for kSensorGyroscope or kSensorAttitude.
+constexpr uint32_t kStreamFeatMotion          = 1u << 4;
 
 // v2 adds streamFeatures (🎯T204.9).
 constexpr uint16_t kPlayerCapsVersion = 2;
@@ -169,6 +179,31 @@ struct BlobResendHeader {
     uint16_t version = kBlobResendVersion;
     uint16_t _pad = 0;
     uint32_t count = 0;      // hashes following this header
+};
+
+// ── Motion samples (🎯T219.1) ────────────────────────────────────────
+//
+// SP2Q (player → server, only from a player that advertised
+// kStreamFeatMotion, only while SessionConfig.sensors asks for gyroscope or
+// attitude): one sample of the glass's motion sensors, at most
+// SessionConfig.motionHz per second. Values are in the device-hardware frame
+// (SDL sensor convention); `orientation` is the glass's live
+// SDL_DisplayOrientation, so the server frames them exactly as a direct host
+// on that device would. Readers tolerate short (older) and long (newer)
+// payloads; a field the payload does not cover reads as absent.
+constexpr uint16_t kMotionSampleVersion = 1;
+constexpr uint8_t  kMotionHasGyro     = 1u << 0;  // gyro[] valid (rad/s)
+constexpr uint8_t  kMotionHasAttitude = 1u << 1;  // attitude[] valid (unit quaternion)
+
+struct MotionSample {
+    uint32_t magic = kMotionSampleMagic;
+    uint16_t version = kMotionSampleVersion;
+    uint8_t  flags = 0;          // kMotionHas*
+    uint8_t  orientation = 0;    // live SDL_DisplayOrientation of the glass
+    uint64_t timestampNs = 0;    // glass monotonic clock (informative)
+    float    gyro[3] = {0.f, 0.f, 0.f};          // rad/s, device frame
+    float    attitude[4] = {0.f, 0.f, 0.f, 1.f}; // x, y, z, w; device frame
+    uint32_t _reserved = 0;
 };
 
 // SessionConfig.transport (server → player): selected rung after intersection.
@@ -251,13 +286,23 @@ struct AspectLock {
 // flags (v8+ / 🎯T154): former pad byte. Older peers leave it 0.
 struct SessionConfig {
     uint32_t magic = kSessionConfigMagic;
-    uint8_t  sensors;       // Bitmask: kSensorAccelerometer
+    uint8_t  sensors;       // Bitmask: kSensor*
     uint8_t  orientation;   // kOrientation* value to lock, 0 = no lock
     uint8_t  transport = kTransportH264; // kTransport* selected rung
     uint8_t  flags = 0;     // kSessionFlag*
+    // v12+ (🎯T219.1): SP2Q rate the server asks for while sensors include
+    // gyroscope or attitude. 0 = player default (kDefaultMotionHz). A v11
+    // record is 8 bytes; readers must accept it and treat this as 0.
+    uint16_t motionHz = 0;
+    uint16_t _motionPad = 0;
 };
 
 constexpr uint8_t kSensorAccelerometer = 1;
+constexpr uint8_t kSensorGyroscope     = 1u << 1;  // 🎯T219.1 SP2Q gyro (rad/s)
+constexpr uint8_t kSensorAttitude      = 1u << 2;  // 🎯T219.1 SP2Q fused attitude
+constexpr uint16_t kDefaultMotionHz    = 60;
+// Smallest SessionConfig a reader accepts (the v11 record).
+constexpr size_t kSessionConfigMinBytes = 8;
 
 // SessionConfig.flags
 constexpr uint8_t kSessionFlagImmersive       = 1u << 0; // hide status/nav chrome
@@ -309,5 +354,8 @@ static_assert(sizeof(BlobInventoryHeader) == 12, "SP2H header is 12 bytes");
 static_assert(sizeof(BlobResendHeader) == 12, "SP2R header is 12 bytes");
 static_assert(kBlobInventoryMagic == 0x53503248u, "SP2H");
 static_assert(kBlobResendMagic == 0x53503252u, "SP2R");
+static_assert(kMotionSampleMagic == 0x53503251u, "SP2Q");
+static_assert(sizeof(MotionSample) == 48, "SP2Q v1 is 48 bytes");
+static_assert(sizeof(SessionConfig) == 12, "SP2C v12 is 12 bytes");
 
 } // namespace wire

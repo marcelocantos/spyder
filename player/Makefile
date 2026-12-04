@@ -81,6 +81,8 @@ CXX_SRC = \
 	$(PLAYER_ROOT)/src/text.cpp \
 	$(PLAYER_ROOT)/src/Immersive_stub.cpp \
 	$(PLAYER_ROOT)/src/CutoutInsets_stub.cpp \
+	$(PLAYER_ROOT)/src/MotionStream.cpp \
+	$(PLAYER_ROOT)/src/Attitude_stub.cpp \
 	$(PLAYER_ROOT)/src/player_orientation_stub.cpp \
 	$(PLAYER_ROOT)/src/player_sprite_stub.cpp \
 	$(PLAYER_ROOT)/src/player_stubs.cpp \
@@ -131,7 +133,7 @@ MM_OBJ  = $(patsubst $(PLAYER_ROOT)/%.mm,$(BUILD_DIR)/%.o,$(MM_SRC))
 C_OBJ   = $(patsubst $(PLAYER_ROOT)/%.c,$(BUILD_DIR)/%.o,$(C_SRC))
 OBJS    = $(CXX_OBJ) $(MM_OBJ) $(C_OBJ) $(PIGEON_OBJ)
 
-.PHONY: all player clean check-wire check-blobstore web check-wire-web
+.PHONY: all player clean check-wire check-blobstore check-motion web check-wire-web
 
 all: player
 
@@ -167,6 +169,8 @@ WEB_CXX_SRC = \
 	$(PLAYER_ROOT)/src/text.cpp \
 	$(PLAYER_ROOT)/src/Immersive_stub.cpp \
 	$(PLAYER_ROOT)/src/CutoutInsets_stub.cpp \
+	$(PLAYER_ROOT)/src/MotionStream.cpp \
+	$(PLAYER_ROOT)/src/Attitude_stub.cpp \
 	$(PLAYER_ROOT)/src/player_orientation_stub.cpp \
 	$(PLAYER_ROOT)/src/player_sprite_stub.cpp \
 	$(PLAYER_ROOT)/src/player_stubs.cpp \
@@ -236,6 +240,14 @@ check-wire: tools/check-wire-layout.cpp include/wire/Protocol.h
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(DEFS) tools/check-wire-layout.cpp -o $(BUILD_DIR)/check-wire-layout
 	$(BUILD_DIR)/check-wire-layout
+
+# 🎯T219.1 SP2Q rate gate + session gating (glass side).
+check-motion: tools/check-motion.cpp src/MotionStream.cpp src/MotionStream.h \
+		src/Attitude_stub.cpp include/wire/Protocol.h
+	@mkdir -p $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(DEFS) tools/check-motion.cpp src/MotionStream.cpp \
+	    src/Attitude_stub.cpp -o $(BUILD_DIR)/check-motion
+	$(BUILD_DIR)/check-motion
 
 # Blob codec + durable cache oracle (ge 🎯T204.9 / 🎯T128.5).
 check-blobstore: tools/check-blobstore.cpp src/BlobStore.cpp src/CmdStream.cpp \
