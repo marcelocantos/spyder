@@ -70,6 +70,19 @@ for f_label in "Info.plist:Player" "Info-Land.plist:PlayerLand" "Info-Port.plist
   fi
 done
 
+# Local Network prompt text (iOS 14+): without it the pigeon LAN dial and the
+# LAN stream relay are blocked with no prompt at all. The player dials IP
+# addresses (pigeon's sealed LAN offer), not Bonjour, so no NSBonjourServices.
+for f in Info.plist Info-Land.plist Info-Port.plist; do
+  got=$(plutil -extract NSLocalNetworkUsageDescription raw "$ROOT/$f" 2>/dev/null || true)
+  if [[ -z "$got" ]]; then
+    echo "FAIL: $f has no NSLocalNetworkUsageDescription"
+    fail=1
+  else
+    echo "OK: $f NSLocalNetworkUsageDescription set"
+  fi
+done
+
 # Icon assets (base + L / P badged variants)
 for assets in Assets-Player.xcassets Assets-PlayerLand.xcassets Assets-PlayerPort.xcassets; do
   if [[ ! -f "$ROOT/$assets/AppIcon.appiconset/icon.png" ]]; then
