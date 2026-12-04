@@ -29,6 +29,11 @@ namespace {
 constexpr const char* kIdentityKey = "pigeon.identity";
 constexpr const char* kBindingKey = "pigeon.binding";
 constexpr const char* kCatalogStream = "catalog";
+// pigeon's LAN upgrade (pigeon 🎯T94): how long connect waits for spyder's
+// sealed LAN offer after the handshake (spyder sends it at once), and how
+// long the direct dial and challenge may take before staying on the relay.
+constexpr int kLanWaitMs = 1500;
+constexpr int kLanTimeoutMs = 3000;
 constexpr const char* kWirePrefix = "wire/";
 constexpr const char* kDefaultQuicPort = "4433"; // pigeon's raw-QUIC relay port
 
@@ -492,6 +497,8 @@ bool PigeonLink::connect(std::string* error) {
     ca.identity = &i_->identity;
     ca.record = &rec;
     ca.tls = i_->tls();
+    ca.lan_wait_ms = kLanWaitMs;
+    ca.lan_timeout_ms = kLanTimeoutMs;
     pigeon_connection* conn = nullptr;
     const int rv = pigeon_connect(&ca, &conn);
     pigeon_pairing_record_wipe(&rec);
@@ -516,7 +523,7 @@ bool PigeonLink::connect(std::string* error) {
         ++i_->generation;
     }
     i_->state = State::Connected;
-    SPDLOG_INFO("pigeon: session up; catalog stream open");
+    SPDLOG_INFO("pigeon: session up; catalog stream open; path {}", pigeon_connect_lan_status(conn));
     auto impl = i_;
     i_->catalogThread = std::thread([impl] { impl->catalogLoop(); });
     return true;

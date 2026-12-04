@@ -1,5 +1,7 @@
-pigeon cf7876267d6d4e6282dda38de5ca265f83e3e3d1 (master, 2026-12-03; c/include + c/src)
-The same revision spyder's Go side builds against (🎯T93.2). To update: copy
+pigeon abb97f5 (master, 2026-12-04; c/include + c/src): adds the C client's
+LAN upgrade (pigeon 🎯T94). spyder's Go side still builds against cf78762; the
+commits between change only the relay's TCP tunnel and the C client, so the
+two sides speak the same protocol. To update: copy
 c/include/pigeon/*.h and c/src/*.{c,h} from a clean pigeon checkout, record the
 commit here, and bump the libsodium / quictls / ngtcp2 submodules under
 player/vendor/github.com/ to the SHAs that pigeon revision pins.
