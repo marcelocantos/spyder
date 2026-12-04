@@ -145,6 +145,20 @@ struct PlayerWireBridge::Impl {
     static constexpr size_t kCmdQueueMax = 6;
     std::function<void(const wire::SessionConfig&)> onSessionConfigUpdate;
     std::function<void(const uint8_t*, size_t)> onAudioPacket;  // ge 🎯T218
+    // A transport with a reader thread delivers SP2O there, unpaced by the
+    // player loop; otherwise pump() dispatches it.
+    void installAudioTap() {
+        if (!conn) return;
+        if (!onAudioPacket) {
+            conn->setMessageTap(wire::kAudioMagic, nullptr);
+            return;
+        }
+        conn->setMessageTap(wire::kAudioMagic, [fn = onAudioPacket](const char* d, size_t n) {
+            if (n > sizeof(wire::MessageHeader))
+                fn(reinterpret_cast<const uint8_t*>(d) + sizeof(wire::MessageHeader),
+                   n - sizeof(wire::MessageHeader));
+        });
+    }
 
     // 🎯T220 performance attribution (main thread).
     perf::PerfMeter* perf = nullptr;
@@ -178,6 +192,7 @@ bool PlayerWireBridge::connect(wire::SessionConfig& outConfig) {
         return false;
     }
     SPDLOG_INFO("PlayerWireBridge: connected to stream relay");
+    i_->installAudioTap();  // ge 🎯T218
 
     // Wait for SessionConfig (skip unrelated housekeeping messages).
     while (i_->conn->isOpen()) {
@@ -204,6 +219,7 @@ void PlayerWireBridge::setOnSessionConfigUpdate(
 void PlayerWireBridge::setOnAudioPacket(
         std::function<void(const std::uint8_t*, std::size_t)> fn) {
     i_->onAudioPacket = std::move(fn);
+    i_->installAudioTap();
 }
 
 bool PlayerWireBridge::sendDeviceInfo(const wire::DeviceInfo& devInfo) {
