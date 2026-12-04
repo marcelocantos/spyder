@@ -25,7 +25,7 @@
     <key>UILaunchScreen</key>
     <dict/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Connect to game server on local network</string>
+    <string>Spyder Player streams games from spyder on your computer. Local network access lets it connect directly over Wi-Fi instead of through the internet relay.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key>
