@@ -71,7 +71,8 @@ struct Inputs {
     int shed = 0;                // packets applied without drawing (backlog cap)
     bool haveTransit = false;
     double transitExcessMs = 0.0; // p90 transit − the session's baseline transit
-    double presentIntervalMaxMs = 0.0; // reported in an unknown verdict's why
+    double presentIntervalMaxMs = 0.0; // glass's longest gap between presents
+    double serverIntervalMaxMs = 0.0;  // server's longest gap between frames
 };
 
 struct Verdict {
@@ -84,11 +85,15 @@ struct Verdict {
 //  2. player-render-bound the glass's own render work fills the frame:
 //                         renderCostMs ≥ 0.9 × budget, or busyFrac ≥ 0.8.
 //  3. network-bound       frames were lost or held between server and glass:
-//                         arrivals < 0.85 × server rate, or server sends
-//                         blocked ≥ 30 % of its second. Checked before the
-//                         server, because when fewer frames arrive than the
-//                         server made, the link is the tighter limit.
-//  4. server-bound        the server itself produced < 0.9 × target.
+//                         arrivals < 0.85 × server rate (and ≥ 3 frames
+//                         short: the windows are not aligned), or server
+//                         sends blocked ≥ 30 % of its second. Checked before
+//                         the server, because when fewer frames arrive than
+//                         the server made, the link is the tighter limit.
+//  4. server-bound        the server itself produced < 0.9 × target, or it
+//                         stalled: its longest frame gap ≥ 4 × budget and
+//                         the glass's longest present gap is no more than
+//                         that + 2 × budget (the stall explains the holes).
 //     network-bound       otherwise, if transit p90 rose ≥ 2 × budget above
 //                         the session's baseline (frames arrive, but late).
 //  5. no SP2Z (older server): arrivals with flat transit → server-bound

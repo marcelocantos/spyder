@@ -25,6 +25,9 @@ constexpr double kServerSlowFrac = 0.9;
 constexpr double kSendBlockedFrac = 0.3;
 constexpr double kArrivalLossFrac = 0.85;
 constexpr double kTransitExcessBudgets = 2.0;
+constexpr double kArrivalLossMinFrames = 3.0;   // ignore window-edge jitter at low rates
+constexpr double kServerStallBudgets = 4.0;     // a server frame gap this long is a stall
+constexpr double kStallMatchBudgets = 2.0;      // glass gap no longer than stall + this
 
 double percentile(std::vector<double> v, double p) {
     if (v.empty()) return 0.0;
@@ -91,7 +94,10 @@ Verdict classify(const Inputs& in) {
     if (in.haveServer) {
         // Loss or push-back first: when fewer frames arrive than the server
         // made, the link is the tighter limit even if the server is slow too.
-        const bool lost = in.arrivedFps < kArrivalLossFrac * in.serverFps;
+        // The server's window and the glass's second are not aligned, so at
+        // low rates a frame or two either way is noise, not loss.
+        const bool lost = in.arrivedFps < kArrivalLossFrac * in.serverFps &&
+                          in.serverFps - in.arrivedFps >= kArrivalLossMinFrames;
         const bool pushedBack = in.serverSendFrac >= kSendBlockedFrac;
         const bool late = in.haveTransit &&
                           in.transitExcessMs >= kTransitExcessBudgets * budgetMs;
@@ -110,6 +116,16 @@ Verdict classify(const Inputs& in) {
             v.label = Label::ServerBound;
             v.why = fmt::format("server produced {:.0f} fps (sends {:.0f}% of its time)",
                                 in.serverFps, in.serverSendFrac * 100.0);
+            return v;
+        }
+        // A server that made its frames on average but stalled for several
+        // frame times (a loaded host) leaves the same holes on the glass.
+        if (in.serverIntervalMaxMs >= kServerStallBudgets * budgetMs &&
+            in.presentIntervalMaxMs <= in.serverIntervalMaxMs + kStallMatchBudgets * budgetMs) {
+            v.label = Label::ServerBound;
+            v.why = fmt::format("server stalled {:.0f} ms between frames (glass's longest gap "
+                                "{:.0f} ms), {:.0f} fps on average",
+                                in.serverIntervalMaxMs, in.presentIntervalMaxMs, in.serverFps);
             return v;
         }
         if (late) return network();
@@ -274,6 +290,7 @@ Second PerfMeter::roll(double windowSec, uint64_t nowSteadyUs) {
     in.haveTransit = s.haveTransit;
     in.transitExcessMs = s.transitExcessMs;
     in.presentIntervalMaxMs = s.presentIntervalMaxMs;
+    in.serverIntervalMaxMs = s.haveServer ? s.serverIntervalMaxMs : 0.0;
     s.verdict = classify(in);
 
     arrived_ = presented_ = shed_ = replays_ = 0;
