@@ -321,20 +321,31 @@ struct StreamAudio::Impl {
         else quietSec = 0.0;
     }
 
+    // Arrival lag above the window's earliest packet, ms: the jitter the
+    // playout lag has to absorb (clock offset removed by the subtraction).
+    double spread(double q) const {
+        if (arrivalLags.empty()) return 0.0;
+        std::vector<double> v = arrivalLags;
+        std::sort(v.begin(), v.end());
+        return (v[size_t(q * double(v.size() - 1))] - v.front()) / 1e3;
+    }
+
     void flushStats(uint64_t nowUs) {
         if (statsStartUs == 0) statsStartUs = nowUs;
         if (nowUs - statsStartUs < kStatsIntervalUs) return;
         if (nPackets > 0) {
             SPDLOG_INFO("StreamAudio: pkts={} queue={:.1f}ms target={:.1f}ms "
                         "audio_lag={:.1f}ms video_lag={} av_skew avg={} min={} max={} "
-                        "ratio={:.4f} drops={} fills={} underruns={} rebuffers={} peak={:.3f}",
+                        "ratio={:.4f} drops={} fills={} underruns={} rebuffers={} peak={:.3f} "
+                        "arrival_spread p50={:.1f} p90={:.1f} max={:.1f}ms D={:.1f}ms",
                         nPackets, queueSumMs / nPackets, targetSumMs / nPackets,
                         audioLagSumMs / nPackets,
                         haveVideoLag ? fmt::format("{:.1f}ms", videoLagUs / 1e3) : "n/a",
                         nSkew ? fmt::format("{:.1f}ms", skewSumMs / nSkew) : "n/a",
                         nSkew ? fmt::format("{:.1f}ms", skewMinMs) : "n/a",
                         nSkew ? fmt::format("{:.1f}ms", skewMaxMs) : "n/a",
-                        ratio, drops, fills, underruns, resets, peak);
+                        ratio, drops, fills, underruns, resets, peak,
+                        spread(0.5), spread(0.9), spread(1.0), playoutLagUs / 1e3);
         }
         statsStartUs = nowUs;
         nPackets = drops = fills = resets = nSkew = underruns = 0;
