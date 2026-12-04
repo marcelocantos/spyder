@@ -65,3 +65,6 @@ const spyder_sg_api* spyder_sokol_bind_vk(void) {
 #include "spyder_sokol_fill.inc"    // _a->sg_X = sg_X;  (this .so's hidden impl)
     return &a;
 }
+
+// 🎯T220 GPU frame time (needs this .so's sokol IMPL state).
+#include "GpuTimerVK_android.inc"

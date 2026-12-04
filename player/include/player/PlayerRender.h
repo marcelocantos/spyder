@@ -122,6 +122,15 @@ public:
     bool replaySokolPackets(cmdstream::Cache* cache,
                             const std::vector<SokolPacketView>& packets,
                             uint32_t& outPresentedSeq);
+    // 🎯T220 where the last replaySokolPackets call spent its time (ms):
+    // swapchain acquire, the replay itself (sokol calls, incl. any wait for a
+    // free in-flight frame), and the present call.
+    struct ReplayTiming {
+        double acquireMs = 0;
+        double replayMs = 0;
+        double presentMs = 0;
+    };
+    ReplayTiming lastReplayTiming() const;
 
     // Drain SDL events. Returns:
     //   quit           — SDL_EVENT_QUIT received

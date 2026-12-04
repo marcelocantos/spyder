@@ -5,6 +5,8 @@
 
 #include <player/CmdStreamSg.h>
 
+#include "PerfGpu.h"
+
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -441,6 +443,7 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
                     cx->inSwapchainPass = false;
                 }
                 sg_begin_pass(&p);
+                perfgpu::passBegun();  // 🎯T220
                 cx->inAnyPass = true;
                 // When content aspect differs from swapchain (e.g. orientation-locked
                 // game on Android large screen), default swapchain viewport to the
@@ -460,7 +463,9 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
                 return true;
             case Op::SgCommit:
                 if (cx->applyDraws) {
+                    perfgpu::beforeCommit();  // 🎯T220 (GPU load + timer end)
                     sg_commit();
+                    perfgpu::afterCommit();
                     self->bufUpdatedThisFrame_.clear();
                     cx->info->committed = true;
                 }
@@ -605,6 +610,7 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
             sg_end_pass();
             if (ctx.inSwapchainPass) {
                 sg_commit();
+                perfgpu::afterCommit();  // 🎯T220
                 bufUpdatedThisFrame_.clear();
             }
         }

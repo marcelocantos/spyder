@@ -63,6 +63,18 @@ int main() {
     CHECK(kBlobInventoryFinal == 1u);
     CHECK(kMaxInventoryHashesPerMessage == 65536u);
     CHECK(kMaxResendHashesPerMessage == 4096u);
+    // v12 pending (ge 🎯T220): SP2Z perf report, SP2z ping, feature bit 8.
+    CHECK(kPerfReportMagic == 0x5350325Au);  // "SP2Z"
+    CHECK(kPerfPingMagic == 0x5350327Au);    // "SP2z"
+    CHECK(kStreamFeatPerfReport == (1u << 8));
+    CHECK(sizeof(PerfReport) == 72);
+    CHECK(offsetof(PerfReport, echoPlayerUs) == 8);
+    CHECK(offsetof(PerfReport, windowUs) == 32);
+    CHECK(offsetof(PerfReport, throttleUs) == 68);
+    CHECK(sizeof(PerfPing) == 16);
+    CHECK(offsetof(PerfPing, playerUs) == 8);
+    CHECK(std::is_trivially_copyable_v<PerfReport>);
+    CHECK(std::is_trivially_copyable_v<PerfPing>);
 
     std::printf("check-wire-layout OK "
                 "(MessageHeader=%zu SessionConfig=%zu DeviceInfo=%zu)\n",

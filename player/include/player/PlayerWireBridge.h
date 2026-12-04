@@ -28,6 +28,8 @@
 
 namespace spyder {
 
+namespace perf { class PerfMeter; }
+
 namespace cmdstream { class Cache; }
 class WsConnection;
 
@@ -163,6 +165,7 @@ public:
     struct SokolPacket {
         uint32_t seq = 0;
         uint64_t serverUs = 0;
+        uint64_t arrivalSteadyUs = 0;  // 🎯T220 off the wire (steady clock)
         std::vector<uint8_t> payload;
     };
     bool pollSokolPackets(std::vector<SokolPacket>& out);
@@ -172,6 +175,13 @@ public:
     // arrived since the last poll; else 0/1. The glass applies this to
     // relative-mouse delivery only — no tilt semantics.
     int pollArmState();
+
+    // 🎯T220 stream performance attribution. The bridge feeds arrivals and
+    // SP2Z server reports into `meter` (main thread; may be null), advertises
+    // kStreamFeatPerfReport, and sendPerfPing() sends an SP2z clock probe —
+    // a no-op until the server has proven it speaks SP2Z.
+    void setPerfMeter(perf::PerfMeter* meter);
+    void sendPerfPing();
 
     // Stats for the frame log in the main loop.
     struct PumpStats {
