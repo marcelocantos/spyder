@@ -1,0 +1,12 @@
+# Shared pigeon wire-framing vector (🎯T265).
+# flag is the final-fragment bit. max_message is the reassembly cap.
+# Each payload line is: <maxPayload> <msgHex> <fragHex>[,<fragHex>...]
+# An empty msgHex is an empty message.
+flag=01
+max_message=16777216
+8 - 01
+8 ab 01ab
+8 abababababababab 01abababababababab
+8 ababababababababab 00abababababababab,01ab
+8 000102030405060708 000001020304050607,0108
+8 abababababababababababababababababababababababab 00abababababababab,00abababababababab,01abababababababab

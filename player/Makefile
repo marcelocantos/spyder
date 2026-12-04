@@ -301,6 +301,15 @@ check-blobstore: tools/check-blobstore.cpp src/BlobStore.cpp src/CmdStream.cpp \
 	    -o $(BUILD_DIR)/check-blobstore
 	$(BUILD_DIR)/check-blobstore
 
+# Pigeon wire framing (🎯T265). Compiles the header PigeonLink.cpp uses
+# against internal/pigeonback/testdata/framing.vector. Not part of
+# check-wire: that target stays the magic and sizeof oracle.
+check-framing: tools/check-pigeon-framing.cpp include/player/PigeonFraming.h \
+		$(SPYDER_ROOT)/internal/pigeonback/testdata/framing.vector
+	@mkdir -p $(BUILD_DIR)
+	$(CXX) -std=c++20 $(INCLUDES) tools/check-pigeon-framing.cpp -o $(BUILD_DIR)/check-pigeon-framing
+	$(BUILD_DIR)/check-pigeon-framing $(SPYDER_ROOT)/internal/pigeonback/testdata/framing.vector
+
 $(PLAYER): $(OBJS)
 	@mkdir -p $(dir $@)
 	@test -f $(PLAYER_ROOT)/vendor/sdl3/lib/macos-arm64/libSDL3.a || { \
