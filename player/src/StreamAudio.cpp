@@ -43,6 +43,10 @@ constexpr double kMaxQueueSec = 0.300;
 // smaller ones by the frequency-ratio trim.
 constexpr double kHardErrorSec = 0.080;
 constexpr double kTrimGainPerSec = 0.4;   // ratio change per second of error
+// Integral term: removes the steady error the proportional trim leaves when
+// output consumes at a persistently different rate from arrival (the ASUS
+// settled ~20 ms over target at +0.7% with P alone).
+constexpr double kTrimIntegralGain = 0.08;
 constexpr double kMaxTrim = 0.02;         // ±2% speed at most
 constexpr double kErrEmaAlpha = 0.1;
 constexpr double kVideoLagEmaAlpha = 0.05;
@@ -98,6 +102,7 @@ struct StreamAudio::Impl {
     bool haveSeq = false;
     uint32_t nextSeq = 0;
     double errEma = 0.0;
+    double errInt = 0.0;   // ∫err dt over packets, s²
     double ratio = 1.0;
 
     std::vector<double> arrivalLags;  // serverUs → arrival, µs (clock offset included)
@@ -198,6 +203,7 @@ struct StreamAudio::Impl {
         primed = false;
         haveSeq = false;
         errEma = 0.0;
+        errInt = 0.0;
         ratio = 1.0;
         quietSec = 0.0;
         ++resets;
@@ -394,7 +400,11 @@ struct StreamAudio::Impl {
             errEma = 0.0;
         } else {
             errEma += kErrEmaAlpha * (err - errEma);
-            ratio = 1.0 + std::clamp(errEma * kTrimGainPerSec, -kMaxTrim, kMaxTrim);
+            const double blockSec = double(frames) / cfg.sampleRate;
+            const double intLimit = kMaxTrim / kTrimIntegralGain;
+            errInt = std::clamp(errInt + err * blockSec, -intLimit, intLimit);
+            ratio = 1.0 + std::clamp(errEma * kTrimGainPerSec + errInt * kTrimIntegralGain,
+                                     -kMaxTrim, kMaxTrim);
             SDL_SetAudioStreamFrequencyRatio(stream, float(ratio));
         }
         const double queueNow = drop ? queue : queuedSec();
