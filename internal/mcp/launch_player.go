@@ -4,6 +4,7 @@
 package mcp
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -158,6 +159,7 @@ func (h *Handler) handleLaunchPlayer(args map[string]any) (*mcpgo.CallToolResult
 		h.playerForwards.cleanup(id)
 		return toolErr("launch_player: %v", err)
 	}
+	grantPlayerPermissions(context.Background(), adapter, id, bundleID)
 	if err := adapter.LaunchApp(id, bundleID, env); err != nil {
 		h.playerForwards.cleanup(id)
 		return toolErr("launch_player: launch %s on %s: %v", bundleID, dev, err)
