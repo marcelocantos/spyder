@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace spyder {
@@ -134,6 +135,17 @@ public:
         uint8_t lifecycleKind = 0;
         uint8_t lifecycleMemoryLevel = 0;
         std::vector<SDL_Event> upstreamEvents;
+        // 🎯T219.3: SDL text events, strings copied (they ride SP2j, not SP2I).
+        // `order` = upstreamEvents.size() when captured: the text goes up
+        // before upstreamEvents[order], so text and key events (Android's IME
+        // emits Backspace keys between commits) keep their relative order.
+        struct Text {
+            uint8_t kind = 0;  // wire::kTextEvent*
+            std::string text;
+            int32_t start = -1, length = -1;
+            size_t order = 0;
+        };
+        std::vector<Text> textEvents;
     };
     PumpResult pumpEvents();
 

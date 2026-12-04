@@ -6,6 +6,7 @@
 #include <wire/Protocol.h>
 
 #include "InputPlumbing.h"  // relative-mouse + accel enumeration (delivery only)
+#include "TextInput.h"      // 🎯T219.3 SDL text events → SP2j
 
 #include "player_orientation.h"
 // Engine-internal cutout query (draw-safe = cutouts only). Stub zeros on
@@ -686,6 +687,15 @@ PlayerRender::PumpResult PlayerRender::pumpEvents() {
             }
             r.upstreamEvents.push_back(e);
             break;
+        case SDL_EVENT_TEXT_INPUT:
+        case SDL_EVENT_TEXT_EDITING: {
+            // 🎯T219.3: the string pointer is ours; copy it for SP2j.
+            textinput::TextEvent t;
+            if (textinput::fromSdl(e, t))
+                r.textEvents.push_back({t.kind, std::move(t.text), t.start, t.length,
+                                        r.upstreamEvents.size()});
+            break;
+        }
         case SDL_EVENT_SENSOR_UPDATE: {
             // A backend with no real data source can deliver non-finite
             // samples (observed: Emscripten devicemotion with no feed →

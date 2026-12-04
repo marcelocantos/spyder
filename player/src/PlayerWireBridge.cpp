@@ -10,6 +10,7 @@
 #include <player/text.h>  // rasterizeTextToPixelsFromMemory
 
 #include "wire_input.h"
+#include "TextInput.h"
 
 #include <SDL3/SDL_iostream.h>
 #include <SDL3/SDL_surface.h>
@@ -125,6 +126,11 @@ struct PlayerWireBridge::Impl {
     bool cmdPrimed = false;
     // 🎯T158/T159 sideband state from the wire.
     std::atomic<int> armPending{-1};   // -1 none; else 0/1
+    // 🎯T219.3 SP2J latest-wins; textStarted gates SP2j upstream.
+    std::mutex textMu;
+    bool textPending = false;
+    wire::TextInputControl textControl{};
+    std::atomic<bool> textStarted{false};
     uint32_t metaSeq = 0;
     uint64_t metaServerUs = 0;
     static constexpr size_t kCmdQueueTarget = 2;
@@ -213,6 +219,7 @@ bool PlayerWireBridge::sendPlayerCapabilities(const wire::PlayerCapabilities& ca
     // 🎯T204.9: this codec decodes BlobEx/BlobChunkEx and sends SP2R on a
     // miss; the inventory needs a durable store.
     pc.streamFeatures |= wire::kStreamFeatCompressedBlobs | wire::kStreamFeatBlobResend;
+    pc.streamFeatures |= wire::kStreamFeatTextInput;  // 🎯T219.3 SP2J / SP2j
     if (i_->blobStore) pc.streamFeatures |= wire::kStreamFeatBlobInventory;
     wire::MessageHeader hdr{};
     hdr.magic = wire::kPlayerCapsMagic;
@@ -879,6 +886,17 @@ bool PlayerWireBridge::pump() {
             std::memcpy(&as, data.data() + sizeof(wire::MessageHeader), sizeof(as));
             i_->armPending.store(as.armed ? 1 : 0);
             SPDLOG_INFO("PlayerWireBridge: SP2A arm={}", int(as.armed));
+        } else if (magic == wire::kTextInputControlMagic) {
+            // 🎯T219.3 SP2J: game started / stopped text input or moved it.
+            wire::TextInputControl tc{};
+            if (textinput::parseControl(
+                    reinterpret_cast<const uint8_t*>(data.data()) + sizeof(wire::MessageHeader),
+                    data.size() - sizeof(wire::MessageHeader), tc)) {
+                if (tc.flags & wire::kTextInputActive) i_->textStarted.store(true);
+                std::lock_guard<std::mutex> lk(i_->textMu);
+                i_->textControl = tc;
+                i_->textPending = true;
+            }
         } else if (magic == wire::kFrameMetaMagic &&
                    data.size() >= sizeof(wire::MessageHeader) + sizeof(wire::FrameMeta)) {
             wire::FrameMeta fm{};
@@ -935,6 +953,23 @@ cmdstream::Cache* PlayerWireBridge::cmdCache() {
 
 int PlayerWireBridge::pollArmState() {
     return i_->armPending.exchange(-1);
+}
+
+bool PlayerWireBridge::pollTextInputControl(wire::TextInputControl& out) {
+    std::lock_guard<std::mutex> lk(i_->textMu);
+    if (!i_->textPending) return false;
+    out = i_->textControl;
+    i_->textPending = false;
+    return true;
+}
+
+void PlayerWireBridge::sendTextEvent(uint8_t kind, const std::string& text,
+                                     int32_t start, int32_t length) {
+    if (!i_->textStarted.load() || !i_->conn || !i_->conn->isOpen()) return;
+    const auto msg = textinput::encodeEvent({kind, text, start, length});
+    i_->conn->sendBinary(msg.data(), msg.size());
+    SPDLOG_INFO("PlayerWireBridge: SP2j {} '{}' ({} bytes)",
+                kind == wire::kTextEventCommit ? "commit" : "editing", text, text.size());
 }
 
 bool PlayerWireBridge::pollCmdFrame(CmdDisplayFrame& out) {
