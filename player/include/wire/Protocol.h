@@ -45,6 +45,8 @@ constexpr uint32_t kAudioMagic          = 0x5350324F;  // "SP2O" — server → 
 constexpr uint32_t kMotionSampleMagic   = 0x53503251;  // "SP2Q" — player → server: gyroscope / attitude sample (🎯T219.1)
 constexpr uint32_t kGlassEffectMagic      = 0x53503255;  // "SP2U" — server → player: device effect request (🎯T219.2/.5)
 constexpr uint32_t kGlassEffectReplyMagic = 0x53503275;  // "SP2u" — player → server: device effect reply (🎯T219.5)
+constexpr uint32_t kTextInputControlMagic = 0x5350324A;  // "SP2J" — server → player: text-input start/stop + area + keyboard hints (🎯T219.3)
+constexpr uint32_t kTextInputEventMagic   = 0x5350326A;  // "SP2j" — player → server: committed / composition text (🎯T219.3)
 
 // 🎯T158: server → primary glass. The server owns AccelSynth and its arm
 // policy; the glass follows this signal for relative-mouse delivery only
@@ -95,6 +97,12 @@ struct FrameMeta {
 //      server → player device-effect requests (haptic, open-url, share,
 //      clipboard set / get, review prompt) and SP2u player → server
 //      replies (clipboard text), gated on kStreamFeatGlassEffects.
+// v12 (pending integration): text input (🎯T219.3). SP2J server → player
+//      text-input control (start/stop, input area, keyboard hints) and SP2j
+//      player → server text events (committed UTF-8 text, composition text
+//      with cursor), gated on kStreamFeatTextInput: a server never sends SP2J
+//      to a player without the bit, and a player sends SP2j only after an
+//      SP2J has started text input.
 constexpr uint16_t kProtocolVersion = 11;
 constexpr size_t   kMaxMessageSize = 512 * 1024 * 1024;  // 512MB (matches ged/bridge.go)
 
@@ -159,6 +167,10 @@ constexpr uint32_t kStreamFeatMotion          = 1u << 4;
 // (🎯T219.2 / 🎯T219.5). A server never sends SP2U to a player without it;
 // the effect is dropped there, never performed on the server host.
 constexpr uint32_t kStreamFeatGlassEffects    = 1u << 5;
+// Player shows / hides its on-screen keyboard on SP2J and returns typed text
+// as SP2j (🎯T219.3). SDL text events carry string pointers, so they never
+// ride SP2I.
+constexpr uint32_t kStreamFeatTextInput       = 1u << 6;
 
 // v2 adds streamFeatures (🎯T204.9).
 constexpr uint16_t kPlayerCapsVersion = 2;
@@ -394,6 +406,58 @@ struct GlassEffectReply {
     uint32_t textLen = 0;       // UTF-8 bytes of text after the header
 };
 
+// ── Text input (🎯T219.3) ────────────────────────────────────────────
+//
+// SP2J (server → player, primary seat, only to a player that advertised
+// kStreamFeatTextInput): the game's text-input state. Sent whenever it
+// changes (SDL_StartTextInput / SDL_StopTextInput / SDL_SetTextInputArea on
+// the server window, or ge::textinput) and again when a glass (re)takes the
+// seat while input is active. The player starts or stops SDL text input on
+// its own window, which shows or hides the device keyboard.
+//   area*   — the input field, normalised to the game's full surface
+//             (0..1, the same space as SDL finger coordinates); the player
+//             maps it onto its window. Meaningful only with kTextInputHasArea.
+//   cursor  — SDL_SetTextInputArea cursor offset from areaX, normalised to
+//             the surface width like areaX.
+// Readers tolerate short (older) and long (newer) records; absent fields
+// read as defaults.
+constexpr uint16_t kTextInputControlVersion = 1;
+constexpr uint8_t  kTextInputActive      = 1u << 0;  // keyboard up / text input on
+constexpr uint8_t  kTextInputAutocorrect = 1u << 1;  // SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN
+constexpr uint8_t  kTextInputMultiline   = 1u << 2;  // SDL_PROP_TEXTINPUT_MULTILINE_BOOLEAN
+constexpr uint8_t  kTextInputHasArea     = 1u << 3;  // area* valid
+
+struct TextInputControl {
+    uint32_t magic = kTextInputControlMagic;
+    uint16_t version = kTextInputControlVersion;
+    uint8_t  flags = 0;           // kTextInput*
+    uint8_t  inputType = 0;       // SDL_TextInputType (SDL_TEXTINPUT_TYPE_TEXT = 0)
+    uint8_t  capitalization = 0;  // SDL_Capitalization
+    uint8_t  _pad[3] = {};
+    float    areaX = 0.f, areaY = 0.f, areaW = 0.f, areaH = 0.f;
+    float    cursor = 0.f;
+};
+
+// SP2j (player → server, only after an SP2J started text input): one SDL
+// text event from the glass. Payload = TextInputEventHeader + textBytes of
+// UTF-8 (no NUL), the text starting at headerBytes so a newer peer may grow
+// the header. Unknown kinds are ignored. The server re-creates the event as
+// SDL_EVENT_TEXT_INPUT / SDL_EVENT_TEXT_EDITING with its own string storage.
+constexpr uint16_t kTextInputEventVersion = 1;
+constexpr uint8_t  kTextEventCommit  = 1;  // SDL_EVENT_TEXT_INPUT
+constexpr uint8_t  kTextEventEditing = 2;  // SDL_EVENT_TEXT_EDITING (start/length valid)
+constexpr uint32_t kMaxTextInputBytes = 64 * 1024;
+
+struct TextInputEventHeader {
+    uint32_t magic = kTextInputEventMagic;
+    uint16_t version = kTextInputEventVersion;
+    uint16_t headerBytes = 20;    // offset of the UTF-8 text in the payload
+    uint8_t  kind = 0;            // kTextEvent*
+    uint8_t  _pad[3] = {};
+    int32_t  start = -1;          // editing: cursor start, -1 = not set
+    int32_t  length = -1;         // editing: selection length, -1 = not set
+};
+
 // SessionConfig.transport (server → player): selected rung after intersection.
 constexpr uint8_t kTransportH264          = 0;
 constexpr uint8_t kTransportCommandStream = 1;
@@ -556,5 +620,9 @@ static_assert(kGlassEffectMagic == 0x53503255u, "SP2U");
 static_assert(kGlassEffectReplyMagic == 0x53503275u, "SP2u");
 static_assert(sizeof(GlassEffect) == 24, "SP2U v1 header is 24 bytes");
 static_assert(sizeof(GlassEffectReply) == 20, "SP2u v1 header is 20 bytes");
+static_assert(sizeof(TextInputControl) == 32, "SP2J v1 is 32 bytes");
+static_assert(sizeof(TextInputEventHeader) == 20, "SP2j v1 header is 20 bytes");
+static_assert(kTextInputControlMagic == 0x5350324Au, "SP2J");
+static_assert(kTextInputEventMagic == 0x5350326Au, "SP2j");
 
 } // namespace wire

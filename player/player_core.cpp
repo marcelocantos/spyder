@@ -9,6 +9,7 @@
 #include "player_core.h"
 #include "src/InputScript.h"
 #include "src/PerfSession.h"
+#include "src/TextInput.h"  // 🎯T219.3
 #include <optional>
 #include "player_orientation.h"
 #include "src/MotionStream.h"
@@ -173,6 +174,8 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
         rc.initialH = opts.initialH;
     }
     spyder::PlayerRender render(rc);
+    // 🎯T219.3: a keyboard the server raised (SP2J) goes down with the session.
+    const spyder::textinput::StopOnExit textInputGuard(opts.headless ? nullptr : render.window());
     // PlayerRender ctor already called playerForceOrientation (shared with
     // DirectRenderHost::send). Re-apply after glass policy so scenes/VCs that
     // attach during CreateWindow / immersive still get the lock + geometry
@@ -504,12 +507,23 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
             wire.sendLifecycle(life);
             streamAudio.onLifecycle(focus);
         }
-        for (auto& e : pump.upstreamEvents) wire.sendEvent(e);
+        // 🎯T219.3: typed text (SP2j) interleaves with key events (SP2I) in
+        // the order SDL delivered them.
+        for (size_t i = 0, ti = 0; i <= pump.upstreamEvents.size(); ++i) {
+            for (; ti < pump.textEvents.size() && pump.textEvents[ti].order <= i; ++ti) {
+                const auto& t = pump.textEvents[ti];
+                wire.sendTextEvent(t.kind, t.text, t.start, t.length);
+            }
+            if (i < pump.upstreamEvents.size()) wire.sendEvent(pump.upstreamEvents[i]);
+        }
         if (motion) {
             if (pump.hasGyro) motion->onGyro(pump.gyro, pump.gyroTimestampNs);
             motion->tick(render.displayOrientation(), SDL_GetTicksNS(),
                          [&](const wire::MotionSample& s) { wire.sendMotionSample(s); });
         }
+        // 🎯T219.3 keyboard state down (SP2J) → this glass's window.
+        if (wire::TextInputControl tc{}; wire.pollTextInputControl(tc))
+            spyder::textinput::apply(opts.headless ? nullptr : render.window(), tc);
         // 🎯T158: server-owned arm state → relative-mouse delivery.
         if (const int arm = wire.pollArmState(); arm >= 0) {
             if (!opts.headless) render.setRelativeMouseArmed(arm == 1);

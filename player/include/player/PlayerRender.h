@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace spyder {
@@ -153,6 +154,17 @@ public:
         bool hasGyro = false;
         float gyro[3] = {0.f, 0.f, 0.f};
         uint64_t gyroTimestampNs = 0;
+        // 🎯T219.3: SDL text events, strings copied (they ride SP2j, not SP2I).
+        // `order` = upstreamEvents.size() when captured: the text goes up
+        // before upstreamEvents[order], so text and key events (Android's IME
+        // emits Backspace keys between commits) keep their relative order.
+        struct Text {
+            uint8_t kind = 0;  // wire::kTextEvent*
+            std::string text;
+            int32_t start = -1, length = -1;
+            size_t order = 0;
+        };
+        std::vector<Text> textEvents;
     };
     PumpResult pumpEvents();
 

@@ -200,6 +200,17 @@ public:
     // 🎯T219.5 SP2u reply payload (e.g. clipboard text) to the server.
     bool sendGlassEffectReply(const std::vector<uint8_t>& payload);
 
+    // 🎯T219.3 SP2J: the game's latest text-input state, if a new one
+    // arrived since the last poll. The caller applies it to its window
+    // (main thread — SDL video). See src/TextInput.h.
+    bool pollTextInputControl(wire::TextInputControl& out);
+
+    // 🎯T219.3 SP2j: one committed (wire::kTextEventCommit) or composition
+    // (wire::kTextEventEditing) text event. Sent only once the server has
+    // started text input over SP2J this connection — a server that never
+    // sent SP2J does not understand SP2j.
+    void sendTextEvent(uint8_t kind, const std::string& text, int32_t start, int32_t length);
+
     // Stats for the frame log in the main loop.
     struct PumpStats {
         int framesThisTick = 0;

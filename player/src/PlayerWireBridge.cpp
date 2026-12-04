@@ -11,6 +11,7 @@
 #include <player/text.h>  // rasterizeTextToPixelsFromMemory
 
 #include "wire_input.h"
+#include "TextInput.h"
 
 #include <SDL3/SDL_iostream.h>
 #include <SDL3/SDL_surface.h>
@@ -141,6 +142,11 @@ struct PlayerWireBridge::Impl {
     std::atomic<int> armPending{-1};   // -1 none; else 0/1
     // 🎯T219.2/.5 SP2U requests awaiting glassfx::service (pump thread only).
     std::vector<std::vector<uint8_t>> glassEffects;
+    // 🎯T219.3 SP2J latest-wins; textStarted gates SP2j upstream.
+    std::mutex textMu;
+    bool textPending = false;
+    wire::TextInputControl textControl{};
+    std::atomic<bool> textStarted{false};
     uint32_t metaSeq = 0;
     uint64_t metaServerUs = 0;
     static constexpr size_t kCmdQueueTarget = 2;
@@ -271,6 +277,7 @@ bool PlayerWireBridge::sendPlayerCapabilities(const wire::PlayerCapabilities& ca
     pc.streamFeatures |= wire::kStreamFeatPerfReport;  // 🎯T220
     // 🎯T219.2/.5: every platform performs SP2U (GlassEffects_*.cpp).
     pc.streamFeatures |= wire::kStreamFeatGlassEffects;
+    pc.streamFeatures |= wire::kStreamFeatTextInput;  // 🎯T219.3 SP2J / SP2j
     if (i_->blobStore) pc.streamFeatures |= wire::kStreamFeatBlobInventory;
     if (i_->onAudioPacket) pc.streamFeatures |= wire::kStreamFeatAudio;  // ge 🎯T218
     wire::MessageHeader hdr{};
@@ -956,6 +963,17 @@ bool PlayerWireBridge::pump() {
             i_->glassEffects.emplace_back(
                 data.begin() + static_cast<std::ptrdiff_t>(sizeof(wire::MessageHeader)),
                 data.end());
+        } else if (magic == wire::kTextInputControlMagic) {
+            // 🎯T219.3 SP2J: game started / stopped text input or moved it.
+            wire::TextInputControl tc{};
+            if (textinput::parseControl(
+                    reinterpret_cast<const uint8_t*>(data.data()) + sizeof(wire::MessageHeader),
+                    data.size() - sizeof(wire::MessageHeader), tc)) {
+                if (tc.flags & wire::kTextInputActive) i_->textStarted.store(true);
+                std::lock_guard<std::mutex> lk(i_->textMu);
+                i_->textControl = tc;
+                i_->textPending = true;
+            }
         } else if (magic == wire::kFrameMetaMagic &&
                    data.size() >= sizeof(wire::MessageHeader) + sizeof(wire::FrameMeta)) {
             wire::FrameMeta fm{};
@@ -1045,6 +1063,23 @@ bool PlayerWireBridge::sendGlassEffectReply(const std::vector<uint8_t>& payload)
     std::memcpy(buf.data() + sizeof(hdr), payload.data(), payload.size());
     i_->conn->sendBinary(buf.data(), buf.size());
     return true;
+}
+
+bool PlayerWireBridge::pollTextInputControl(wire::TextInputControl& out) {
+    std::lock_guard<std::mutex> lk(i_->textMu);
+    if (!i_->textPending) return false;
+    out = i_->textControl;
+    i_->textPending = false;
+    return true;
+}
+
+void PlayerWireBridge::sendTextEvent(uint8_t kind, const std::string& text,
+                                     int32_t start, int32_t length) {
+    if (!i_->textStarted.load() || !i_->conn || !i_->conn->isOpen()) return;
+    const auto msg = textinput::encodeEvent({kind, text, start, length});
+    i_->conn->sendBinary(msg.data(), msg.size());
+    SPDLOG_INFO("PlayerWireBridge: SP2j {} '{}' ({} bytes)",
+                kind == wire::kTextEventCommit ? "commit" : "editing", text, text.size());
 }
 
 bool PlayerWireBridge::pollCmdFrame(CmdDisplayFrame& out) {

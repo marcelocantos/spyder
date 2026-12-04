@@ -108,6 +108,20 @@ int main() {
     CHECK(sizeof(SessionConfig) == 12);
     CHECK(offsetof(SessionConfig, motionHz) == 8);
     CHECK(kSessionConfigMinBytes == 8);
+    // v12 pending (🎯T219.3): SP2J text-input control, SP2j text events.
+    CHECK(kStreamFeatTextInput == (1u << 6));
+    CHECK(kTextInputControlMagic == 0x5350324Au);  // "SP2J"
+    CHECK(kTextInputEventMagic == 0x5350326Au);    // "SP2j"
+    CHECK(sizeof(TextInputControl) == 32);
+    CHECK(offsetof(TextInputControl, flags) == 6);
+    CHECK(offsetof(TextInputControl, areaX) == 12);
+    CHECK(offsetof(TextInputControl, cursor) == 28);
+    CHECK(sizeof(TextInputEventHeader) == 20);
+    CHECK(offsetof(TextInputEventHeader, headerBytes) == 6);
+    CHECK(offsetof(TextInputEventHeader, kind) == 8);
+    CHECK(offsetof(TextInputEventHeader, start) == 12);
+    CHECK(std::is_trivially_copyable_v<TextInputControl>);
+    CHECK(std::is_trivially_copyable_v<TextInputEventHeader>);
 
     std::printf("check-wire-layout OK "
                 "(MessageHeader=%zu SessionConfig=%zu DeviceInfo=%zu)\n",
