@@ -364,11 +364,18 @@ bool PlayerWireBridge::pump() {
     // the worst case that motivated the old rule (eight ~11 MB Presents made
     // Android ~0.25 fps); small SP2S sprite-run frames drain in full.
     constexpr size_t kMaxBytesPerPump = 32u * 1024u * 1024u;
+    // 🎯T220: and a wall-clock budget. On a slow link a message is always
+    // partly available, so a byte budget alone kept this loop reading a
+    // trickle for tens of seconds while nothing was drawn or logged. A fast
+    // link drains its backlog from kernel buffers well inside the budget.
+    constexpr auto kMaxPumpTime = std::chrono::milliseconds(50);
+    const auto pumpStart = std::chrono::steady_clock::now();
     size_t pumpBytes = 0;
     sendBlobResendRequests();  // misses noted by last tick's replay
     bool haveDisplayFrame = false;
     while (i_->conn->isOpen() && i_->conn->available() > 0 &&
-           pumpBytes < kMaxBytesPerPump) {
+           pumpBytes < kMaxBytesPerPump &&
+           std::chrono::steady_clock::now() - pumpStart < kMaxPumpTime) {
         std::vector<char> data;
         if (!i_->conn->recvBinary(data) || data.size() < 8) break;
         pumpBytes += data.size();
