@@ -11,6 +11,18 @@ PLAYER_ROOT := $(abspath $(CURDIR))
 SPYDER_ROOT := $(abspath $(CURDIR)/..)
 BUILD_DIR   := $(PLAYER_ROOT)/build
 
+# libopus (xiph/opus, BSD-3-Clause; NOTICES.md) decodes the game audio a ge
+# stream server sends (ge 🎯T218). Float build, portable C; the source lists
+# are the library's own manifests.
+OPUS_DIR := $(PLAYER_ROOT)/vendor/github.com/xiph/opus
+include $(OPUS_DIR)/celt_sources.mk
+include $(OPUS_DIR)/silk_sources.mk
+include $(OPUS_DIR)/opus_sources.mk
+OPUS_SRC = $(addprefix $(OPUS_DIR)/,$(CELT_SOURCES) $(SILK_SOURCES) \
+	$(SILK_SOURCES_FLOAT) $(OPUS_SOURCES) $(OPUS_SOURCES_FLOAT))
+OPUS_CFLAGS = -DOPUS_BUILD -DUSE_ALLOCA -DHAVE_LRINTF -DHAVE_LRINT \
+	-I$(OPUS_DIR)/celt -I$(OPUS_DIR)/silk -I$(OPUS_DIR)/silk/float
+
 CXX    ?= clang++
 CC     ?= clang
 PLAYER := $(SPYDER_ROOT)/bin/player
@@ -29,7 +41,8 @@ INCLUDES = \
 	-I$(PLAYER_ROOT)/vendor/lunasvg/include \
 	-I$(PLAYER_ROOT)/vendor/lunasvg/plutovg/include \
 	-I$(PLAYER_ROOT)/vendor/sokol \
-	-I$(PLAYER_ROOT)/vendor/pigeon/include
+	-I$(PLAYER_ROOT)/vendor/pigeon/include \
+	-I$(PLAYER_ROOT)/vendor/github.com/xiph/opus/include
 
 DEFS = \
 	-DSQLITE_ENABLE_SESSION -DSQLITE_ENABLE_PREUPDATE_HOOK -DSQLITE_ENABLE_DESERIALIZE \
@@ -87,6 +100,9 @@ CXX_SRC = \
 	$(PLAYER_ROOT)/src/player_orientation_stub.cpp \
 	$(PLAYER_ROOT)/src/player_sprite_stub.cpp \
 	$(PLAYER_ROOT)/src/player_stubs.cpp \
+	$(PLAYER_ROOT)/src/StreamAudio.cpp \
+	$(PLAYER_ROOT)/src/AudioFocus_stub.cpp \
+	$(PLAYER_ROOT)/src/audio.cpp \
 	$(PLAYER_ROOT)/vendor/src/sqlpipe.cpp \
 	$(wildcard $(PLAYER_ROOT)/vendor/lunasvg/source/*.cpp)
 
@@ -103,7 +119,8 @@ C_SRC = \
 	$(PLAYER_ROOT)/vendor/deepparser/lp_tokenize.c \
 	$(PLAYER_ROOT)/vendor/deepparser/lp_unparse.c \
 	$(PLAYER_ROOT)/vendor/deepparser/parse.c \
-	$(wildcard $(PLAYER_ROOT)/vendor/lunasvg/plutovg/source/*.c)
+	$(wildcard $(PLAYER_ROOT)/vendor/lunasvg/plutovg/source/*.c) \
+	$(OPUS_SRC)
 
 # 🎯T93.3 pigeon C core (vendor/pigeon, copied from pigeon master) and its
 # native deps (libsodium, quictls, ngtcp2: submodules, cooked by
@@ -175,6 +192,9 @@ WEB_CXX_SRC = \
 	$(PLAYER_ROOT)/src/player_orientation_stub.cpp \
 	$(PLAYER_ROOT)/src/player_sprite_stub.cpp \
 	$(PLAYER_ROOT)/src/player_stubs.cpp \
+	$(PLAYER_ROOT)/src/StreamAudio.cpp \
+	$(PLAYER_ROOT)/src/AudioFocus_stub.cpp \
+	$(PLAYER_ROOT)/src/audio.cpp \
 	$(PLAYER_ROOT)/vendor/src/sqlpipe.cpp \
 	$(wildcard $(PLAYER_ROOT)/vendor/lunasvg/source/*.cpp)
 
@@ -227,7 +247,7 @@ $(WEB_BUILD)/%.o: $(PLAYER_ROOT)/%.cpp
 
 $(WEB_BUILD)/%.o: $(PLAYER_ROOT)/%.c
 	@mkdir -p $(dir $@)
-	$(EMCC_C) $(WEB_CFLAGS) $(INCLUDES) $(WEB_DEFS) -c $< -o $@
+	$(EMCC_C) $(WEB_CFLAGS) $(INCLUDES) $(WEB_DEFS) $(if $(filter $(OPUS_DIR)/%,$<),$(OPUS_CFLAGS)) -c $< -o $@
 
 # Wire layout oracle under wasm (🎯T101.1): same struct sizes as native.
 check-wire-web: tools/check-wire-layout.cpp include/wire/Protocol.h
@@ -277,7 +297,7 @@ $(BUILD_DIR)/%.o: $(PLAYER_ROOT)/%.mm
 
 $(BUILD_DIR)/%.o: $(PLAYER_ROOT)/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(INCLUDES) $(DEFS) -MMD -MP -c $< -o $@
+	$(CC) $(CFLAGS) $(INCLUDES) $(DEFS) $(if $(filter $(OPUS_DIR)/%,$<),$(OPUS_CFLAGS)) -MMD -MP -c $< -o $@
 
 -include $(OBJS:.o=.d)
 

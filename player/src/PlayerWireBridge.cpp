@@ -144,6 +144,7 @@ struct PlayerWireBridge::Impl {
     static constexpr size_t kCmdQueueTarget = 2;
     static constexpr size_t kCmdQueueMax = 6;
     std::function<void(const wire::SessionConfig&)> onSessionConfigUpdate;
+    std::function<void(const uint8_t*, size_t)> onAudioPacket;  // ge 🎯T218
 
     // 🎯T220 performance attribution (main thread).
     perf::PerfMeter* perf = nullptr;
@@ -200,6 +201,11 @@ void PlayerWireBridge::setOnSessionConfigUpdate(
     i_->onSessionConfigUpdate = std::move(fn);
 }
 
+void PlayerWireBridge::setOnAudioPacket(
+        std::function<void(const std::uint8_t*, std::size_t)> fn) {
+    i_->onAudioPacket = std::move(fn);
+}
+
 bool PlayerWireBridge::sendDeviceInfo(const wire::DeviceInfo& devInfo) {
     if (!i_->conn || !i_->conn->isOpen()) return false;
     wire::DeviceInfo di = devInfo;
@@ -232,6 +238,7 @@ bool PlayerWireBridge::sendPlayerCapabilities(const wire::PlayerCapabilities& ca
     pc.streamFeatures |= wire::kStreamFeatCompressedBlobs | wire::kStreamFeatBlobResend;
     pc.streamFeatures |= wire::kStreamFeatPerfReport;  // 🎯T220
     if (i_->blobStore) pc.streamFeatures |= wire::kStreamFeatBlobInventory;
+    if (i_->onAudioPacket) pc.streamFeatures |= wire::kStreamFeatAudio;  // ge 🎯T218
     wire::MessageHeader hdr{};
     hdr.magic = wire::kPlayerCapsMagic;
     hdr.length = sizeof(wire::PlayerCapabilities);
@@ -932,6 +939,12 @@ bool PlayerWireBridge::pump() {
             SPDLOG_INFO("PlayerWireBridge: SessionConfig update transport={}",
                         sc.transport == wire::kTransportCommandStream ? "cmdstream" : "h264");
             if (i_->onSessionConfigUpdate) i_->onSessionConfigUpdate(sc);
+        } else if (magic == wire::kAudioMagic) {
+            // ge 🎯T218: game audio — decoded and queued by StreamAudio.
+            if (i_->onAudioPacket)
+                i_->onAudioPacket(reinterpret_cast<const uint8_t*>(data.data()) +
+                                      sizeof(wire::MessageHeader),
+                                  data.size() - sizeof(wire::MessageHeader));
         } else if (magic == wire::kServerAssignedMagic) {
             SPDLOG_INFO("PlayerWireBridge: server assigned");
         } else if (magic == wire::kSessionEndMagic) {

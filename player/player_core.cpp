@@ -15,6 +15,7 @@
 #include <player/FrameLog.h>
 #include <player/PlayerRender.h>
 #include <player/PlayerWireBridge.h>
+#include <player/StreamAudio.h>
 #include <wire/Protocol.h>
 #include <player/Signal.h>
 #include <player/StreamHostPolicy.h>
@@ -116,8 +117,14 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
     spyder::PlayerWireBridge::Config wcfg{host, port, serverName};
     wcfg.connection = opts.connection;
     spyder::PlayerWireBridge wire(std::move(wcfg));
+    // ge 🎯T218: the game's audio plays here, on the glass.
+    spyder::StreamAudio streamAudio;
+    wire.setOnAudioPacket([&streamAudio](const std::uint8_t* p, std::size_t n) {
+        streamAudio.onPacket(p, n);
+    });
     wire::SessionConfig cfg{};
     if (!wire.connect(cfg)) {
+        streamAudio.shutdown();  // before SDL_Quit frees its stream
         if (!opts.keepSdl) SDL_Quit();
         return 1;
     }
@@ -477,6 +484,13 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
             life.kind = pump.lifecycleKind;
             life.memoryLevel = pump.lifecycleMemoryLevel;
             wire.sendLifecycle(life);
+            streamAudio.onLifecycle(pump.lifecycleKind);
+        }
+        if (const uint8_t focus = spyder::pollAudioFocusChange()) {
+            wire::ViewerLifecycle life{};
+            life.kind = focus;  // kLifeAudioLost / kLifeAudioGained → server pause
+            wire.sendLifecycle(life);
+            streamAudio.onLifecycle(focus);
         }
         for (auto& e : pump.upstreamEvents) wire.sendEvent(e);
         // 🎯T158: server-owned arm state → relative-mouse delivery.
@@ -672,6 +686,7 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
             }
             ptLastSeq = cmdFrame.seq;
             ptLastUs = nowUs;
+            streamAudio.notePresent(cmdFrame.seq, cmdFrame.serverUs);
         }
         auto stats = wire.lastPumpStats();
         if (stats.framesThisTick > 0) {
@@ -740,6 +755,7 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
         trace << "{\"k\":\"exit\",\"t_ms\":" << SDL_GetTicks()
               << ",\"frames\":" << frameCount << "}\n";
     }
+    streamAudio.shutdown();  // before SDL_Quit frees its stream
     if (!opts.keepSdl) SDL_Quit();
     SPDLOG_INFO("Player exited ({} frames decoded)", frameCount);
     return 0;

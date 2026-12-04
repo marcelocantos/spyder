@@ -7,6 +7,9 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import android.graphics.Insets;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.os.Bundle;
 import android.os.Looper;
 import android.view.View;
@@ -46,6 +49,12 @@ public class PlayerActivity extends SDLActivity {
     // Pixel with no punch-hole stays {0,0,0,0} so drawSafe == full surface.
     private volatile int[] cutoutInsets = new int[]{0, 0, 0, 0};
 
+    // ge 🎯T218: the streamed game's audio plays here, so the glass holds
+    // audio focus while resumed. Focus changes (a call, another media app)
+    // go to native, which silences playback and tells the server to pause.
+    private AudioManager audioManager;
+    private AudioFocusRequest audioFocusRequest;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         // Read intent extra before super.onCreate() loads native libraries
@@ -78,12 +87,43 @@ public class PlayerActivity extends SDLActivity {
         PerfOverlay.readExtras(this, intent);  // ge 🎯T220 perf_* extras → env
         sAppContext = getApplicationContext();
         super.onCreate(savedInstanceState);
+        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_GAME)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build())
+            .setOnAudioFocusChangeListener(PlayerActivity::nativeOnAudioFocusChange)
+            .build();
         getWindow().getDecorView().setOnApplyWindowInsetsListener((v, ins) -> {
             Insets c = ins.getInsets(WindowInsets.Type.displayCutout());
             cutoutInsets = new int[]{c.left, c.right, c.top, c.bottom};
             return ins;
         });
     }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (audioManager != null && audioFocusRequest != null
+                && audioManager.requestAudioFocus(audioFocusRequest)
+                    == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            nativeOnAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        // Backgrounding already silences playback; release focus so other
+        // apps' audio is not ducked by an invisible player.
+        if (audioManager != null && audioFocusRequest != null) {
+            audioManager.abandonAudioFocusRequest(audioFocusRequest);
+        }
+    }
+
+    /** ge 🎯T218 — native: player/src/AudioFocus_android.cpp. */
+    private static native void nativeOnAudioFocusChange(int focusChange);
 
     /** Cutouts only (not status/nav/gesture). Native: CutoutInsets_android.cpp. */
     public int[] getDisplayCutoutInsets() { return cutoutInsets; }

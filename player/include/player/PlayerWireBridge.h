@@ -108,6 +108,11 @@ public:
     // the callback runs on the pump thread.
     void setOnSessionConfigUpdate(std::function<void(const wire::SessionConfig&)>);
 
+    // ge 🎯T218: SP2O game audio payloads (after the MessageHeader), on the
+    // pump thread. Setting a handler before sendPlayerCapabilities advertises
+    // wire::kStreamFeatAudio, so the server streams the game's audio.
+    void setOnAudioPacket(std::function<void(const std::uint8_t*, std::size_t)>);
+
     // Player → server: safe-area change (orientation / chrome).
     bool sendSafeAreaUpdate(const wire::SafeAreaUpdate&);
 
