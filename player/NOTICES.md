@@ -148,6 +148,17 @@ which lets users rebuild and relink a modified FFmpeg.
 - Copyright: © 2016–present Gabi Melman and spdlog contributors.
 - Notice: See `vendor/spdlog/LICENSE`.
 
+### libopus
+- Source: https://github.com/xiph/opus (submodule at
+  `vendor/github.com/xiph/opus/`, tag `v1.5.2`)
+- Licence: BSD 3-Clause
+- Copyright: © 2001–2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin,
+  Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de
+  Castro Lopo, Mozilla, Amazon.
+- Use: decodes the game audio a ge stream server sends (ge 🎯T218).
+- Notice: See `vendor/github.com/xiph/opus/COPYING`; royalty-free patent
+  licences at https://opus-codec.org/license/.
+
 ### deepparser (liteparser)
 - Source: https://github.com/marcelocantos/deepparser (at `vendor/deepparser/`)
 - Licence: MIT

@@ -19,3 +19,6 @@
 [submodule "player/vendor/github.com/quictls/openssl"]
 	path = player/vendor/github.com/quictls/openssl
 	url = https://github.com/quictls/openssl.git
+[submodule "player/vendor/github.com/xiph/opus"]
+	path = player/vendor/github.com/xiph/opus
+	url = https://github.com/xiph/opus.git
