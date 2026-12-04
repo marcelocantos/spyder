@@ -12,7 +12,6 @@
 // Engine-internal cutout query (draw-safe = cutouts only). Stub zeros on
 // desktop/iOS player links; Android returns WindowInsets.Type.displayCutout().
 #include "CutoutInsets.h"
-#include "MotionStream.h"  // 🎯T219.1 motionStreamFeatures
 
 #include <SDL3/SDL.h>
 #include <SDL3_image/SDL_image.h>
@@ -445,7 +444,6 @@ void PlayerRender::fillPlayerCapabilities(wire::PlayerCapabilities& out) const {
         i_->sokolSurface->fillCapabilities(out);
     }
 #endif
-    out.streamFeatures |= motionStreamFeatures();  // 🎯T219.1 SP2Q
 }
 
 void PlayerRender::updateVideoTexture(const VideoFrame& frame) {

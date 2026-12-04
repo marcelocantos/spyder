@@ -217,7 +217,10 @@ public:
     bool sendIapResult(const std::vector<uint8_t>& payload);
 
     // Extra PlayerCapabilities.streamFeatures bits this glass's own
-    // subsystems support (OR-ed into every SP2K send).
+    // subsystems support (OR-ed into every SP2K send). The one place a
+    // platform-dependent feature is declared (motion sensors, the IAP
+    // sheet); bits for messages the bridge itself handles (blobs, perf,
+    // glass effects, text input, audio) are added by sendPlayerCapabilities.
     void addStreamFeatures(uint32_t bits);
 
     // Stats for the frame log in the main loop.

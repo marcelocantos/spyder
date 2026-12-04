@@ -134,6 +134,9 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
         spyder::PlayerWireBridge& w;
         ~AudioTapGuard() { w.setOnAudioPacket(nullptr); }
     } audioTapGuard{wire};
+    // Stream features that depend on this platform's subsystems. Features
+    // the bridge handles itself are OR-ed in by sendPlayerCapabilities.
+    wire.addStreamFeatures(spyder::motionStreamFeatures());  // 🎯T219.1 SP2Q
     // 🎯T219.4 this glass can confirm a streamed game's purchases.
     if (spyder::iapsheet::available()) wire.addStreamFeatures(wire::kStreamFeatIap);
     wire::SessionConfig cfg{};
