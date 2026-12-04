@@ -106,6 +106,27 @@ int main() {
         in.arrivedFps = 15;
         in.presentFps = 7;
         CHECK(classify(in).label == Label::NetworkBound);
+        // Low rates: 6 of 7.7 is window-edge noise, not loss.
+        in = base();
+        in.serverFps = 7.7;
+        in.arrivedFps = 6;
+        in.presentFps = 6;
+        in.transitExcessMs = 60;
+        CHECK(classify(in).label == Label::ServerBound);
+        // A loaded server: 60 fps on average but a 101 ms stall, which
+        // matches the glass's 92 ms hole; transit rose too, but the stall
+        // explains the missing presents.
+        in = base();
+        in.serverFps = 64;
+        in.arrivedFps = 59;
+        in.presentFps = 50;
+        in.serverIntervalMaxMs = 101;
+        in.presentIntervalMaxMs = 92;
+        in.transitExcessMs = 41;
+        CHECK(classify(in).label == Label::ServerBound);
+        // ...but a glass hole far longer than the server's stall is not it.
+        in.presentIntervalMaxMs = 400;
+        CHECK(classify(in).label == Label::NetworkBound);
     }
     {
         Inputs in = base();

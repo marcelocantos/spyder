@@ -156,14 +156,27 @@ difference of raw transits.
 2. `player-render-bound`: the glass's own work fills the frame: per-frame
    max(replay CPU, GPU) ≥ 0.9 × budget, or busy ≥ 80 %.
 3. `network-bound`: frames were lost or held between server and glass:
-   arrivals < 0.85 × the server's rate, or server sends blocked ≥ 30 % of
-   its second. This comes before the server check: when fewer frames
-   arrive than the server made, the link is the tighter limit.
-4. `server-bound`: the server produced < 0.9 × target. Failing that,
-   `network-bound` if transit p90 rose ≥ 2 × budget above the baseline.
+   arrivals < 0.85 × the server's rate (and at least 3 frames short, since
+   the server's window and the glass's second are not aligned), or server
+   sends blocked ≥ 30 % of its second. This comes before the server check:
+   when fewer frames arrive than the server made, the link is the tighter
+   limit.
+4. `server-bound`: the server produced < 0.9 × target, or it stalled: its
+   longest frame gap ≥ 4 × budget and the glass's longest present gap is at
+   most that + 2 × budget. Failing that, `network-bound` if transit p90 rose
+   ≥ 2 × budget above the baseline.
 5. Older server (no SP2Z): rising transit → `network-bound`; flat transit →
    `server-bound` (a constant-rate link limit looks the same).
 6. Otherwise `unknown`, with the numbers in `why`.
+
+**Limits.** Over a plain TCP relay the player stamps a frame's arrival when
+its loop reads it, so a stall in the player's own loop shows up as extra
+transit and queue wait (`pint` max shows the stall); pigeon stamps arrival
+in its reader thread and is not affected. The server reports its last
+completed window, up to a second old, so a change of regime takes a second
+or two to reach the label. GPU time is unavailable on GLES drivers without
+GL_EXT_disjoint_timer_query; the label then rests on replay CPU time, which
+includes sokol's wait for a free in-flight frame.
 
 **Overlay and test knobs** (env on desktop / iOS; Android intent extras):
 
