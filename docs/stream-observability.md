@@ -105,6 +105,77 @@ not app-channel identity.
 
 `StreamStats` / `PlayerLog` spdlog lines remain for grepping when no channel.
 
+## Frame-rate attribution on the glass (ge 🎯T220)
+
+Each second of a streamed session the player labels what limited its frame
+rate and appends the label and its inputs to the existing log line, so
+`spyder log <device>` (logcat / os_log / desktop stderr) retrieves it and
+scripts that parse `PlayerFPS: N fps` keep working:
+
+```
+PlayerFPS: 13.3 fps over 1.05s (14 frames) cmdstream=1 last_wire=18989B last_seq=581
+  perf=network-bound arr=23.8 mbps=3.62 srv=27.8 srv_prod=7.8ms srv_send=28.2ms
+  srv_gap_max=416ms srv_bytes=19013 transit_p50=5427.8ms transit_p90=5561.8ms
+  clk_err=2326.4ms transit_excess=7854.1ms qwait=86.6/131.0ms replay=0.1/0.2ms
+  acquire=0.1ms present=0.0ms gpu=0.2/0.3ms(metal-cb) pint=74.9/99.3ms busy=0%
+  shed=11 why="server 28 fps, arrived 24 fps, server sends 78%, transit +7854 ms"
+```
+
+(one line in the log; wrapped here).
+
+| Field | Meaning |
+|-------|---------|
+| `perf` | `healthy`, `network-bound`, `player-render-bound`, `server-bound` or `unknown` |
+| `arr`, `mbps` | frames and Mbit/s that arrived off the wire this second |
+| `srv`, `srv_prod`, `srv_send`, `srv_gap_max`, `srv_bytes`, `srv_throttle` | the server's own last window from SP2Z: frames produced per second, mean frame-begin → serialised time, mean time blocked writing to the wire, longest gap between frames, bytes per frame, deliberate `GE_PERF_THROTTLE_MS` delay |
+| `transit_p50/p90` | arrival − SP2F `serverUs`, corrected by the clock offset |
+| `clk_err` | bound on that correction: best ping RTT / 2 (below) |
+| `transit_excess` | transit p90 above the session's lowest transit in the last 60 s (offset-free) |
+| `qwait` | mean/max arrival → start of the replay that drew it |
+| `replay`, `acquire`, `present` | CPU ms in the sokol replay, swapchain acquire, present call |
+| `gpu` | mean/max GPU ms per frame and how it was measured: `metal-cb` (command buffer GPUStart/EndTime, overlap with the previous frame removed), `vk-timestamp` (timestamp queries), `gl-timer-query` (GL_EXT_disjoint_timer_query), or `n/a(none)` |
+| `pint` | mean/max present interval |
+| `busy` | max(Σ replay CPU, Σ GPU) / second |
+| `shed` | packets applied without drawing because a newer one was waiting |
+
+**Clock offset.** The player sends an SP2z ping (its unix-µs clock, t0)
+twice a second; the server answers at once with an SP2Z carrying t0, its
+receive time t1 and send time t2; the player stamps arrival t3. offset =
+((t1 − t0) + (t2 − t3)) / 2, rtt = (t3 − t0) − (t2 − t1). The sample with
+the lowest RTT in the last minute is used. Its error is at most rtt / 2 and
+is exactly that when the path is asymmetric (a delay added only downstream
+splits evenly between the directions). Pongs queue behind frame data on the
+same ordered stream, so a congested link inflates RTT and `clk_err`; the
+label does not depend on the offset, because `transit_excess` is a
+difference of raw transits.
+
+**The rule**, in order (budget = 1000 / target ms, target 60 fps unless
+`SPYDER_PERF_TARGET_FPS` / `perf_target_fps` says otherwise):
+
+1. `healthy`: presented ≥ 0.9 × target.
+2. `player-render-bound`: the glass's own work fills the frame: per-frame
+   max(replay CPU, GPU) ≥ 0.9 × budget, or busy ≥ 80 %.
+3. `server-bound`: the server produced < 0.9 × target and spent < 30 % of
+   its second blocked on wire sends.
+4. `network-bound`: frames were lost or late between server and glass:
+   arrivals < 0.85 × the server's rate, or server sends blocked ≥ 30 % of
+   its second, or transit p90 rose ≥ 2 × budget above the baseline.
+5. Older server (no SP2Z): rising transit → `network-bound`; flat transit →
+   `server-bound` (a constant-rate link limit looks the same).
+6. Otherwise `unknown`, with the numbers in `why`.
+
+**Overlay and test knobs** (env on desktop / iOS; Android intent extras):
+
+| Env | Android extra | Effect |
+|-----|---------------|--------|
+| `SPYDER_PERF_OVERLAY=1` | `perf_overlay 1` | show the label and numbers on the glass (Android: a text panel; desktop: the window title) |
+| `SPYDER_PERF_TARGET_FPS=N` | `perf_target_fps N` | the rate a healthy session presents |
+| `SPYDER_PERF_GPU_LOAD=N` | `perf_gpu_load N` | artificial GPU load, N trig iterations per pixel over 1024² |
+| `GE_PERF_THROTTLE_MS=N` (server) | — | the server sleeps N ms in every streamed frame |
+
+ge's `tools/stream-throttle.py` caps a link's bandwidth or adds delay
+between the player and the relay, without root.
+
 ## Attribution playbook
 
 | Symptom                         | First check                                      |
