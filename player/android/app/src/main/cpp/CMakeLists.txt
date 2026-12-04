@@ -127,6 +127,7 @@ add_library(main SHARED
     ${PLAYER_ROOT}/player_core.cpp
     ${PLAYER_ROOT}/player_pigeon.cpp
     ${PLAYER_ROOT}/src/PigeonLink.cpp
+    ${PLAYER_ROOT}/src/LocalNetwork_android.cpp
     ${PLAYER_ROOT}/src/SecretStore_android.cpp
     ${PLAYER_ROOT}/src/player_orientation_stub.cpp
     ${PLAYER_ROOT}/src/PlayerWireBridge.cpp

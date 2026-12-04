@@ -1,6 +1,7 @@
 // Copyright 2026 Marcelo Cantos
 // SPDX-License-Identifier: Apache-2.0
 
+#include <player/LocalNetwork.h>
 #include <player/PigeonLink.h>
 #include <player/SecretStore.h>
 
@@ -34,6 +35,9 @@ constexpr const char* kCatalogStream = "catalog";
 // long the direct dial and challenge may take before staying on the relay.
 constexpr int kLanWaitMs = 1500;
 constexpr int kLanTimeoutMs = 3000;
+// How often a relay session held back from the LAN path by the local-network
+// permission re-reads that permission (a JNI call on Android).
+constexpr auto kLanPermissionPoll = std::chrono::milliseconds(500);
 constexpr const char* kWirePrefix = "wire/";
 constexpr const char* kDefaultQuicPort = "4433"; // pigeon's raw-QUIC relay port
 
@@ -287,6 +291,32 @@ struct PigeonLink::Impl {
     uint64_t generation = 0;
     std::vector<std::weak_ptr<PigeonWire>> wires;
 
+    // The live session is on the relay because the local-network permission
+    // was missing at connect (Android 17+); lanAccess caches the permission
+    // as last polled.
+    std::atomic<bool> lanHeldForPermission{false};
+    mutable std::mutex lanMu;
+    mutable localnet::Access lanAccess = localnet::Access::Granted;
+    mutable std::chrono::steady_clock::time_point lanPolledAt{};
+
+    localnet::Access polledLanAccess() const {
+        std::lock_guard<std::mutex> lk(lanMu);
+        const auto now = std::chrono::steady_clock::now();
+        if (now - lanPolledAt >= kLanPermissionPoll) {
+            const localnet::Access was = lanAccess;
+            lanAccess = localnet::access();
+            lanPolledAt = now;
+            // Say so when the prompt is answered with no: the session stays
+            // on the relay until a later connect finds the permission held.
+            if (lanHeldForPermission && lanAccess != was &&
+                lanAccess != localnet::Access::Granted && lanAccess != localnet::Access::Pending) {
+                SPDLOG_INFO("pigeon: path relay: LAN upgrade needs local-network permission ({})",
+                            localnet::describe(lanAccess));
+            }
+        }
+        return lanAccess;
+    }
+
     ~Impl() {
         pigeon_secure_zero(&identity, sizeof(identity));
         pigeon_pairing_record_wipe(&record);
@@ -526,7 +556,11 @@ bool PigeonLink::connect(std::string* error) {
     ca.identity = &i_->identity;
     ca.record = &rec;
     ca.tls = i_->tls();
-    ca.lan_wait_ms = kLanWaitMs;
+    // Without the local-network permission the LAN dial cannot send (EPERM,
+    // "send failed"), so skip it and stay on the relay; the picker
+    // reconnects for the LAN path once the permission is granted.
+    const localnet::Access lan = localnet::access();
+    ca.lan_wait_ms = lan == localnet::Access::Granted ? kLanWaitMs : 0;
     ca.lan_timeout_ms = kLanTimeoutMs;
     pigeon_connection* conn = nullptr;
     const int rv = pigeon_connect(&ca, &conn);
@@ -551,8 +585,21 @@ bool PigeonLink::connect(std::string* error) {
         i_->servers.clear();
         ++i_->generation;
     }
+    {
+        std::lock_guard<std::mutex> lk(i_->lanMu);
+        i_->lanAccess = lan;
+        i_->lanPolledAt = std::chrono::steady_clock::now();
+    }
+    i_->lanHeldForPermission = lan != localnet::Access::Granted;
     i_->state = State::Connected;
-    SPDLOG_INFO("pigeon: session up; catalog stream open; path {}", pigeon_connect_lan_status(conn));
+    if (lan == localnet::Access::Granted) {
+        SPDLOG_INFO("pigeon: session up; catalog stream open; path {}",
+                    pigeon_connect_lan_status(conn));
+    } else {
+        SPDLOG_INFO("pigeon: session up; catalog stream open; path relay: LAN upgrade needs "
+                    "local-network permission ({})",
+                    localnet::describe(lan));
+    }
     auto impl = i_;
     i_->catalogThread = std::thread([impl] { impl->catalogLoop(); });
     return true;
@@ -588,9 +635,20 @@ void PigeonLink::disconnect() {
     }
     if (i_->state == State::Connected || i_->state == State::Connecting)
         i_->state = State::Disconnected;
+    i_->lanHeldForPermission = false;
 }
 
 PigeonLink::State PigeonLink::state() const { return i_->state; }
+
+bool PigeonLink::lanAwaitsPermission() const {
+    return i_->state == State::Connected && i_->lanHeldForPermission &&
+           i_->polledLanAccess() == localnet::Access::Pending;
+}
+
+bool PigeonLink::lanUpgradeReady() const {
+    return i_->state == State::Connected && i_->lanHeldForPermission &&
+           i_->polledLanAccess() == localnet::Access::Granted;
+}
 
 std::vector<PigeonLink::Server> PigeonLink::catalog(uint64_t* generation) const {
     std::lock_guard<std::mutex> lk(i_->mu);

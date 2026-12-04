@@ -77,6 +77,7 @@ CXX_SRC = \
 	$(PLAYER_ROOT)/player_core.cpp \
 	$(PLAYER_ROOT)/player_pigeon.cpp \
 	$(PLAYER_ROOT)/src/PigeonLink.cpp \
+	$(PLAYER_ROOT)/src/LocalNetwork_stub.cpp \
 	$(PLAYER_ROOT)/src/SecretStore_file.cpp \
 	$(PLAYER_ROOT)/src/PlayerRender.cpp \
 	$(PLAYER_ROOT)/src/PlayerWireBridge.cpp \
