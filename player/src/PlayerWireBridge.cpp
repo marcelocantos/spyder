@@ -125,6 +125,8 @@ struct PlayerWireBridge::Impl {
     bool cmdPrimed = false;
     // 🎯T158/T159 sideband state from the wire.
     std::atomic<int> armPending{-1};   // -1 none; else 0/1
+    // 🎯T219.2/.5 SP2U requests awaiting glassfx::service (pump thread only).
+    std::vector<std::vector<uint8_t>> glassEffects;
     uint32_t metaSeq = 0;
     uint64_t metaServerUs = 0;
     static constexpr size_t kCmdQueueTarget = 2;
@@ -213,6 +215,8 @@ bool PlayerWireBridge::sendPlayerCapabilities(const wire::PlayerCapabilities& ca
     // 🎯T204.9: this codec decodes BlobEx/BlobChunkEx and sends SP2R on a
     // miss; the inventory needs a durable store.
     pc.streamFeatures |= wire::kStreamFeatCompressedBlobs | wire::kStreamFeatBlobResend;
+    // 🎯T219.2/.5: every platform performs SP2U (GlassEffects_*.cpp).
+    pc.streamFeatures |= wire::kStreamFeatGlassEffects;
     if (i_->blobStore) pc.streamFeatures |= wire::kStreamFeatBlobInventory;
     wire::MessageHeader hdr{};
     hdr.magic = wire::kPlayerCapsMagic;
@@ -879,6 +883,11 @@ bool PlayerWireBridge::pump() {
             std::memcpy(&as, data.data() + sizeof(wire::MessageHeader), sizeof(as));
             i_->armPending.store(as.armed ? 1 : 0);
             SPDLOG_INFO("PlayerWireBridge: SP2A arm={}", int(as.armed));
+        } else if (magic == wire::kGlassEffectMagic) {
+            // 🎯T219.2/.5: performed on the main loop by glassfx::service.
+            i_->glassEffects.emplace_back(
+                data.begin() + static_cast<std::ptrdiff_t>(sizeof(wire::MessageHeader)),
+                data.end());
         } else if (magic == wire::kFrameMetaMagic &&
                    data.size() >= sizeof(wire::MessageHeader) + sizeof(wire::FrameMeta)) {
             wire::FrameMeta fm{};
@@ -935,6 +944,24 @@ cmdstream::Cache* PlayerWireBridge::cmdCache() {
 
 int PlayerWireBridge::pollArmState() {
     return i_->armPending.exchange(-1);
+}
+
+bool PlayerWireBridge::pollGlassEffects(std::vector<std::vector<uint8_t>>& out) {
+    if (i_->glassEffects.empty()) return false;
+    out.swap(i_->glassEffects);
+    i_->glassEffects.clear();
+    return true;
+}
+
+bool PlayerWireBridge::sendGlassEffectReply(const std::vector<uint8_t>& payload) {
+    if (!i_->conn || !i_->conn->isOpen()) return false;
+    wire::MessageHeader hdr{wire::kGlassEffectReplyMagic,
+                            static_cast<uint32_t>(payload.size())};
+    std::vector<uint8_t> buf(sizeof(hdr) + payload.size());
+    std::memcpy(buf.data(), &hdr, sizeof(hdr));
+    std::memcpy(buf.data() + sizeof(hdr), payload.data(), payload.size());
+    i_->conn->sendBinary(buf.data(), buf.size());
+    return true;
 }
 
 bool PlayerWireBridge::pollCmdFrame(CmdDisplayFrame& out) {

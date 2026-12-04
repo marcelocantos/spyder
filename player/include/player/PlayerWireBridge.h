@@ -173,6 +173,13 @@ public:
     // relative-mouse delivery only — no tilt semantics.
     int pollArmState();
 
+    // 🎯T219.2/.5 SP2U glass-effect payloads (MessageHeader stripped)
+    // received since the last poll, in arrival order. Performed by
+    // glassfx::service (player/src/GlassEffects.cpp).
+    bool pollGlassEffects(std::vector<std::vector<uint8_t>>& out);
+    // 🎯T219.5 SP2u reply payload (e.g. clipboard text) to the server.
+    bool sendGlassEffectReply(const std::vector<uint8_t>& payload);
+
     // Stats for the frame log in the main loop.
     struct PumpStats {
         int framesThisTick = 0;

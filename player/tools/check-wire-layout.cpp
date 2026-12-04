@@ -54,6 +54,17 @@ int main() {
     CHECK(kStreamFeatCompressedBlobs == 1u);
     CHECK(kStreamFeatBlobInventory == 2u);
     CHECK(kStreamFeatBlobResend == 4u);
+    // v12 pending (🎯T219.2/.5): SP2U glass effects + SP2u replies.
+    CHECK(kStreamFeatGlassEffects == (1u << 5));
+    CHECK(kGlassEffectMagic == 0x53503255u);       // "SP2U"
+    CHECK(kGlassEffectReplyMagic == 0x53503275u);  // "SP2u"
+    CHECK(sizeof(GlassEffect) == 24);
+    CHECK(sizeof(GlassEffectReply) == 20);
+    CHECK(offsetof(GlassEffect, requestId) == 12);
+    CHECK(offsetof(GlassEffect, textLen) == 16);
+    CHECK(offsetof(GlassEffectReply, textLen) == 16);
+    CHECK(std::is_trivially_copyable_v<GlassEffect>);
+    CHECK(std::is_trivially_copyable_v<GlassEffectReply>);
     CHECK(kBlobInventoryMagic == 0x53503248u);  // "SP2H"
     CHECK(kBlobResendMagic == 0x53503252u);     // "SP2R"
     CHECK(sizeof(BlobInventoryHeader) == 12);

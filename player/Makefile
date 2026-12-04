@@ -67,6 +67,8 @@ CXX_SRC = \
 	$(PLAYER_ROOT)/src/SecretStore_file.cpp \
 	$(PLAYER_ROOT)/src/PlayerRender.cpp \
 	$(PLAYER_ROOT)/src/PlayerWireBridge.cpp \
+	$(PLAYER_ROOT)/src/GlassEffects.cpp \
+	$(PLAYER_ROOT)/src/GlassEffects_desktop.cpp \
 	$(PLAYER_ROOT)/src/WebSocketClient.cpp \
 	$(PLAYER_ROOT)/src/CmdStream.cpp \
 	$(PLAYER_ROOT)/src/BlobStore.cpp \
@@ -154,6 +156,8 @@ WEB_CXX_SRC = \
 	$(PLAYER_ROOT)/player_core.cpp \
 	$(PLAYER_ROOT)/src/PlayerRender.cpp \
 	$(PLAYER_ROOT)/src/PlayerWireBridge.cpp \
+	$(PLAYER_ROOT)/src/GlassEffects.cpp \
+	$(PLAYER_ROOT)/src/GlassEffects_desktop.cpp \
 	$(PLAYER_ROOT)/src/WebSocketClient_web.cpp \
 	$(PLAYER_ROOT)/src/VideoDecoder_web.cpp \
 	$(PLAYER_ROOT)/src/FontLoader_web.cpp \
