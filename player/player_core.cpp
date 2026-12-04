@@ -121,6 +121,13 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
     wire.setOnAudioPacket([&streamAudio](const std::uint8_t* p, std::size_t n) {
         streamAudio.onPacket(p, n);
     });
+    // The audio tap can call into streamAudio from the transport's reader
+    // thread: detach it before streamAudio goes away (declared after it, so
+    // destroyed first).
+    struct AudioTapGuard {
+        spyder::PlayerWireBridge& w;
+        ~AudioTapGuard() { w.setOnAudioPacket(nullptr); }
+    } audioTapGuard{wire};
     wire::SessionConfig cfg{};
     if (!wire.connect(cfg)) {
         streamAudio.shutdown();  // before SDL_Quit frees its stream

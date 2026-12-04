@@ -19,21 +19,24 @@
 #include <cstddef>
 #include <cstring>
 #include <deque>
+#include <mutex>
 #include <vector>
 
 namespace spyder {
 
 namespace {
 
-// Jitter target before any frame timing is known (H.264 rung, or audio that
-// arrives before the first frame).
-constexpr double kDefaultQueueSec = 0.060;
-// Floor on the queue whatever the video lag: absorbs Wi-Fi delivery jitter.
-// Kept small because every millisecond here is audio played after its frame
-// when the frames themselves arrive fast (a 30 ms floor put tiltbuggy's
-// pulses ~50 ms behind their flash on a LAN path); underruns are counted in
-// the stats line so the trade is visible.
-constexpr double kMinQueueSec = 0.015;
+// Each block plays at serverUs + D, one playout lag D for the whole stream
+// (so a burst of packets lands back to back instead of piling up). D is the
+// frames' emit-to-present lag when audio can make it, else the earliest the
+// audio can safely play: the 90th-percentile arrival lag (serverUs to
+// arrival, over the last kArrivalWindow packets) plus a margin and the output
+// path. Both lags include the hosts' clock offset, which cancels.
+constexpr double kMarginSec = 0.010;
+constexpr double kArrivalPercentile = 0.90;
+constexpr size_t kArrivalWindow = 100;               // ~1 s of packets
+constexpr uint64_t kPlayoutLagUpdateUs = 250'000;
+constexpr double kPlayoutLagAlpha = 0.3;
 // Cap: never hold more than this much audio, whatever the video does.
 constexpr double kMaxQueueSec = 0.300;
 // Errors beyond this are fixed at once (drop a packet / insert silence);
@@ -78,6 +81,7 @@ bool validRate(uint32_t r) {
 } // namespace
 
 struct StreamAudio::Impl {
+    std::mutex mu;  // onPacket may run on the transport's reader thread
     OpusDecoder* dec = nullptr;
     wire::AudioStreamConfig cfg{};
     bool haveCfg = false;
@@ -95,6 +99,12 @@ struct StreamAudio::Impl {
     uint32_t nextSeq = 0;
     double errEma = 0.0;
     double ratio = 1.0;
+
+    std::vector<double> arrivalLags;  // serverUs → arrival, µs (clock offset included)
+    size_t arrivalPos = 0;
+    bool havePlayoutLag = false;
+    double playoutLagUs = 0.0;        // D: serverUs → speaker
+    uint64_t playoutLagAtUs = 0;
 
     bool backgrounded = false;
     bool focusLost = false;
@@ -145,13 +155,31 @@ struct StreamAudio::Impl {
         const int q = stream ? SDL_GetAudioStreamQueued(stream) : 0;
         return q > 0 ? double(q) / bytesPerSec() : 0.0;
     }
+    // Queue this block should find ahead of it to play at serverUs + D.
     double desiredQueueSec(uint64_t serverUs, uint64_t nowUs) const {
-        if (!haveVideoLag) return kDefaultQueueSec;
-        // Play this block at serverUs + videoLag: what remains after the
-        // output path is the queue to hold now.
-        const double playAtUs = double(serverUs) + videoLagUs;
-        const double q = (playAtUs - double(nowUs)) / 1e6 - outputLatencySec;
-        return std::clamp(q, kMinQueueSec, kMaxQueueSec);
+        const double q = (double(serverUs) + playoutLagUs - double(nowUs)) / 1e6 -
+                         outputLatencySec;
+        return std::clamp(q, 0.0, kMaxQueueSec);
+    }
+
+    void noteArrival(uint64_t serverUs, uint64_t nowUs) {
+        const double lag = double(nowUs) - double(serverUs);
+        if (arrivalLags.size() < kArrivalWindow) arrivalLags.push_back(lag);
+        else arrivalLags[arrivalPos] = lag;
+        arrivalPos = (arrivalPos + 1) % kArrivalWindow;
+        if (havePlayoutLag && nowUs - playoutLagAtUs < kPlayoutLagUpdateUs) return;
+        std::vector<double> v = arrivalLags;
+        const size_t k = size_t(kArrivalPercentile * double(v.size() - 1));
+        std::nth_element(v.begin(), v.begin() + long(k), v.end());
+        const double earliest = v[k] + (kMarginSec + outputLatencySec) * 1e6;
+        const double latest = v[k] + (kMaxQueueSec + outputLatencySec) * 1e6;
+        const double target =
+            std::min(haveVideoLag ? std::max(videoLagUs, earliest) : earliest, latest);
+        playoutLagUs = havePlayoutLag
+                           ? playoutLagUs + kPlayoutLagAlpha * (target - playoutLagUs)
+                           : target;
+        havePlayoutLag = true;
+        playoutLagAtUs = nowUs;
     }
 
     void putSilence(double sec) {
@@ -334,6 +362,7 @@ struct StreamAudio::Impl {
             return;
         }
         const uint64_t nowUs = epochUs();
+        noteArrival(h.serverUs, nowUs);
         const double desired = desiredQueueSec(h.serverUs, nowUs);
         if (!primed) {
             SDL_ClearAudioStream(stream);
@@ -385,7 +414,10 @@ struct StreamAudio::Impl {
 StreamAudio::StreamAudio() : i_(std::make_unique<Impl>()) {}
 StreamAudio::~StreamAudio() = default;
 
-void StreamAudio::shutdown() { i_->shutdown(); }
+void StreamAudio::shutdown() {
+    std::lock_guard<std::mutex> lk(i_->mu);
+    i_->shutdown();
+}
 
 void StreamAudio::onPacket(const std::uint8_t* payload, std::size_t n) {
     wire::AudioPacketHeader h{};
@@ -398,12 +430,14 @@ void StreamAudio::onPacket(const std::uint8_t* payload, std::size_t n) {
         return;
     }
     const std::uint8_t* body = payload + h.headerBytes;
+    std::lock_guard<std::mutex> lk(i_->mu);
     if (h.kind == wire::kAudioKindConfig) i_->onConfig(body, h.payloadBytes);
     else if (h.kind == wire::kAudioKindOpus) i_->onData(h, body, h.payloadBytes);
 }
 
 void StreamAudio::notePresent(std::uint32_t seq, std::uint64_t serverUs) {
     if (serverUs == 0) return;
+    std::lock_guard<std::mutex> lk(i_->mu);
     const uint64_t now = epochUs();
     const double lag = double(now) - double(serverUs);
     if (!i_->haveVideoLag) {
@@ -419,6 +453,7 @@ void StreamAudio::notePresent(std::uint32_t seq, std::uint64_t serverUs) {
 }
 
 void StreamAudio::onLifecycle(std::uint8_t kind) {
+    std::lock_guard<std::mutex> lk(i_->mu);
     switch (kind) {
     case wire::kLifeBackground:
         if (i_->backgrounded) return;

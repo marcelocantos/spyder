@@ -9,18 +9,22 @@
 // device's default output, registered with spyder::audio so background and
 // audio-focus loss silence it.
 //
-// Jitter buffer and A/V sync: each packet carries serverUs, the server mix
-// time of its first sample, on the same clock as the frames' FrameMeta
-// serverUs. The glass measures how long frames take from emit to present
-// (videoLag, which includes any clock offset between the hosts) and queues
-// audio so a block starting at serverUs S plays at about S + videoLag: the
-// clock offset cancels, and audio lands with the frames emitted when it was
-// mixed. A small frequency-ratio trim (SDL_SetAudioStreamFrequencyRatio)
-// holds the queue there against clock drift; large errors are fixed at once
-// by dropping a packet or inserting silence. Before any frame timing is
-// known (H.264 rung) a fixed jitter target applies.
+// Jitter buffer and A/V sync: each packet carries serverUs, the server's
+// real-time slot for its first sample, on the same clock as the frames'
+// FrameMeta serverUs. Every block is scheduled to reach the speaker at
+// serverUs + D, one playout lag for the stream, so packets that arrive in a
+// burst queue back to back. D is the frames' emit-to-present lag (videoLag)
+// when the audio arrives in time for it, so audio lands with the frames
+// emitted alongside it; otherwise it is the earliest safe lag, the 90th
+// percentile of recent arrival lags plus a 10 ms margin and the output path.
+// Both lags include any clock offset between the hosts, which cancels. A
+// small frequency-ratio trim (SDL_SetAudioStreamFrequencyRatio) holds the
+// queue on schedule against clock drift; large errors are fixed at once by
+// dropping a packet or inserting silence.
 //
-// All methods run on the player's main loop thread.
+// Thread safety: onPacket may run on the transport's reader thread (so a
+// stalled render loop does not delay audio); the other methods run on the
+// player loop. All of them serialise on one mutex.
 #pragma once
 
 #include <cstddef>

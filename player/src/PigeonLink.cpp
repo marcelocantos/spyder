@@ -164,6 +164,12 @@ public:
         std::lock_guard<std::mutex> lk(mu_);
         return queue_.size();
     }
+    void setMessageTap(uint32_t magic,
+                       std::function<void(const char*, size_t)> tap) override {
+        std::lock_guard<std::mutex> lk(tapMu_);
+        tapMagic_ = tap ? magic : 0;
+        tap_ = std::move(tap);
+    }
 
     // Contract: the player ends its wire with CloseWrite; spyder then
     // detaches the session and closes its side, which ends the reader. If
@@ -203,6 +209,17 @@ private:
         }
     }
 
+    // Hand a message to the tap if its magic matches (ge 🎯T218 audio).
+    bool tapped(const std::vector<uint8_t>& msg) {
+        if (msg.size() < 8) return false;
+        uint32_t magic = 0;
+        std::memcpy(&magic, msg.data(), sizeof(magic));
+        std::lock_guard<std::mutex> lk(tapMu_);
+        if (!tap_ || magic != tapMagic_) return false;
+        tap_(reinterpret_cast<const char*>(msg.data()), msg.size());
+        return true;
+    }
+
     void readLoop() {
         std::vector<uint8_t> buf(kRecvBuf);
         std::vector<uint8_t> msg;
@@ -215,6 +232,7 @@ private:
                 break;
             }
             ++n;
+            if (tapped(msg)) continue;
             {
                 std::lock_guard<std::mutex> lk(mu_);
                 queue_.emplace_back(msg.begin(), msg.end());
@@ -231,6 +249,9 @@ private:
     pigeon_stream* st_;
     std::string name_;
     std::thread reader_;
+    std::mutex tapMu_;
+    uint32_t tapMagic_ = 0;
+    std::function<void(const char*, size_t)> tap_;
     std::mutex sendMu_;
     std::atomic<bool> closed_{false};
     mutable std::mutex mu_;

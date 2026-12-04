@@ -4,6 +4,7 @@
 #include <player/Linalg.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -22,6 +23,16 @@ public:
     virtual size_t available() = 0;  // TCP bytes available (nonzero = frame ready)
     virtual void setSendTimeout(int ms) { (void)ms; }
     virtual void setRecvTimeout(int ms) { (void)ms; }
+    // ge 🎯T218: a transport with its own reader thread hands every message
+    // whose magic matches to `tap` on that thread instead of queueing it for
+    // recvBinary, so its consumer is not paced by the player loop. nullptr
+    // clears it, waiting out a call in progress. Default: no tap (messages
+    // stay on the recvBinary path).
+    virtual void setMessageTap(uint32_t magic,
+                               std::function<void(const char*, size_t)> tap) {
+        (void)magic;
+        (void)tap;
+    }
 };
 
 // Connect to a WebSocket endpoint as a client. Returns null on failure.
