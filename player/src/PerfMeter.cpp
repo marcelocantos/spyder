@@ -89,17 +89,13 @@ Verdict classify(const Inputs& in) {
         return v;
     }
     if (in.haveServer) {
-        if (in.serverFps < kServerSlowFrac * target && in.serverSendFrac < kSendBlockedFrac) {
-            v.label = Label::ServerBound;
-            v.why = fmt::format("server produced {:.0f} fps (sends {:.0f}% of its time)",
-                                in.serverFps, in.serverSendFrac * 100.0);
-            return v;
-        }
+        // Loss or push-back first: when fewer frames arrive than the server
+        // made, the link is the tighter limit even if the server is slow too.
         const bool lost = in.arrivedFps < kArrivalLossFrac * in.serverFps;
         const bool pushedBack = in.serverSendFrac >= kSendBlockedFrac;
         const bool late = in.haveTransit &&
                           in.transitExcessMs >= kTransitExcessBudgets * budgetMs;
-        if (lost || pushedBack || late) {
+        auto network = [&] {
             v.label = Label::NetworkBound;
             v.why = fmt::format("server {:.0f} fps, arrived {:.0f} fps, server sends {:.0f}%"
                                 "{}",
@@ -108,7 +104,15 @@ Verdict classify(const Inputs& in) {
                                     ? fmt::format(", transit +{:.0f} ms", in.transitExcessMs)
                                     : std::string());
             return v;
+        };
+        if (lost || pushedBack) return network();
+        if (in.serverFps < kServerSlowFrac * target) {
+            v.label = Label::ServerBound;
+            v.why = fmt::format("server produced {:.0f} fps (sends {:.0f}% of its time)",
+                                in.serverFps, in.serverSendFrac * 100.0);
+            return v;
         }
+        if (late) return network();
     } else {
         const bool late = in.haveTransit &&
                           in.transitExcessMs >= kTransitExcessBudgets * budgetMs;
@@ -126,9 +130,11 @@ Verdict classify(const Inputs& in) {
         }
     }
     v.label = Label::Unknown;
-    v.why = fmt::format("presented {:.0f}, arrived {:.0f}{}", in.presentFps, in.arrivedFps,
+    v.why = fmt::format("presented {:.0f}, arrived {:.0f}{}, longest present gap {:.0f} ms",
+                        in.presentFps, in.arrivedFps,
                         in.haveServer ? fmt::format(", server {:.0f}", in.serverFps)
-                                      : std::string(", no server report"));
+                                      : std::string(", no server report"),
+                        in.presentIntervalMaxMs);
     return v;
 }
 
@@ -267,6 +273,7 @@ Second PerfMeter::roll(double windowSec, uint64_t nowSteadyUs) {
     in.shed = s.shed;
     in.haveTransit = s.haveTransit;
     in.transitExcessMs = s.transitExcessMs;
+    in.presentIntervalMaxMs = s.presentIntervalMaxMs;
     s.verdict = classify(in);
 
     arrived_ = presented_ = shed_ = replays_ = 0;

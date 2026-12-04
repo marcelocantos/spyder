@@ -97,6 +97,15 @@ int main() {
         // ...but if it spent its time blocked on the wire, the network held it.
         in.serverSendFrac = 0.6;
         CHECK(classify(in).label == Label::NetworkBound);
+        // A slow server and a slower link: fewer frames arrived than the
+        // server made, so the link is the limit (Pixel Tablet, 4 Mbit/s cap,
+        // loaded Mac server at 53 fps, 15 arrived).
+        in = base();
+        in.serverFps = 53;
+        in.serverSendFrac = 0.03;
+        in.arrivedFps = 15;
+        in.presentFps = 7;
+        CHECK(classify(in).label == Label::NetworkBound);
     }
     {
         Inputs in = base();

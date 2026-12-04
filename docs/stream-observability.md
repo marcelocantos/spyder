@@ -155,11 +155,12 @@ difference of raw transits.
 1. `healthy`: presented ≥ 0.9 × target.
 2. `player-render-bound`: the glass's own work fills the frame: per-frame
    max(replay CPU, GPU) ≥ 0.9 × budget, or busy ≥ 80 %.
-3. `server-bound`: the server produced < 0.9 × target and spent < 30 % of
-   its second blocked on wire sends.
-4. `network-bound`: frames were lost or late between server and glass:
+3. `network-bound`: frames were lost or held between server and glass:
    arrivals < 0.85 × the server's rate, or server sends blocked ≥ 30 % of
-   its second, or transit p90 rose ≥ 2 × budget above the baseline.
+   its second. This comes before the server check: when fewer frames
+   arrive than the server made, the link is the tighter limit.
+4. `server-bound`: the server produced < 0.9 × target. Failing that,
+   `network-bound` if transit p90 rose ≥ 2 × budget above the baseline.
 5. Older server (no SP2Z): rising transit → `network-bound`; flat transit →
    `server-bound` (a constant-rate link limit looks the same).
 6. Otherwise `unknown`, with the numbers in `why`.

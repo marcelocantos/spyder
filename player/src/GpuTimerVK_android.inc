@@ -7,10 +7,11 @@
 //   begin  vkCmdResetQueryPool in the frame's streaming-update command buffer
 //          (submitted first in the same vkQueueSubmit, outside any render
 //          pass), then a COLOR_ATTACHMENT_OUTPUT timestamp in the render
-//          command buffer after the frame's first pass began. That stage is
-//          the one sokol's submit waits at for the swapchain image, so the
+//          command buffer just before the frame's first pass begins (outside
+//          it: a tiler resolves in-pass stamps at the pass's end). That stage
+//          is the one sokol's submit waits at for the swapchain image, so the
 //          wait for the display to hand an image back is not counted as GPU
-//          work (a driver that writes the stamp later only shortens the span);
+//          work;
 //   end    a BOTTOM_OF_PIPE timestamp before sg_commit submits it.
 // Results are read a few frames later without waiting (a ring of slots).
 // The extra entry points resolve through vkGetInstanceProcAddr like the rest
@@ -82,6 +83,10 @@ static bool spyder_vkt_init(void) {
 __attribute__((visibility("default")))
 void spyder_vk_gpu_timer_begin(void) {
     if (s_vkt.cur >= 0 || !spyder_vkt_init()) return;
+    // Called just before the frame's first sg_begin_pass, which would
+    // acquire the frame's command buffers itself; acquiring them here first
+    // (idempotent) lets the stamp go in ahead of vkCmdBeginRendering.
+    _sg_vk_acquire_frame_command_buffers();
     if (!_sg.vk.frame.cmd_buf || !_sg.vk.frame.stream_cmd_buf) return;
     const int slot = (int)(s_vkt.next % SPYDER_VKT_SLOTS);
     if (s_vkt.state[slot] != 0) return;  // ring full: skip this frame

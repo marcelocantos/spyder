@@ -5,7 +5,7 @@
 // attribution (ge 🎯T220). SokolReplay calls the three hooks around each
 // replayed frame on the render thread:
 //
-//   passBegun()     after every sg_begin_pass (acts on the frame's first)
+//   passBegun()     before every sg_begin_pass (acts on the frame's first)
 //   beforeCommit()  after the frame's last sg_end_pass, before sg_commit
 //   afterCommit()   after sg_commit
 //
@@ -13,11 +13,12 @@
 //   Metal   the frame's own command buffer, GPUEndTime − GPUStartTime, read in
 //           its completion handler (SokolSurface_apple.mm owns sokol's IMPL).
 //   Vulkan  timestamp queries in sokol's frame command buffer: one at the
-//           COLOR_ATTACHMENT_OUTPUT stage after the first pass begins (the
-//           stage the submit waits at for the swapchain image, so the stamp
-//           is meant to land after that wait), one at BOTTOM_OF_PIPE before
-//           the submit (SokolBackendVK_android.c). A driver that writes the
-//           first stamp late shortens the span rather than lengthening it.
+//           COLOR_ATTACHMENT_OUTPUT stage just before the first pass begins
+//           (the stage the submit waits at for the swapchain image, so the
+//           stamp lands after that wait), one at BOTTOM_OF_PIPE before the
+//           submit (SokolBackendVK_android.c). Both stamps sit outside any
+//           render pass: a tiler resolves a stamp written inside a pass at
+//           the pass's end, which measured a whole frame as 0 ms.
 //   GLES3   GL_EXT_disjoint_timer_query TIME_ELAPSED around the same span,
 //           when the driver offers it (SokolBackendGLES_android.c).
 //   other   none: GPU time is reported n/a and the classifier relies on the
