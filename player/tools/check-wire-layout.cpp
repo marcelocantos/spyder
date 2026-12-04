@@ -60,6 +60,16 @@ int main() {
     CHECK(offsetof(BlobInventoryHeader, count) == 8);
     CHECK(sizeof(BlobResendHeader) == 12);
     CHECK(offsetof(BlobResendHeader, count) == 8);
+    // 🎯T219.4 in-app purchase on the glass.
+    CHECK(kStreamFeatIap == (1u << 7));
+    CHECK(kIapRequestMagic == 0x53503250u);     // "SP2P"
+    CHECK(kIapResultMagic == 0x53503270u);      // "SP2p"
+    CHECK(sizeof(IapRequest) == 20);
+    CHECK(offsetof(IapRequest, requestId) == 8);
+    CHECK(offsetof(IapRequest, headerBytes) == 18);
+    CHECK(sizeof(IapResult) == 20);
+    CHECK(offsetof(IapResult, requestId) == 8);
+    CHECK(offsetof(IapResult, headerBytes) == 16);
     CHECK(kBlobInventoryFinal == 1u);
     CHECK(kMaxInventoryHashesPerMessage == 65536u);
     CHECK(kMaxResendHashesPerMessage == 4096u);

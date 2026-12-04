@@ -39,6 +39,8 @@ constexpr uint32_t kFrameMetaMagic      = 0x53503246;  // "SP2F" — server → 
 constexpr uint32_t kPlayerCapsMagic     = 0x5350324B;  // "SP2K" — player → server: graphics/transport capability record (🎯T128.9.1)
 constexpr uint32_t kBlobInventoryMagic  = 0x53503248;  // "SP2H" — player → server: content hashes the player's durable cache holds (🎯T204.9)
 constexpr uint32_t kBlobResendMagic     = 0x53503252;  // "SP2R" — player → server: BlobRef misses to resend (🎯T204.9)
+constexpr uint32_t kIapRequestMagic     = 0x53503250;  // "SP2P" — server → primary glass: IAP buy / restore / cancel (🎯T219.4)
+constexpr uint32_t kIapResultMagic      = 0x53503270;  // "SP2p" — primary glass → server: IAP result for a request id (🎯T219.4)
 
 // 🎯T158: server → primary glass. The server owns AccelSynth and its arm
 // policy; the glass follows this signal for relative-mouse delivery only
@@ -71,6 +73,10 @@ struct FrameMeta {
 //      SP2R blob resend request (🎯T204.9). All gated on streamFeatures:
 //      a server never emits BlobEx to, nor expects SP2H/SP2R from, a player
 //      that did not advertise the matching bit.
+// v12 (pending integration): in-app purchase confirmed on the glass
+//      (🎯T219.4) — SP2P IapRequest (server → primary glass) and SP2p
+//      IapResult (glass → server), gated on kStreamFeatIap. A server never
+//      sends SP2P to a player without the bit; its ge::iap::buy fails instead.
 constexpr uint16_t kProtocolVersion = 11;
 constexpr size_t   kMaxMessageSize = 512 * 1024 * 1024;  // 512MB (matches ged/bridge.go)
 
@@ -120,6 +126,9 @@ constexpr uint32_t kStreamFeatBlobInventory   = 1u << 1;
 // Player sends SP2R on a BlobRef cache miss; the server forgets those hashes
 // and re-emits a cold frame (full bodies for the forgotten hashes).
 constexpr uint32_t kStreamFeatBlobResend      = 1u << 2;
+// 🎯T219.4: player shows a simulated purchase sheet for SP2P and answers
+// with SP2p. Without it the server's ge::iap::buy fails (never grants).
+constexpr uint32_t kStreamFeatIap             = 1u << 7;
 
 // v2 adds streamFeatures (🎯T204.9).
 constexpr uint16_t kPlayerCapsVersion = 2;
@@ -169,6 +178,59 @@ struct BlobResendHeader {
     uint16_t version = kBlobResendVersion;
     uint16_t _pad = 0;
     uint32_t count = 0;      // hashes following this header
+};
+
+// ── In-app purchase on the glass (🎯T219.4) ─────────────────────────
+//
+// SP2P (server → primary glass): IapRequest + idLen + titleLen + priceLen
+// UTF-8 bytes (no terminators), in that order, starting at headerBytes.
+//   Buy     — show a clearly labelled simulated purchase sheet (product id,
+//             title, price; Buy / Cancel) and answer with one SP2p.
+//   Restore — answer with SP2p status Restored listing the product ids this
+//             glass has bought for the game (no sheet).
+//   Cancel  — the server abandoned requestId: dismiss its sheet, no answer.
+// SP2p (glass → server): IapResult + reasonLen UTF-8 bytes, then `count`
+// restored ids, each a uint16 length + UTF-8 bytes. Readers skip to
+// headerBytes, so a later version may grow either header; a payload shorter
+// than its declared lengths is rejected.
+constexpr uint16_t kIapVersion = 1;
+constexpr uint8_t  kIapKindBuy     = 1;
+constexpr uint8_t  kIapKindRestore = 2;
+constexpr uint8_t  kIapKindCancel  = 3;
+// IapRequest.productType (mirrors ge::iap::Type; wire-stable).
+constexpr uint8_t  kIapProductNonConsumable = 0;
+constexpr uint8_t  kIapProductConsumable    = 1;
+constexpr uint8_t  kIapProductSubscription  = 2;
+// IapResult.status
+constexpr uint8_t  kIapStatusPurchased = 1;
+constexpr uint8_t  kIapStatusCancelled = 2;
+constexpr uint8_t  kIapStatusFailed    = 3;
+constexpr uint8_t  kIapStatusRestored  = 4;
+constexpr uint16_t kIapMaxString   = 1024;  // bytes per id / title / price / reason
+constexpr uint16_t kIapMaxRestored = 1024;  // ids per SP2p
+
+struct IapRequest {
+    uint32_t magic = kIapRequestMagic;
+    uint16_t version = kIapVersion;
+    uint8_t  kind = 0;          // kIapKind*
+    uint8_t  productType = 0;   // kIapProduct* (Buy only)
+    uint32_t requestId = 0;     // server-chosen; echoed by the SP2p answer
+    uint16_t idLen = 0;         // local product id (Buy only)
+    uint16_t titleLen = 0;
+    uint16_t priceLen = 0;      // pre-formatted with currency, e.g. "$0.99"
+    uint16_t headerBytes = 0;   // offset of the strings (sizeof at the sender)
+};
+
+struct IapResult {
+    uint32_t magic = kIapResultMagic;
+    uint16_t version = kIapVersion;
+    uint8_t  kind = 0;          // echoes the request's kIapKind*
+    uint8_t  status = 0;        // kIapStatus*
+    uint32_t requestId = 0;
+    uint16_t reasonLen = 0;     // Failed: why (UTF-8)
+    uint16_t count = 0;         // Restored: product ids following the reason
+    uint16_t headerBytes = 0;   // offset of the reason (sizeof at the sender)
+    uint16_t _pad = 0;
 };
 
 // SessionConfig.transport (server → player): selected rung after intersection.
@@ -309,5 +371,9 @@ static_assert(sizeof(BlobInventoryHeader) == 12, "SP2H header is 12 bytes");
 static_assert(sizeof(BlobResendHeader) == 12, "SP2R header is 12 bytes");
 static_assert(kBlobInventoryMagic == 0x53503248u, "SP2H");
 static_assert(kBlobResendMagic == 0x53503252u, "SP2R");
+static_assert(sizeof(IapRequest) == 20, "SP2P header is 20 bytes");
+static_assert(sizeof(IapResult) == 20, "SP2p header is 20 bytes");
+static_assert(kIapRequestMagic == 0x53503250u, "SP2P");
+static_assert(kIapResultMagic == 0x53503270u, "SP2p");
 
 } // namespace wire
