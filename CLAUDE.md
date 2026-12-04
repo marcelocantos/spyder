@@ -25,7 +25,7 @@ often fails; Android is supported via `adb`.
 - A bundled `ios` tunnel daemon (the go-ios CLI, spawned as a child
   process in `--userspace` mode) — provides the iOS-17+ RSD endpoint
   registry that the in-process iOS adapter queries
-- Stream relay, pairing, dashboard, and the **spyder player**
+- Stream relay, dashboard, and the **spyder player**
   (`player/` → `bin/player`) — stream glass for headless game servers.
   **Transport note (2026-07-19): H.264 is deprecated in place.** The
   command-stream transport (ge SP2S, ge 🎯T128) is the default on both
@@ -34,6 +34,11 @@ often fails; Android is supported via `adb`.
   never store-packaged, so removal buys little): do not extend it; new
   stream/glass work targets SP2S replay (see 🎯T106 for the browser
   glass). The relay is transport-opaque either way.
+- Pigeon pairing backend (`internal/pigeonback`): relay registration,
+  player bindings, the stream-server catalogue, and the fragmented wire
+  bridge onto the local relay
+- LAN reachability (`internal/lanprobe`): the Android beacon and the
+  Mac's ping, classified per direction
 
 ## What it does NOT own
 
@@ -158,6 +163,11 @@ it restarts.
 - **internal/inventory** — symbolic name resolution, JSON-backed
   (iOS / Android / desktop entries).
 - **internal/paths** — `~/.spyder/` path conventions.
+- **internal/pigeonback** — pigeon backend: pairing store, wire framing,
+  relay registration, and the bridge from a pigeon stream to the local
+  stream relay.
+- **internal/lanprobe** — Android LAN beacon, ping classification, and
+  Wi-Fi status parsing.
 
 ## Device Inventory Format
 
@@ -203,19 +213,24 @@ Instead, the laptop is the test runner and `TEST-REPORT.json` at the
 repo root is the attestation:
 
 - `scripts/test-report.sh` (invoked via `make test-report`) runs every
-  tier on a clean tree and writes `TEST-REPORT.json`. Tiers:
-  1. `go-unit` — `go test ./...`
-  2. `live` — `go test -run '_Live$' ./internal/device/...` (gated on
-     `SPYDER_LIVE_UDID=<udid>`; requires a paired iOS device and the
-     bundled `ios tunnel start --userspace` running, which spyder
-     spawns automatically)
+  tier on a clean tree and writes `TEST-REPORT.json`. Tiers in that
+  script: `go-unit`, `pigeon-relay` (`make pigeon-relay-test`),
+  `govulncheck` (skipped when the binary is absent), `player-wire` on
+  Darwin (`make check-wire`, which includes `check-blobstore`), `live`
+  (`SPYDER_LIVE_UDID`; requires a paired iOS device and the bundled
+  `ios tunnel start --userspace`, which spyder spawns automatically),
+  `live-sim` (`SPYDER_LIVE_SIM_RUNTIME`), `live-lan`
+  (`SPYDER_LIVE_ANDROID_SERIAL`; a pass is the healthy probe and the
+  one-way simulation), `live-lan-wifi` (also needs
+  `SPYDER_LIVE_WIFI_RECONNECT=1`; unset, the report says skipped),
+  `live-appraise`.
 - The report is an attestation — *the engineer ran these tests, here
   are the per-tier outcomes*. Keeping it up to date relative to the
-  code is the engineer's responsibility. There is no automated
-  freshness check (the previous SHA-based one was removed; a better
-  mechanism is TBD).
-- HIL tiers (`integration`, `device`) skip routinely; `overall:
-  partial` is acceptable.
+  code is the engineer's responsibility. A skipped suite yields
+  `overall: partial`. `make pre-release` runs
+  `scripts/check-test-report-fresh.sh`, which does not watch `player/`.
+- HIL tiers (`integration`, `device`) skip routinely; `overall: partial`
+  is acceptable.
 
 Before pushing to `master` or cutting a release: `TEST-REPORT.json`
 should reflect a recent run with `overall ∈ {pass, partial}`.
