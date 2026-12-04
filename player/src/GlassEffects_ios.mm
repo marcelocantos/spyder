@@ -151,4 +151,15 @@ bool reviewPrompt() {
     return true;
 }
 
+bool clipboardSet(const std::string& text) {
+    NSString* str = [NSString stringWithUTF8String:text.c_str()];
+    if (!str) return false;
+    // Local-only: Universal Clipboard would otherwise hand the glass's
+    // clipboard to the Mac streaming the game, the host this effect exists
+    // to keep out of it. The SDL main thread is the UIKit main thread.
+    [[UIPasteboard generalPasteboard] setItems:@[ @{ @"public.utf8-plain-text" : str } ]
+                                       options:@{ UIPasteboardOptionLocalOnly : @YES }];
+    return true;
+}
+
 } // namespace spyder::glassfx::platform
