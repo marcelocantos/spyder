@@ -160,7 +160,9 @@ difference of raw transits.
    the server's window and the glass's second are not aligned), or server
    sends blocked ≥ 30 % of its second. This comes before the server check:
    when fewer frames arrive than the server made, the link is the tighter
-   limit.
+   limit. Also `network-bound`: transit p90 rose above the baseline by
+   ≥ 2 × budget and by more than the server's longest frame gap, a backlog
+   that no server pause explains.
 4. `server-bound`: the server produced < 0.9 × target, or it stalled: its
    longest frame gap ≥ 4 × budget and the glass's longest present gap is at
    most that + 2 × budget. Failing that, `network-bound` if transit p90 rose

@@ -90,6 +90,10 @@ struct Verdict {
 //                         sends blocked ≥ 30 % of its second. Checked before
 //                         the server, because when fewer frames arrive than
 //                         the server made, the link is the tighter limit.
+//                         Also network-bound: transit p90 rose above the
+//                         baseline by ≥ 2 × budget and by more than the
+//                         server's longest frame gap (a backlog no server
+//                         pause explains).
 //  4. server-bound        the server itself produced < 0.9 × target, or it
 //                         stalled: its longest frame gap ≥ 4 × budget and
 //                         the glass's longest present gap is no more than
