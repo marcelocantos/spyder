@@ -71,6 +71,7 @@ struct Inputs {
     int shed = 0;                // packets applied without drawing (backlog cap)
     bool haveTransit = false;
     double transitExcessMs = 0.0; // p90 transit − the session's baseline transit
+    double presentIntervalMaxMs = 0.0; // reported in an unknown verdict's why
 };
 
 struct Verdict {
@@ -82,13 +83,14 @@ struct Verdict {
 //  1. healthy             presentFps ≥ 0.9 × target.
 //  2. player-render-bound the glass's own render work fills the frame:
 //                         renderCostMs ≥ 0.9 × budget, or busyFrac ≥ 0.8.
-//  3. server-bound        the server itself produced < 0.9 × target, and
-//                         wire sends took < 30 % of its second (so the
-//                         network was not holding it back).
-//  4. network-bound       frames were lost or late between server and glass:
+//  3. network-bound       frames were lost or held between server and glass:
 //                         arrivals < 0.85 × server rate, or server sends
-//                         blocked ≥ 30 % of its second, or transit p90 rose
-//                         ≥ 2 × budget above the session's baseline.
+//                         blocked ≥ 30 % of its second. Checked before the
+//                         server, because when fewer frames arrive than the
+//                         server made, the link is the tighter limit.
+//  4. server-bound        the server itself produced < 0.9 × target.
+//     network-bound       otherwise, if transit p90 rose ≥ 2 × budget above
+//                         the session's baseline (frames arrive, but late).
 //  5. no SP2Z (older server): arrivals with flat transit → server-bound
 //                         (cannot be told from a constant-rate link limit);
 //                         otherwise unknown.

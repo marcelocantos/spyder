@@ -442,8 +442,8 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
                     p.attachments = dp.attachments;
                     cx->inSwapchainPass = false;
                 }
+                perfgpu::passBegun();  // 🎯T220: GPU timer starts outside the pass
                 sg_begin_pass(&p);
-                perfgpu::passBegun();  // 🎯T220
                 cx->inAnyPass = true;
                 // When content aspect differs from swapchain (e.g. orientation-locked
                 // game on Android large screen), default swapchain viewport to the
