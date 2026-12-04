@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -201,7 +202,8 @@ type fakeAndroid struct {
 	mu       sync.Mutex
 	wifi     string
 	deliver  bool
-	beaconTo string // host address the beacon was sent to
+	listener *Beacon // when set, a datagram to any other port is not a beacon
+	beaconTo string  // host address the beacon was sent to
 	calls    []string
 }
 
@@ -224,9 +226,11 @@ func (f *fakeAndroid) adb(ctx context.Context, args ...string) ([]byte, error) {
 		}
 		f.mu.Lock()
 		f.beaconTo = m[2]
+		port := m[3]
+		listener := f.listener
 		f.mu.Unlock()
-		if f.deliver {
-			c, err := net.Dial("udp4", "127.0.0.1:"+m[3])
+		if f.deliver && (listener == nil || port == strconv.Itoa(listener.Port())) {
+			c, err := net.Dial("udp4", "127.0.0.1:"+port)
 			if err != nil {
 				return nil, err
 			}
@@ -256,7 +260,7 @@ func TestProbeAndroidClassifiesBothDirections(t *testing.T) {
 		{"dark", false, false, StateDark},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &fakeAndroid{wifi: s24WiFi, deliver: tc.deliver}
+			f := &fakeAndroid{wifi: s24WiFi, deliver: tc.deliver, listener: b}
 			var pinged string
 			p := &Prober{
 				Adb:       f.adb,
@@ -267,6 +271,9 @@ func TestProbeAndroidClassifiesBothDirections(t *testing.T) {
 			obs := p.ProbeAndroid(context.Background(), "RFCX20VKMAR", PlayerCursor{})
 			if obs.State != tc.want {
 				t.Fatalf("state %s, want %s (%s)", obs.State, tc.want, obs.Detail)
+			}
+			if tc.name == "healthy" && (obs.Detail != "" || obs.FromDevice != DirOK) {
+				t.Fatalf("healthy probe did not see the beacon: %s (%s)", obs.State, obs.Detail)
 			}
 			if pinged != "192.168.1.130" {
 				t.Errorf("pinged %q, want the device's Wi-Fi address", pinged)
@@ -291,6 +298,38 @@ func TestProbeAndroidClassifiesBothDirections(t *testing.T) {
 				t.Error("PlayerReadAt not set after a successful read")
 			}
 		})
+	}
+}
+
+// TestBeaconToUnboundPortIsNotHealthy is the case the healthy subtest
+// used to accept: the beacon command names the Mac, but the UDP port is
+// not the listener's, so the datagram never arrives. StateOK alone is
+// the firewall classification (ping answered, beacon lost).
+func TestBeaconToUnboundPortIsNotHealthy(t *testing.T) {
+	b, err := ListenBeacon()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	f := &fakeAndroid{wifi: s24WiFi, deliver: true, listener: b}
+	p := &Prober{
+		Adb: func(ctx context.Context, args ...string) ([]byte, error) {
+			if len(args) > 0 && strings.Contains(args[len(args)-1], "nc -u") {
+				args = append([]string{}, args...)
+				args[len(args)-1] = regexp.MustCompile(`nc -u (\S+) \d+`).ReplaceAllString(args[len(args)-1], "nc -u ${1} 1")
+			}
+			return f.adb(ctx, args...)
+		},
+		Beacon:    b,
+		Ping:      func(context.Context, string) bool { return true },
+		HostIPFor: func(net.IP) (net.IP, bool) { return net.ParseIP("192.168.1.217").To4(), true },
+	}
+	obs := p.ProbeAndroid(context.Background(), "RFCX20VKMAR", PlayerCursor{})
+	if f.beaconTo != "192.168.1.217" {
+		t.Fatalf("beacon command host %q, want the Mac's address", f.beaconTo)
+	}
+	if obs.Detail == "" || obs.FromDevice != DirOK || obs.State != StateOK {
+		t.Fatalf("unbound port should be ping-ok without a beacon, got %s from=%s detail=%q", obs.State, obs.FromDevice, obs.Detail)
 	}
 }
 
