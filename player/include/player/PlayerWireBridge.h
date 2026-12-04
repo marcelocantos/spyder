@@ -211,6 +211,15 @@ public:
     // sent SP2J does not understand SP2j.
     void sendTextEvent(uint8_t kind, const std::string& text, int32_t start, int32_t length);
 
+    // 🎯T219.4 SP2P purchase requests (raw payloads, oldest first) and the
+    // SP2p answer. Handled by PlayerIap.
+    bool pollIapRequests(std::vector<std::vector<uint8_t>>& out);
+    bool sendIapResult(const std::vector<uint8_t>& payload);
+
+    // Extra PlayerCapabilities.streamFeatures bits this glass's own
+    // subsystems support (OR-ed into every SP2K send).
+    void addStreamFeatures(uint32_t bits);
+
     // Stats for the frame log in the main loop.
     struct PumpStats {
         int framesThisTick = 0;

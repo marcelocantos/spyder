@@ -60,6 +60,8 @@ set(PLAYER_SOURCES
     ${PLAYER_ROOT}/src/PerfGpu.cpp
     ${PLAYER_ROOT}/src/GlassEffects.cpp
     ${PLAYER_ROOT}/src/GlassEffects_ios.mm
+    ${PLAYER_ROOT}/src/PlayerIap.cpp
+    ${PLAYER_ROOT}/src/IapSheet_ios.mm
     ${PLAYER_ROOT}/src/WebSocketClient.cpp
     ${PLAYER_ROOT}/src/VideoDecoder_apple.mm
     ${PLAYER_ROOT}/src/PlayerRender.cpp

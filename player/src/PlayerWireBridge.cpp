@@ -171,6 +171,11 @@ struct PlayerWireBridge::Impl {
     // 🎯T220 performance attribution (main thread).
     perf::PerfMeter* perf = nullptr;
 
+    // 🎯T219.4 SP2P payloads awaiting PlayerIap (pump → main loop).
+    std::mutex iapMutex;
+    std::vector<std::vector<uint8_t>> pendingIap;
+    uint32_t extraStreamFeatures = 0;
+
     // 🎯T154 SP2T: last server→player durable dump (pollSp2tSnapshot).
     std::mutex sp2tMutex;
     std::vector<uint8_t> pendingSp2t;
@@ -280,6 +285,7 @@ bool PlayerWireBridge::sendPlayerCapabilities(const wire::PlayerCapabilities& ca
     pc.streamFeatures |= wire::kStreamFeatTextInput;  // 🎯T219.3 SP2J / SP2j
     if (i_->blobStore) pc.streamFeatures |= wire::kStreamFeatBlobInventory;
     if (i_->onAudioPacket) pc.streamFeatures |= wire::kStreamFeatAudio;  // ge 🎯T218
+    pc.streamFeatures |= i_->extraStreamFeatures;
     wire::MessageHeader hdr{};
     hdr.magic = wire::kPlayerCapsMagic;
     hdr.length = sizeof(wire::PlayerCapabilities);
@@ -1003,6 +1009,12 @@ bool PlayerWireBridge::pump() {
                 i_->onAudioPacket(reinterpret_cast<const uint8_t*>(data.data()) +
                                       sizeof(wire::MessageHeader),
                                   data.size() - sizeof(wire::MessageHeader));
+        } else if (magic == wire::kIapRequestMagic) {
+            // 🎯T219.4 SP2P: purchase / restore / cancel for PlayerIap.
+            std::lock_guard<std::mutex> lock(i_->iapMutex);
+            i_->pendingIap.emplace_back(
+                data.begin() + static_cast<std::ptrdiff_t>(sizeof(wire::MessageHeader)),
+                data.end());
         } else if (magic == wire::kServerAssignedMagic) {
             SPDLOG_INFO("PlayerWireBridge: server assigned");
         } else if (magic == wire::kSessionEndMagic) {
@@ -1042,6 +1054,26 @@ bool PlayerWireBridge::pollSokolPackets(std::vector<SokolPacket>& out) {
 cmdstream::Cache* PlayerWireBridge::cmdCache() {
     return &i_->cmdCache;
 }
+
+bool PlayerWireBridge::pollIapRequests(std::vector<std::vector<uint8_t>>& out) {
+    std::lock_guard<std::mutex> lock(i_->iapMutex);
+    if (i_->pendingIap.empty()) return false;
+    out = std::move(i_->pendingIap);
+    i_->pendingIap.clear();
+    return true;
+}
+
+bool PlayerWireBridge::sendIapResult(const std::vector<uint8_t>& payload) {
+    if (!i_->conn || !i_->conn->isOpen()) return false;
+    wire::MessageHeader hdr{wire::kIapResultMagic, static_cast<uint32_t>(payload.size())};
+    std::vector<uint8_t> buf(sizeof(hdr) + payload.size());
+    std::memcpy(buf.data(), &hdr, sizeof(hdr));
+    std::memcpy(buf.data() + sizeof(hdr), payload.data(), payload.size());
+    i_->conn->sendBinary(buf.data(), buf.size());
+    return true;
+}
+
+void PlayerWireBridge::addStreamFeatures(uint32_t bits) { i_->extraStreamFeatures |= bits; }
 
 int PlayerWireBridge::pollArmState() {
     return i_->armPending.exchange(-1);

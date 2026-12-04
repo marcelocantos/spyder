@@ -137,6 +137,8 @@ add_library(main SHARED
     ${PLAYER_ROOT}/src/PerfOverlay_android.cpp
     ${PLAYER_ROOT}/src/GlassEffects.cpp
     ${PLAYER_ROOT}/src/GlassEffects_android.cpp
+    ${PLAYER_ROOT}/src/PlayerIap.cpp
+    ${PLAYER_ROOT}/src/IapSheet_android.cpp
     ${PLAYER_ROOT}/src/WebSocketClient.cpp
     ${PLAYER_ROOT}/src/PlayerRender.cpp
     ${PLAYER_ROOT}/src/CmdStream.cpp
