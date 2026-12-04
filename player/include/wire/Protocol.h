@@ -47,6 +47,8 @@ constexpr uint32_t kGlassEffectMagic      = 0x53503255;  // "SP2U" — server �
 constexpr uint32_t kGlassEffectReplyMagic = 0x53503275;  // "SP2u" — player → server: device effect reply (🎯T219.5)
 constexpr uint32_t kTextInputControlMagic = 0x5350324A;  // "SP2J" — server → player: text-input start/stop + area + keyboard hints (🎯T219.3)
 constexpr uint32_t kTextInputEventMagic   = 0x5350326A;  // "SP2j" — player → server: committed / composition text (🎯T219.3)
+constexpr uint32_t kIapRequestMagic     = 0x53503250;  // "SP2P" — server → primary glass: IAP buy / restore / cancel (🎯T219.4)
+constexpr uint32_t kIapResultMagic      = 0x53503270;  // "SP2p" — primary glass → server: IAP result for a request id (🎯T219.4)
 
 // 🎯T158: server → primary glass. The server owns AccelSynth and its arm
 // policy; the glass follows this signal for relative-mouse delivery only
@@ -103,6 +105,10 @@ struct FrameMeta {
 //      with cursor), gated on kStreamFeatTextInput: a server never sends SP2J
 //      to a player without the bit, and a player sends SP2j only after an
 //      SP2J has started text input.
+// v12 (pending integration): in-app purchase confirmed on the glass
+//      (🎯T219.4) — SP2P IapRequest (server → primary glass) and SP2p
+//      IapResult (glass → server), gated on kStreamFeatIap. A server never
+//      sends SP2P to a player without the bit; its ge::iap::buy fails instead.
 constexpr uint16_t kProtocolVersion = 11;
 constexpr size_t   kMaxMessageSize = 512 * 1024 * 1024;  // 512MB (matches ged/bridge.go)
 
@@ -171,6 +177,9 @@ constexpr uint32_t kStreamFeatGlassEffects    = 1u << 5;
 // as SP2j (🎯T219.3). SDL text events carry string pointers, so they never
 // ride SP2I.
 constexpr uint32_t kStreamFeatTextInput       = 1u << 6;
+// 🎯T219.4: player shows a simulated purchase sheet for SP2P and answers
+// with SP2p. Without it the server's ge::iap::buy fails (never grants).
+constexpr uint32_t kStreamFeatIap             = 1u << 7;
 
 // v2 adds streamFeatures (🎯T204.9).
 constexpr uint16_t kPlayerCapsVersion = 2;
@@ -458,6 +467,59 @@ struct TextInputEventHeader {
     int32_t  length = -1;         // editing: selection length, -1 = not set
 };
 
+// ── In-app purchase on the glass (🎯T219.4) ─────────────────────────
+//
+// SP2P (server → primary glass): IapRequest + idLen + titleLen + priceLen
+// UTF-8 bytes (no terminators), in that order, starting at headerBytes.
+//   Buy     — show a clearly labelled simulated purchase sheet (product id,
+//             title, price; Buy / Cancel) and answer with one SP2p.
+//   Restore — answer with SP2p status Restored listing the product ids this
+//             glass has bought for the game (no sheet).
+//   Cancel  — the server abandoned requestId: dismiss its sheet, no answer.
+// SP2p (glass → server): IapResult + reasonLen UTF-8 bytes, then `count`
+// restored ids, each a uint16 length + UTF-8 bytes. Readers skip to
+// headerBytes, so a later version may grow either header; a payload shorter
+// than its declared lengths is rejected.
+constexpr uint16_t kIapVersion = 1;
+constexpr uint8_t  kIapKindBuy     = 1;
+constexpr uint8_t  kIapKindRestore = 2;
+constexpr uint8_t  kIapKindCancel  = 3;
+// IapRequest.productType (mirrors ge::iap::Type; wire-stable).
+constexpr uint8_t  kIapProductNonConsumable = 0;
+constexpr uint8_t  kIapProductConsumable    = 1;
+constexpr uint8_t  kIapProductSubscription  = 2;
+// IapResult.status
+constexpr uint8_t  kIapStatusPurchased = 1;
+constexpr uint8_t  kIapStatusCancelled = 2;
+constexpr uint8_t  kIapStatusFailed    = 3;
+constexpr uint8_t  kIapStatusRestored  = 4;
+constexpr uint16_t kIapMaxString   = 1024;  // bytes per id / title / price / reason
+constexpr uint16_t kIapMaxRestored = 1024;  // ids per SP2p
+
+struct IapRequest {
+    uint32_t magic = kIapRequestMagic;
+    uint16_t version = kIapVersion;
+    uint8_t  kind = 0;          // kIapKind*
+    uint8_t  productType = 0;   // kIapProduct* (Buy only)
+    uint32_t requestId = 0;     // server-chosen; echoed by the SP2p answer
+    uint16_t idLen = 0;         // local product id (Buy only)
+    uint16_t titleLen = 0;
+    uint16_t priceLen = 0;      // pre-formatted with currency, e.g. "$0.99"
+    uint16_t headerBytes = 0;   // offset of the strings (sizeof at the sender)
+};
+
+struct IapResult {
+    uint32_t magic = kIapResultMagic;
+    uint16_t version = kIapVersion;
+    uint8_t  kind = 0;          // echoes the request's kIapKind*
+    uint8_t  status = 0;        // kIapStatus*
+    uint32_t requestId = 0;
+    uint16_t reasonLen = 0;     // Failed: why (UTF-8)
+    uint16_t count = 0;         // Restored: product ids following the reason
+    uint16_t headerBytes = 0;   // offset of the reason (sizeof at the sender)
+    uint16_t _pad = 0;
+};
+
 // SessionConfig.transport (server → player): selected rung after intersection.
 constexpr uint8_t kTransportH264          = 0;
 constexpr uint8_t kTransportCommandStream = 1;
@@ -624,5 +686,9 @@ static_assert(sizeof(TextInputControl) == 32, "SP2J v1 is 32 bytes");
 static_assert(sizeof(TextInputEventHeader) == 20, "SP2j v1 header is 20 bytes");
 static_assert(kTextInputControlMagic == 0x5350324Au, "SP2J");
 static_assert(kTextInputEventMagic == 0x5350326Au, "SP2j");
+static_assert(sizeof(IapRequest) == 20, "SP2P header is 20 bytes");
+static_assert(sizeof(IapResult) == 20, "SP2p header is 20 bytes");
+static_assert(kIapRequestMagic == 0x53503250u, "SP2P");
+static_assert(kIapResultMagic == 0x53503270u, "SP2p");
 
 } // namespace wire
