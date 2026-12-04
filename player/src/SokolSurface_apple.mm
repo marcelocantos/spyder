@@ -279,3 +279,6 @@ void SokolSurface::captureNextFrame(CaptureSink sink) {
 }
 
 } // namespace spyder
+
+// 🎯T220 GPU frame time (needs this TU's sokol IMPL state).
+#include "GpuTimerMetal_apple.inc"

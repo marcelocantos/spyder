@@ -4,6 +4,7 @@
 #include <player/PlayerWireBridge.h>
 #include <player/BlobStore.h>
 #include <player/CmdStream.h>
+#include <player/PerfMeter.h>
 #include <player/VideoDecoder.h>
 #include <player/WebSocketClient.h>
 #include <player/svg.h>   // rasterizeSvgToPixels (CPU; no GPU on player)
@@ -77,6 +78,19 @@ struct AVCCParser {
     bool hasParams() const { return !sps.empty() && !pps.empty(); }
 };
 
+// 🎯T220 when the message recvBinary just returned arrived: the transport's
+// reader-thread stamp (pigeon) or now (read straight off the socket).
+void perfArrival(const WsConnection& conn, uint64_t& steadyUs, uint64_t& unixUs) {
+    using namespace std::chrono;
+    const uint64_t nowSteady = static_cast<uint64_t>(
+        duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count());
+    const uint64_t nowUnix = static_cast<uint64_t>(
+        duration_cast<microseconds>(system_clock::now().time_since_epoch()).count());
+    const uint64_t stamped = conn.lastRecvSteadyUs();
+    steadyUs = (stamped != 0 && stamped <= nowSteady) ? stamped : nowSteady;
+    unixUs = nowUnix - (nowSteady - steadyUs);
+}
+
 } // namespace
 
 struct PlayerWireBridge::Impl {
@@ -130,6 +144,9 @@ struct PlayerWireBridge::Impl {
     static constexpr size_t kCmdQueueTarget = 2;
     static constexpr size_t kCmdQueueMax = 6;
     std::function<void(const wire::SessionConfig&)> onSessionConfigUpdate;
+
+    // 🎯T220 performance attribution (main thread).
+    perf::PerfMeter* perf = nullptr;
 
     // 🎯T154 SP2T: last server→player durable dump (pollSp2tSnapshot).
     std::mutex sp2tMutex;
@@ -213,6 +230,7 @@ bool PlayerWireBridge::sendPlayerCapabilities(const wire::PlayerCapabilities& ca
     // 🎯T204.9: this codec decodes BlobEx/BlobChunkEx and sends SP2R on a
     // miss; the inventory needs a durable store.
     pc.streamFeatures |= wire::kStreamFeatCompressedBlobs | wire::kStreamFeatBlobResend;
+    pc.streamFeatures |= wire::kStreamFeatPerfReport;  // 🎯T220
     if (i_->blobStore) pc.streamFeatures |= wire::kStreamFeatBlobInventory;
     wire::MessageHeader hdr{};
     hdr.magic = wire::kPlayerCapsMagic;
@@ -354,6 +372,8 @@ bool PlayerWireBridge::pump() {
         std::vector<char> data;
         if (!i_->conn->recvBinary(data) || data.size() < 8) break;
         pumpBytes += data.size();
+        uint64_t arrivalSteadyUs = 0, arrivalUnixUs = 0;  // 🎯T220
+        perfArrival(*i_->conn, arrivalSteadyUs, arrivalUnixUs);
 
         uint32_t magic = 0;
         std::memcpy(&magic, data.data(), 4);
@@ -525,6 +545,8 @@ bool PlayerWireBridge::pump() {
                     SokolPacket pkt;
                     pkt.seq = peekSeq;
                     pkt.serverUs = (i_->metaSeq == peekSeq) ? i_->metaServerUs : 0;
+                    pkt.arrivalSteadyUs = arrivalSteadyUs;
+                    if (i_->perf) i_->perf->onArrival(arrivalUnixUs, data.size(), pkt.serverUs);
                     pkt.payload.assign(payload, payload + length);
                     {
                         std::lock_guard<std::mutex> lock(i_->frameMutex);
@@ -832,6 +854,8 @@ bool PlayerWireBridge::pump() {
                 ctx.building.seq = ctx.frameSeq;
                 if (i_->metaSeq == ctx.frameSeq)
                     ctx.building.serverUs = i_->metaServerUs;
+                if (i_->perf)  // 🎯T220
+                    i_->perf->onArrival(arrivalUnixUs, data.size(), ctx.building.serverUs);
                 // Divert image uploads to the append-only channel FIRST —
                 // frames may be dropped from the pacing queue under
                 // pressure, and uploads must never be dropped with them.
@@ -885,6 +909,14 @@ bool PlayerWireBridge::pump() {
             std::memcpy(&fm, data.data() + sizeof(wire::MessageHeader), sizeof(fm));
             i_->metaSeq = fm.seq;
             i_->metaServerUs = fm.serverUs;
+        } else if (magic == wire::kPerfReportMagic &&
+                   data.size() >= sizeof(wire::MessageHeader) + 8) {
+            // 🎯T220 SP2Z: the server's production window (+ clock echo).
+            wire::PerfReport rep{};
+            std::memcpy(&rep, data.data() + sizeof(wire::MessageHeader),
+                        std::min(data.size() - sizeof(wire::MessageHeader), sizeof(rep)));
+            if (rep.magic == wire::kPerfReportMagic && rep.version != 0 && i_->perf)
+                i_->perf->onServerReport(rep, arrivalUnixUs, arrivalSteadyUs);
         } else if (magic == wire::kSessionConfigMagic &&
                    data.size() >= sizeof(wire::MessageHeader) + sizeof(wire::SessionConfig)) {
             wire::SessionConfig sc{};
@@ -965,6 +997,22 @@ bool PlayerWireBridge::pollCmdFrame(CmdDisplayFrame& out) {
     i_->pendingImages.clear();
     i_->pendingCmdReady = !i_->cmdQueue.empty();
     return true;
+}
+
+void PlayerWireBridge::setPerfMeter(perf::PerfMeter* meter) { i_->perf = meter; }
+
+void PlayerWireBridge::sendPerfPing() {
+    // Only a server that has sent SP2Z understands SP2z (🎯T220 gating).
+    if (!i_->perf || !i_->perf->serverSeen() || !i_->conn || !i_->conn->isOpen()) return;
+    wire::PerfPing ping{};
+    ping.playerUs = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+    wire::MessageHeader hdr{wire::kPerfPingMagic, static_cast<uint32_t>(sizeof(ping))};
+    std::vector<uint8_t> m(sizeof(hdr) + sizeof(ping));
+    std::memcpy(m.data(), &hdr, sizeof(hdr));
+    std::memcpy(m.data() + sizeof(hdr), &ping, sizeof(ping));
+    i_->conn->sendBinary(m.data(), m.size());
 }
 
 PlayerWireBridge::PumpStats PlayerWireBridge::lastPumpStats() const {

@@ -75,6 +75,7 @@ public class PlayerActivity extends SDLActivity {
             // Development relays with a self-signed certificate only.
             sPigeonInsecure = truthy(intent.getStringExtra("pigeon_insecure"));
         }
+        PerfOverlay.readExtras(this, intent);  // ge 🎯T220 perf_* extras → env
         sAppContext = getApplicationContext();
         super.onCreate(savedInstanceState);
         getWindow().getDecorView().setOnApplyWindowInsetsListener((v, ins) -> {

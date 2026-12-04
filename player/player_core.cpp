@@ -8,6 +8,7 @@
 
 #include "player_core.h"
 #include "src/InputScript.h"
+#include "src/PerfSession.h"
 #include <optional>
 #include "player_orientation.h"
 
@@ -120,6 +121,7 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
         if (!opts.keepSdl) SDL_Quit();
         return 1;
     }
+    spyder::PerfSession perfSession(wire);  // 🎯T220
     SPDLOG_INFO("SessionConfig: sensors={:#x} orientation={} transport={} flags={:#x}",
                 cfg.sensors, cfg.orientation, cfg.transport, cfg.flags);
 
@@ -577,8 +579,13 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
             }
             uint32_t presSeq = 0;
             const uint64_t lastServerUs = sokolBacklog[take - 1].serverUs;
+            const uint64_t perfArrival = sokolBacklog[take - 1].arrivalSteadyUs;  // 🎯T220
+            const uint64_t perfStart = spyder::perfSteadyNowUs();
             const bool presentedNow =
                 render.replaySokolPackets(wire.cmdCache(), views, presSeq);
+            perfSession.onSokolReplay(perfArrival, perfStart, static_cast<int>(take - 1),
+                                      presentedNow, render.lastReplayTiming(),
+                                      spyder::perfSteadyNowUs());
             sokolBacklog.erase(sokolBacklog.begin(),
                                sokolBacklog.begin() + static_cast<std::ptrdiff_t>(take));
             if (presentedNow) {
@@ -610,17 +617,20 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
                 render.drawCmdSpriteRun(d);
             }
             render.endCmdFrame();
+            perfSession.onOtherPresent(spyder::perfSteadyNowUs());  // 🎯T220
             frameCount++;
             got = true;
             presentedCmd = true;
             fpsWindowFrames++;
         } else if (wire.pollFrame(decodedFrame)) {
             render.updateVideoTexture(decodedFrame.view());
+            perfSession.onOtherPresent(spyder::perfSteadyNowUs());  // 🎯T220
             frameCount++;
             got = true;
             fpsWindowFrames++;
         }
         (void)got;
+        perfSession.tick(spyder::perfSteadyNowUs());  // 🎯T220 GPU times, pings
         const uint64_t tUp1 = SDL_GetPerformanceCounter();
 
         spyder::PlayerRender::RenderStats rs{};
@@ -685,11 +695,14 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
 #ifdef __EMSCRIPTEN__
             spyder_browser_note_fps(fps, fpsWindowCmdstream ? 1 : 0);
 #endif
+            // 🎯T220: the second's attribution rides on the same line.
+            const std::string perfLine = perfSession.roll(
+                winSec, spyder::perfSteadyNowUs(), render.window());
             SPDLOG_INFO("PlayerFPS: {:.1f} fps over {:.2f}s ({} frames) "
-                        "cmdstream={} last_wire={}B last_seq={}",
+                        "cmdstream={} last_wire={}B last_seq={} {}",
                         fps, winSec, fpsWindowFrames,
                         fpsWindowCmdstream ? 1 : 0,
-                        fpsWindowLastWire, fpsWindowLastSeq);
+                        fpsWindowLastWire, fpsWindowLastSeq, perfLine);
             fpsWindowStart = now;
             fpsWindowFrames = 0;
             fpsWindowCmdstream = false;

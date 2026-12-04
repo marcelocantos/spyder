@@ -67,6 +67,9 @@ CXX_SRC = \
 	$(PLAYER_ROOT)/src/SecretStore_file.cpp \
 	$(PLAYER_ROOT)/src/PlayerRender.cpp \
 	$(PLAYER_ROOT)/src/PlayerWireBridge.cpp \
+	$(PLAYER_ROOT)/src/PerfMeter.cpp \
+	$(PLAYER_ROOT)/src/PerfSession.cpp \
+	$(PLAYER_ROOT)/src/PerfGpu.cpp \
 	$(PLAYER_ROOT)/src/WebSocketClient.cpp \
 	$(PLAYER_ROOT)/src/CmdStream.cpp \
 	$(PLAYER_ROOT)/src/BlobStore.cpp \
@@ -131,7 +134,7 @@ MM_OBJ  = $(patsubst $(PLAYER_ROOT)/%.mm,$(BUILD_DIR)/%.o,$(MM_SRC))
 C_OBJ   = $(patsubst $(PLAYER_ROOT)/%.c,$(BUILD_DIR)/%.o,$(C_SRC))
 OBJS    = $(CXX_OBJ) $(MM_OBJ) $(C_OBJ) $(PIGEON_OBJ)
 
-.PHONY: all player clean check-wire check-blobstore web check-wire-web
+.PHONY: all player clean check-wire check-blobstore check-perf web check-wire-web
 
 all: player
 
@@ -154,6 +157,8 @@ WEB_CXX_SRC = \
 	$(PLAYER_ROOT)/player_core.cpp \
 	$(PLAYER_ROOT)/src/PlayerRender.cpp \
 	$(PLAYER_ROOT)/src/PlayerWireBridge.cpp \
+	$(PLAYER_ROOT)/src/PerfMeter.cpp \
+	$(PLAYER_ROOT)/src/PerfSession.cpp \
 	$(PLAYER_ROOT)/src/WebSocketClient_web.cpp \
 	$(PLAYER_ROOT)/src/VideoDecoder_web.cpp \
 	$(PLAYER_ROOT)/src/FontLoader_web.cpp \
@@ -236,6 +241,14 @@ check-wire: tools/check-wire-layout.cpp include/wire/Protocol.h
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(DEFS) tools/check-wire-layout.cpp -o $(BUILD_DIR)/check-wire-layout
 	$(BUILD_DIR)/check-wire-layout
+
+# Stream performance attribution oracle (ge 🎯T220): classifier, clock
+# offset, per-second accumulator. Pure logic; no SDL or GPU.
+check-perf: tools/check-perf.cpp src/PerfMeter.cpp include/player/PerfMeter.h include/wire/Protocol.h
+	@mkdir -p $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(DEFS) tools/check-perf.cpp src/PerfMeter.cpp \
+	    -o $(BUILD_DIR)/check-perf
+	$(BUILD_DIR)/check-perf
 
 # Blob codec + durable cache oracle (ge 🎯T204.9 / 🎯T128.5).
 check-blobstore: tools/check-blobstore.cpp src/BlobStore.cpp src/CmdStream.cpp \

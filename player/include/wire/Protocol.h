@@ -39,6 +39,8 @@ constexpr uint32_t kFrameMetaMagic      = 0x53503246;  // "SP2F" — server → 
 constexpr uint32_t kPlayerCapsMagic     = 0x5350324B;  // "SP2K" — player → server: graphics/transport capability record (🎯T128.9.1)
 constexpr uint32_t kBlobInventoryMagic  = 0x53503248;  // "SP2H" — player → server: content hashes the player's durable cache holds (🎯T204.9)
 constexpr uint32_t kBlobResendMagic     = 0x53503252;  // "SP2R" — player → server: BlobRef misses to resend (🎯T204.9)
+constexpr uint32_t kPerfReportMagic     = 0x5350325A;  // "SP2Z" — server → player: per-second production stats + clock echo (🎯T220)
+constexpr uint32_t kPerfPingMagic       = 0x5350327A;  // "SP2z" — player → server: clock-offset probe (🎯T220)
 
 // 🎯T158: server → primary glass. The server owns AccelSynth and its arm
 // policy; the glass follows this signal for relative-mouse delivery only
@@ -71,6 +73,11 @@ struct FrameMeta {
 //      SP2R blob resend request (🎯T204.9). All gated on streamFeatures:
 //      a server never emits BlobEx to, nor expects SP2H/SP2R from, a player
 //      that did not advertise the matching bit.
+// v12 (pending integration): stream performance attribution (🎯T220).
+//      SP2Z PerfReport (server → player, ~1 Hz and in reply to SP2z) and
+//      SP2z PerfPing (player → server). Gated on kStreamFeatPerfReport: the
+//      server sends SP2Z only to a wire whose SP2K advertised the bit, and
+//      the player pings only after it has received an SP2Z.
 constexpr uint16_t kProtocolVersion = 11;
 constexpr size_t   kMaxMessageSize = 512 * 1024 * 1024;  // 512MB (matches ged/bridge.go)
 
@@ -120,6 +127,9 @@ constexpr uint32_t kStreamFeatBlobInventory   = 1u << 1;
 // Player sends SP2R on a BlobRef cache miss; the server forgets those hashes
 // and re-emits a cold frame (full bodies for the forgotten hashes).
 constexpr uint32_t kStreamFeatBlobResend      = 1u << 2;
+// Player wants SP2Z PerfReport records and answers them with SP2z pings
+// (🎯T220). Bit 8: bits 3..7 are reserved for sibling v12 features.
+constexpr uint32_t kStreamFeatPerfReport      = 1u << 8;
 
 // v2 adds streamFeatures (🎯T204.9).
 constexpr uint16_t kPlayerCapsVersion = 2;
@@ -169,6 +179,53 @@ struct BlobResendHeader {
     uint16_t version = kBlobResendVersion;
     uint16_t _pad = 0;
     uint32_t count = 0;      // hashes following this header
+};
+
+// ── Stream performance attribution (🎯T220) ──────────────────────────
+//
+// SP2Z (server → player): the server's own production over its last
+// completed window (about one second), so the glass can tell a slow server
+// from a slow network or a slow player. Sent once per window to every wire
+// that advertised kStreamFeatPerfReport, and again straight after each SP2z
+// ping with the echo fields filled (kPerfReportEcho), which gives the player
+// an NTP-style clock-offset sample: with t0 = echoPlayerUs, t1 =
+// serverRecvUs, t2 = serverSendUs and t3 = the player's arrival time,
+// offset(server - player) = ((t1 - t0) + (t2 - t3)) / 2 and
+// rtt = (t3 - t0) - (t2 - t1); the offset error is at most rtt / 2.
+// All absolute times are unix-epoch microseconds (system clock), the same
+// clock as FrameMeta.serverUs. Durations are microseconds. Readers tolerate
+// short or older payloads: missing trailing fields read as 0.
+constexpr uint16_t kPerfReportVersion = 1;
+constexpr uint16_t kPerfReportEcho = 1u << 0;  // echo* / serverRecvUs valid
+
+struct PerfReport {
+    uint32_t magic = kPerfReportMagic;
+    uint16_t version = kPerfReportVersion;
+    uint16_t flags = 0;            // kPerfReport*
+    uint64_t echoPlayerUs = 0;     // SP2z.playerUs being answered (t0)
+    uint64_t serverRecvUs = 0;     // server clock when that ping was read (t1)
+    uint64_t serverSendUs = 0;     // server clock when this record was sent (t2)
+    uint32_t windowUs = 0;         // length of the production window below
+    uint32_t framesProduced = 0;   // frames emitted in the window
+    uint32_t produceUsAvg = 0;     // frame begin → payload serialised (render + capture)
+    uint32_t produceUsMax = 0;
+    uint32_t sendUsAvg = 0;        // time blocked writing a frame to the wire
+    uint32_t sendUsMax = 0;
+    uint32_t intervalUsMax = 0;    // longest gap between successive frame begins
+    uint32_t bytesAvg = 0;         // wire bytes per frame (SP2F + SP2S)
+    uint32_t lastSeq = 0;          // seq of the window's last frame
+    uint32_t throttleUs = 0;       // deliberate per-frame delay (GE_PERF_THROTTLE_MS)
+};
+
+// SP2z (player → server): clock-offset probe. The server answers at once
+// with an SP2Z carrying kPerfReportEcho.
+constexpr uint16_t kPerfPingVersion = 1;
+
+struct PerfPing {
+    uint32_t magic = kPerfPingMagic;
+    uint16_t version = kPerfPingVersion;
+    uint16_t _pad = 0;
+    uint64_t playerUs = 0;         // player clock at send (unix epoch µs)
 };
 
 // SessionConfig.transport (server → player): selected rung after intersection.
@@ -309,5 +366,9 @@ static_assert(sizeof(BlobInventoryHeader) == 12, "SP2H header is 12 bytes");
 static_assert(sizeof(BlobResendHeader) == 12, "SP2R header is 12 bytes");
 static_assert(kBlobInventoryMagic == 0x53503248u, "SP2H");
 static_assert(kBlobResendMagic == 0x53503252u, "SP2R");
+static_assert(kPerfReportMagic == 0x5350325Au, "SP2Z");
+static_assert(kPerfPingMagic == 0x5350327Au, "SP2z");
+static_assert(sizeof(PerfReport) == 72, "SP2Z v1 is 72 bytes");
+static_assert(sizeof(PerfPing) == 16, "SP2z v1 is 16 bytes");
 
 } // namespace wire

@@ -22,3 +22,6 @@ const spyder_sg_api* spyder_sokol_bind_gles(void) {
 #include "spyder_sokol_fill.inc"    // _a->sg_X = sg_X;  (this .so's hidden impl)
     return &a;
 }
+
+// 🎯T220 GPU frame time (GL timer queries on this context).
+#include "GpuTimerGLES_android.inc"

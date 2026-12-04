@@ -151,6 +151,8 @@ public:
         auto& m = queue_.front();
         out.assign(m.begin(), m.end());
         queue_.pop_front();
+        lastArrivalUs_ = arrivals_.empty() ? 0 : arrivals_.front();  // 🎯T220
+        if (!arrivals_.empty()) arrivals_.pop_front();
         return true;
     }
 
@@ -160,6 +162,7 @@ public:
         std::lock_guard<std::mutex> lk(mu_);
         return !(closed_ || readerDone_) || !queue_.empty();
     }
+    uint64_t lastRecvSteadyUs() const override { return lastArrivalUs_; }
     size_t available() override {
         std::lock_guard<std::mutex> lk(mu_);
         return queue_.size();
@@ -218,6 +221,9 @@ private:
             {
                 std::lock_guard<std::mutex> lk(mu_);
                 queue_.emplace_back(msg.begin(), msg.end());
+                arrivals_.push_back(static_cast<uint64_t>(  // 🎯T220
+                    std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch()).count()));
             }
             cv_.notify_all();
         }
@@ -236,6 +242,8 @@ private:
     mutable std::mutex mu_;
     std::condition_variable cv_;
     std::deque<std::vector<uint8_t>> queue_;
+    std::deque<uint64_t> arrivals_;  // 🎯T220 reader-thread arrival per message
+    uint64_t lastArrivalUs_ = 0;     // of the message recvBinary last returned
     bool readerDone_ = false;
 };
 

@@ -22,6 +22,10 @@ public:
     virtual size_t available() = 0;  // TCP bytes available (nonzero = frame ready)
     virtual void setSendTimeout(int ms) { (void)ms; }
     virtual void setRecvTimeout(int ms) { (void)ms; }
+    // 🎯T220: steady-clock µs at which the message the last recvBinary
+    // returned arrived, for transports that queue messages in a reader
+    // thread (pigeon). 0 = unknown (read straight off the socket: now).
+    virtual uint64_t lastRecvSteadyUs() const { return 0; }
 };
 
 // Connect to a WebSocket endpoint as a client. Returns null on failure.

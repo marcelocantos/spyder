@@ -29,6 +29,7 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
@@ -51,6 +52,7 @@ struct PlayerRender::Impl {
     std::unique_ptr<SokolVideoQuad> videoQuad;
     bool usingSokol = false;
 #endif
+    ReplayTiming replayTiming;  // 🎯T220
 
     // 🎯T128 cmdstream sprite textures (image_id → SDL_Texture RGBA).
     std::unordered_map<uint32_t, SDL_Texture*> cmdTextures;
@@ -212,6 +214,10 @@ PlayerRender::~PlayerRender() {
 }
 
 SDL_Window* PlayerRender::window() const { return i_->window; }
+
+PlayerRender::ReplayTiming PlayerRender::lastReplayTiming() const {
+    return i_->replayTiming;
+}
 
 // 🎯T158: relative-mouse delivery follows the SERVER's arm state (SP2A) —
 // the authority that owns AccelSynth — never a glass-side approximation of
@@ -515,8 +521,18 @@ bool PlayerRender::replaySokolPackets(cmdstream::Cache* cache,
         i_->sokolReplay = std::make_unique<SokolReplay>(cache);
     }
 
+    // 🎯T220 replay timing breakdown (PerfMeter).
+    using PerfClock = std::chrono::steady_clock;
+    auto msSince = [](PerfClock::time_point t) {
+        return std::chrono::duration<double, std::milli>(PerfClock::now() - t).count();
+    };
+    i_->replayTiming = {};
+    const auto tAcq = PerfClock::now();
     sg_swapchain sc{};
-    if (!i_->sokolSurface->acquireSwapchain(sc)) {
+    const bool acquired = i_->sokolSurface->acquireSwapchain(sc);
+    i_->replayTiming.acquireMs = msSince(tAcq);
+    const auto tReplay = PerfClock::now();
+    if (!acquired) {
         // No drawable (backgrounded, surface lost, swapchain rebuilding). Still
         // apply the resource ops so later frames find every buffer, image and
         // pipeline the server made meanwhile.
@@ -591,7 +607,10 @@ bool PlayerRender::replaySokolPackets(cmdstream::Cache* cache,
     if (!presented) {
         i_->sokolSurface->captureNextFrame(nullptr);
     }
+    i_->replayTiming.replayMs = msSince(tReplay);
+    const auto tPresent = PerfClock::now();
     i_->sokolSurface->presentFrame(presented);
+    i_->replayTiming.presentMs = msSince(tPresent);
     return presented;
 #else
     (void)cache; (void)packets; (void)outPresentedSeq;
