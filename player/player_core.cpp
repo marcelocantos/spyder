@@ -14,6 +14,7 @@
 #include "src/MotionStream.h"
 
 #include <player/FrameLog.h>
+#include <player/GlassEffects.h>
 #include <player/PlayerRender.h>
 #include <player/PlayerWireBridge.h>
 #include <player/StreamAudio.h>
@@ -545,6 +546,7 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
             setEnd(PlayerOptions::End::WireClosed);
             break;
         }
+        spyder::glassfx::service(wire, opts.headless);  // 🎯T219.2/.5 SP2U
         // 🎯T154 SP2T: server→player durable push (stream / detach). Write
         // to the per-game file; web serializes syncfs without render stalls.
         {

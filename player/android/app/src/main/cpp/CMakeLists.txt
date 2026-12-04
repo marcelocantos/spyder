@@ -135,6 +135,8 @@ add_library(main SHARED
     ${PLAYER_ROOT}/src/PerfGpu.cpp
     ${PLAYER_ROOT}/src/GpuTimer_android.cpp
     ${PLAYER_ROOT}/src/PerfOverlay_android.cpp
+    ${PLAYER_ROOT}/src/GlassEffects.cpp
+    ${PLAYER_ROOT}/src/GlassEffects_android.cpp
     ${PLAYER_ROOT}/src/WebSocketClient.cpp
     ${PLAYER_ROOT}/src/PlayerRender.cpp
     ${PLAYER_ROOT}/src/CmdStream.cpp

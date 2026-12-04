@@ -58,6 +58,8 @@ set(PLAYER_SOURCES
     ${PLAYER_ROOT}/src/PerfMeter.cpp
     ${PLAYER_ROOT}/src/PerfSession.cpp
     ${PLAYER_ROOT}/src/PerfGpu.cpp
+    ${PLAYER_ROOT}/src/GlassEffects.cpp
+    ${PLAYER_ROOT}/src/GlassEffects_ios.mm
     ${PLAYER_ROOT}/src/WebSocketClient.cpp
     ${PLAYER_ROOT}/src/VideoDecoder_apple.mm
     ${PLAYER_ROOT}/src/PlayerRender.cpp
@@ -195,6 +197,7 @@ function(add_player_variant target_name bundle_id info_plist xcassets_dir)
         "-framework MobileCoreServices"
         "-framework CFNetwork"
         "-framework CoreBluetooth"
+        "-framework StoreKit"  # 🎯T219.5 glass review prompt
         "-lobjc"
     )
 

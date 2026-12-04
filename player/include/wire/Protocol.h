@@ -43,6 +43,8 @@ constexpr uint32_t kPerfReportMagic     = 0x5350325A;  // "SP2Z" — server → 
 constexpr uint32_t kPerfPingMagic       = 0x5350327A;  // "SP2z" — player → server: clock-offset probe (🎯T220)
 constexpr uint32_t kAudioMagic          = 0x5350324F;  // "SP2O" — server → player: game audio stream (🎯T218)
 constexpr uint32_t kMotionSampleMagic   = 0x53503251;  // "SP2Q" — player → server: gyroscope / attitude sample (🎯T219.1)
+constexpr uint32_t kGlassEffectMagic      = 0x53503255;  // "SP2U" — server → player: device effect request (🎯T219.2/.5)
+constexpr uint32_t kGlassEffectReplyMagic = 0x53503275;  // "SP2u" — player → server: device effect reply (🎯T219.5)
 
 // 🎯T158: server → primary glass. The server owns AccelSynth and its arm
 // policy; the glass follows this signal for relative-mouse delivery only
@@ -89,6 +91,10 @@ struct FrameMeta {
 //      that advertises kStreamFeatMotion sends SP2Q MotionSample at that rate
 //      while the server asked for gyro or attitude; the server ignores SP2Q
 //      from a player that did not advertise the bit.
+// v12 (pending integration): glass effects (🎯T219.2 / 🎯T219.5). SP2U
+//      server → player device-effect requests (haptic, open-url, share,
+//      clipboard set / get, review prompt) and SP2u player → server
+//      replies (clipboard text), gated on kStreamFeatGlassEffects.
 constexpr uint16_t kProtocolVersion = 11;
 constexpr size_t   kMaxMessageSize = 512 * 1024 * 1024;  // 512MB (matches ged/bridge.go)
 
@@ -148,6 +154,11 @@ constexpr uint32_t kStreamFeatAudio           = 1u << 3;
 // 🎯T219.1: player sends SP2Q MotionSample (gyroscope rate + fused attitude)
 // when SessionConfig.sensors asks for kSensorGyroscope or kSensorAttitude.
 constexpr uint32_t kStreamFeatMotion          = 1u << 4;
+// Player performs SP2U glass effects (haptics, open-url, share, clipboard,
+// review prompt) on its own device and answers clipboard reads with SP2u
+// (🎯T219.2 / 🎯T219.5). A server never sends SP2U to a player without it;
+// the effect is dropped there, never performed on the server host.
+constexpr uint32_t kStreamFeatGlassEffects    = 1u << 5;
 
 // v2 adds streamFeatures (🎯T204.9).
 constexpr uint16_t kPlayerCapsVersion = 2;
@@ -318,6 +329,71 @@ struct MotionSample {
     uint32_t _reserved = 0;
 };
 
+// ── Glass effects (🎯T219.2 / 🎯T219.5) ──────────────────────────────
+//
+// SP2U (server → player): one fire-and-forget device effect for the glass.
+// Payload = GlassEffect + textLen UTF-8 bytes + urlLen UTF-8 bytes. Strings
+// start at headerBytes, so a newer peer may grow the header; a reader needs
+// at least the v1 header (24 bytes) and ignores unknown kinds.
+//   haptic         style = kGlassHaptic*; no strings
+//   open-url       url
+//   share          text and/or url (share sheet / chooser on the glass)
+//   clipboard-set  text
+//   clipboard-get  requestId != 0; the player answers with SP2u
+//   review-prompt  no strings (store review sheet, or a labelled stand-in)
+// SP2u (player → server): GlassEffectReply + textLen UTF-8 bytes. Only
+// clipboard-get is answered today; status says whether text is meaningful.
+constexpr uint16_t kGlassEffectVersion = 1;
+constexpr uint16_t kGlassEffectReplyVersion = 1;
+constexpr uint32_t kMaxGlassEffectTextBytes = 1024 * 1024;  // per string
+
+// GlassEffect.kind (wire-stable; never renumber).
+constexpr uint8_t kGlassEffectHaptic       = 1;
+constexpr uint8_t kGlassEffectOpenUrl      = 2;
+constexpr uint8_t kGlassEffectShare        = 3;
+constexpr uint8_t kGlassEffectClipboardSet = 4;
+constexpr uint8_t kGlassEffectClipboardGet = 5;
+constexpr uint8_t kGlassEffectReviewPrompt = 6;
+
+// GlassEffect.style for kGlassEffectHaptic (wire-stable; never renumber).
+constexpr uint8_t kGlassHapticImpactLight   = 1;
+constexpr uint8_t kGlassHapticImpactMedium  = 2;
+constexpr uint8_t kGlassHapticImpactHeavy   = 3;
+constexpr uint8_t kGlassHapticImpactSoft    = 4;
+constexpr uint8_t kGlassHapticImpactRigid   = 5;
+constexpr uint8_t kGlassHapticNotifySuccess = 6;
+constexpr uint8_t kGlassHapticNotifyWarning = 7;
+constexpr uint8_t kGlassHapticNotifyError   = 8;
+constexpr uint8_t kGlassHapticSelection     = 9;
+
+// GlassEffectReply.status.
+constexpr uint8_t kGlassReplyOk          = 0;  // text is the glass's clipboard
+constexpr uint8_t kGlassReplyEmpty       = 1;  // glass clipboard holds no text
+constexpr uint8_t kGlassReplyUnavailable = 2;  // glass could not read it
+
+struct GlassEffect {
+    uint32_t magic = kGlassEffectMagic;
+    uint16_t version = kGlassEffectVersion;
+    uint16_t headerBytes = 24;  // strings start here (sizeof v1 header)
+    uint8_t  kind = 0;          // kGlassEffect*
+    uint8_t  style = 0;         // kGlassHaptic* for haptics, else 0
+    uint16_t _pad = 0;
+    uint32_t requestId = 0;     // non-zero when a reply is expected
+    uint32_t textLen = 0;       // UTF-8 bytes of text after the header
+    uint32_t urlLen = 0;        // UTF-8 bytes of url after the text
+};
+
+struct GlassEffectReply {
+    uint32_t magic = kGlassEffectReplyMagic;
+    uint16_t version = kGlassEffectReplyVersion;
+    uint16_t headerBytes = 20;  // text starts here (sizeof v1 header)
+    uint8_t  kind = 0;          // the request's kGlassEffect*
+    uint8_t  status = 0;        // kGlassReply*
+    uint16_t _pad = 0;
+    uint32_t requestId = 0;     // echoes GlassEffect.requestId
+    uint32_t textLen = 0;       // UTF-8 bytes of text after the header
+};
+
 // SessionConfig.transport (server → player): selected rung after intersection.
 constexpr uint8_t kTransportH264          = 0;
 constexpr uint8_t kTransportCommandStream = 1;
@@ -476,5 +552,9 @@ static_assert(sizeof(AudioStreamConfig) == 12, "SP2O config record is 12 bytes")
 static_assert(kMotionSampleMagic == 0x53503251u, "SP2Q");
 static_assert(sizeof(MotionSample) == 48, "SP2Q v1 is 48 bytes");
 static_assert(sizeof(SessionConfig) == 12, "SP2C v12 is 12 bytes");
+static_assert(kGlassEffectMagic == 0x53503255u, "SP2U");
+static_assert(kGlassEffectReplyMagic == 0x53503275u, "SP2u");
+static_assert(sizeof(GlassEffect) == 24, "SP2U v1 header is 24 bytes");
+static_assert(sizeof(GlassEffectReply) == 20, "SP2u v1 header is 20 bytes");
 
 } // namespace wire
