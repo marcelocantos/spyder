@@ -112,6 +112,14 @@ Verdict classify(const Inputs& in) {
             return v;
         };
         if (lost || pushedBack) return network();
+        // A backlog longer than any pause the server took sits between
+        // server and glass: the glass is not waiting on the server, even if
+        // the server slowed (a server blocked on a congested wire outside
+        // its frame sends reports a low rate with little send time).
+        if (in.haveTransit &&
+            in.transitExcessMs >= std::max(kTransitExcessBudgets * budgetMs,
+                                           in.serverIntervalMaxMs))
+            return network();
         if (in.serverFps < kServerSlowFrac * target) {
             v.label = Label::ServerBound;
             v.why = fmt::format("server produced {:.0f} fps (sends {:.0f}% of its time)",

@@ -111,8 +111,19 @@ int main() {
         in.serverFps = 7.7;
         in.arrivedFps = 6;
         in.presentFps = 6;
+        in.serverIntervalMaxMs = 140;
         in.transitExcessMs = 60;
         CHECK(classify(in).label == Label::ServerBound);
+        // A server blocked on a congested wire outside its frame sends: low
+        // rate, little send time, but an 8 s backlog no server pause explains.
+        in = base();
+        in.serverFps = 1.8;
+        in.serverSendFrac = 0.0;
+        in.serverIntervalMaxMs = 847;
+        in.arrivedFps = 23.6;
+        in.presentFps = 13.8;
+        in.transitExcessMs = 8357;
+        CHECK(classify(in).label == Label::NetworkBound);
         // A loaded server: 60 fps on average but a 101 ms stall, which
         // matches the glass's 92 ms hole; transit rose too, but the stall
         // explains the missing presents.
