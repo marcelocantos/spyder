@@ -41,10 +41,11 @@
   .app .badge { color: var(--accent2); font-size: 10px; }
   .empty { padding: 16px; color: var(--dim); }
   .main { flex: 1; display: flex; flex-direction: column; overflow: hidden; min-width: 0; }
+  /* On a narrow screen the tab strip scrolls sideways rather than the page. */
   .tabs { display: flex; gap: 2px; padding: 8px 12px 0; background: var(--panel);
-          border-bottom: 1px solid var(--line); }
+          border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
   .tab { padding: 7px 16px; cursor: pointer; color: var(--dim); border-radius: 6px 6px 0 0;
-         display: inline-flex; align-items: center; gap: 6px; }
+         display: inline-flex; align-items: center; gap: 6px; flex: none; white-space: nowrap; }
   .tab:hover { color: var(--fg); }
   .tab.sel { color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-bottom: none; }
   .tab-count { display: inline-flex; align-items: center; justify-content: center;
@@ -100,6 +101,14 @@
   .muted { color: var(--dim); }
   label.tog { display: inline-flex; align-items: center; gap: 4px; color: var(--dim); font-size: 12px; }
   .batt-wrap { width: 100%; overflow: hidden; }
+  .net-wrap { width: 100%; overflow-x: auto; }
+  #net-table td { white-space: nowrap; }
+  #net-table tr.net-main td { border-bottom: none; }
+  #net-table td.net-detail { white-space: normal; color: var(--dim); font-size: 12px; padding-top: 0; }
+  .net-state { font-weight: 600; }
+  .net-state.ok { color: var(--accent2); }
+  .net-state.one_way, .net-state.dark { color: var(--err); }
+  .net-state.no_wifi, .net-state.off_lan, .net-state.unknown { color: var(--warn); }
   #batt-chart { width: 100%; height: 420px; background: var(--panel); border: 1px solid var(--line);
                 border-radius: 8px; display: block; overflow: hidden; }
   #batt-chart .series { fill: none; stroke-width: 2.25; stroke-linejoin: round; stroke-linecap: round; }
@@ -249,6 +258,7 @@
       <div class="tab" data-tab="state">State</div>
       <div class="tab" data-tab="stream">Stream</div>
       <div class="tab" data-tab="battery">Battery</div>
+      <div class="tab" data-tab="network">Network</div>
       <div class="tab" data-tab="verify">Verify<span id="verify-badge" class="tab-count hidden" aria-live="polite">0</span></div>
     </div>
     <div class="content">
@@ -308,6 +318,24 @@
         </div>
         <div class="batt-wrap">
           <svg id="batt-chart" viewBox="0 0 800 420" preserveAspectRatio="none" role="img" aria-label="Battery charge over time"></svg>
+        </div>
+      </div>
+
+      <div id="tab-network" class="tabpane hidden">
+        <div class="row">
+          <h2 style="margin:0">Network</h2>
+          <button class="sm" id="net-refresh">Probe now</button>
+          <span class="muted" id="net-stat"></span>
+        </div>
+        <p class="muted">Wi-Fi reachability between this Mac and each USB-attached Android device, probed every
+          minute. <b>one way</b>: the device reaches the Mac but the Mac's frames to it are lost, so pigeon falls back
+          to the relay. Reconnect toggles the device's Wi-Fi; it is refused while someone else holds the device.</p>
+        <div class="net-wrap">
+          <table id="net-table">
+            <thead><tr><th>Device</th><th>State</th><th>Mac → device</th><th>Device → Mac</th><th>Wi-Fi</th>
+              <th>BSSID</th><th>Player sessions</th><th>Since</th><th></th></tr></thead>
+            <tbody id="net-body"><tr><td colspan="9" class="muted">Loading…</td></tr></tbody>
+          </table>
         </div>
       </div>
 
@@ -413,24 +441,38 @@ function selectApp(id) {
 }
 
 // ---- tabs -----------------------------------------------------------------
+// On a narrow screen the tab strip scrolls; keep the selected tab in view,
+// also when the window is resized or rotated.
+function keepTabInView() {
+  const t = document.querySelector(".tab.sel");
+  if (!t) return;
+  const strip = t.parentElement;
+  const left = t.offsetLeft - strip.offsetLeft, right = left + t.offsetWidth;
+  if (right > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = right - strip.clientWidth + 12;
+  else if (left < strip.scrollLeft) strip.scrollLeft = Math.max(0, left - 12);
+}
+window.addEventListener("resize", keepTabInView);
+
 function showTab(tab, force) {
-  if (tab !== "stream" && tab !== "battery" && tab !== "verify" && !sel) return;
+  if (tab !== "stream" && tab !== "battery" && tab !== "network" && tab !== "verify" && !sel) return;
   curTab = tab;
   for (const t of document.querySelectorAll(".tab")) t.classList.toggle("sel", t.dataset.tab === tab);
+  keepTabInView();
   for (const p of document.querySelectorAll(".tabpane")) p.classList.add("hidden");
   $("tab-" + tab).classList.remove("hidden");
   $("none").classList.add("hidden");
   const shot = document.querySelector(".shotpanel");
-  if (shot) shot.classList.toggle("hidden", tab === "battery" || tab === "verify");
+  if (shot) shot.classList.toggle("hidden", tab === "battery" || tab === "network" || tab === "verify");
   stopLogPoll();
   stopBattPoll();
+  stopNetPoll();
   if (tab === "verify") stopShotPoll();
   else if (sel) startShotPoll();
-  if (tab === "battery") {
-    if (location.hash !== "#battery") history.replaceState(null, "", "#battery");
+  if (tab === "battery" || tab === "network") {
+    if (location.hash !== "#" + tab) history.replaceState(null, "", "#" + tab);
   } else if (tab === "verify") {
     if (!location.hash.startsWith("#verify")) history.replaceState(null, "", "#verify");
-  } else if (location.hash === "#battery" || location.hash.startsWith("#verify")) {
+  } else if (location.hash === "#battery" || location.hash === "#network" || location.hash.startsWith("#verify")) {
     history.replaceState(null, "", location.pathname + location.search);
   }
   if (tab === "tweaks") loadTweaks();
@@ -438,6 +480,7 @@ function showTab(tab, force) {
   else if (tab === "state") loadSlices();
   else if (tab === "stream") loadStreamServers();
   else if (tab === "battery") startBattPoll(true);
+  else if (tab === "network") startNetPoll();
 }
 for (const t of document.querySelectorAll(".tab")) t.onclick = () => showTab(t.dataset.tab);
 
@@ -751,6 +794,87 @@ const BATT_WIN = {
   "24h": { since: "-24h",  bucket: 300, ms: 24 * 3600 * 1000 },
   "7d":  { since: "-168h", bucket: 900, ms: 168 * 3600 * 1000 },
 };
+// ---- network (🎯T260) ----------------------------------------------------
+// Wi-Fi reachability from the `lan` field of each devices row; Probe now
+// runs lan_check, Reconnect runs wifi_reconnect.
+let netTimer = null;
+const NET_STATE_LABEL = {ok: "ok", one_way: "one way", dark: "dark", no_wifi: "no Wi-Fi", off_lan: "other network", unknown: "unknown"};
+function stopNetPoll() { if (netTimer) { clearInterval(netTimer); netTimer = null; } }
+function startNetPoll() {
+  loadNetwork();
+  stopNetPoll();
+  netTimer = setInterval(() => { if (curTab === "network") loadNetwork(); }, 15000);
+}
+function netAgo(iso) {
+  const t = Date.parse(iso);
+  if (!t) return "";
+  const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+  if (s < 90) return s + " s ago";
+  if (s < 5400) return Math.round(s / 60) + " min ago";
+  return Math.round(s / 3600) + " h ago";
+}
+function renderNetwork(devs) {
+  const rows = devs.filter(d => d.platform === "android" || d.lan);
+  if (!rows.length) {
+    $("net-body").innerHTML = `<tr><td colspan="9" class="muted">No Android devices attached.</td></tr>`;
+    return;
+  }
+  $("net-body").innerHTML = rows.map(d => {
+    const l = d.lan;
+    const name = esc(d.alias || d.name || d.uuid);
+    if (!l) return `<tr><td>${name}</td><td class="muted" colspan="8">not probed yet</td></tr>`;
+    const w = l.wifi || {};
+    const wifi = [w.ssid, w.band, w.frequency_mhz ? w.frequency_mhz + " MHz" : "", w.rssi ? w.rssi + " dBm" : ""].filter(Boolean).join(" · ");
+    const p = l.player_paths;
+    const player = p ? `${p.lan} LAN / ${p.relay} relay${p.lan_dial_failed ? ` (${p.lan_dial_failed} LAN dial failed)` : ""}` : "—";
+    // The detail sentence gets its own line under the row: as a column it
+    // pushed the table off the right edge.
+    return `<tr data-device="${esc(d.uuid)}" class="${l.detail ? "net-main" : ""}">
+      <td>${name}</td>
+      <td><span class="net-state ${esc(l.state)}">${esc(NET_STATE_LABEL[l.state] || l.state)}</span></td>
+      <td>${esc(l.to_device)}</td><td>${esc(l.from_device)}</td>
+      <td>${esc(wifi || "—")}</td><td class="name">${esc(w.bssid || "—")}</td>
+      <td>${esc(player)}</td>
+      <td title="checked ${esc(netAgo(l.checked_at))}">${esc(netAgo(l.since))}</td>
+      <td><button class="sm net-reconnect" data-device="${esc(d.uuid)}" data-name="${name}">Reconnect</button></td></tr>${
+      l.detail ? `<tr data-detail-for="${esc(d.uuid)}"><td></td><td class="net-detail" colspan="8">${esc(l.detail)}</td></tr>` : ""}`;
+  }).join("");
+  for (const b of document.querySelectorAll(".net-reconnect")) b.onclick = () => netReconnect(b.dataset.device, b.dataset.name, b);
+}
+async function loadNetwork() {
+  $("net-stat").textContent = "loading…";
+  try {
+    const body = await callTool("devices", {platform: "all"});
+    renderNetwork(Array.isArray(body) ? body : (body.devices || []));
+    $("net-stat").textContent = "";
+  } catch (e) {
+    $("net-stat").textContent = e.message;
+  }
+}
+async function netProbeNow() {
+  $("net-stat").textContent = "probing…";
+  try {
+    await callTool("lan_check", {});
+  } catch (e) {
+    toast(e.message, true);
+  }
+  await loadNetwork();
+}
+async function netReconnect(id, name, btn) {
+  if (!confirm(`Toggle Wi-Fi on ${name}? It drops off Wi-Fi for a few seconds.`)) return;
+  btn.disabled = true;
+  btn.textContent = "Reconnecting…";
+  try {
+    const r = await callTool("wifi_reconnect", {device: id});
+    if (r.error) toast(`${name}: ${r.error}`, true);
+    else toast(`${name}: ${(r.after && NET_STATE_LABEL[r.after.state]) || "reconnected"}`);
+  } catch (e) {
+    toast(e.message, true);
+  }
+  await loadNetwork();
+}
+$("net-refresh").onclick = netProbeNow;
+
 function stopBattPoll() { if (battTimer) { clearInterval(battTimer); battTimer = null; } }
 function startBattPoll(sampleNow) {
   loadBattery(!!sampleNow);
@@ -1685,6 +1809,7 @@ document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") $("verif
 startVerifyWS();
 if (location.hash.startsWith("#verify")) showTab("verify");
 else if (location.hash === "#battery") showTab("battery");
+else if (location.hash === "#network") showTab("network");
 window.addEventListener("hashchange", () => {
   if (location.hash.startsWith("#verify")) {
     showTab("verify");
@@ -1694,6 +1819,7 @@ window.addEventListener("hashchange", () => {
       else maybeOpenHashRun();
     }
   } else if (location.hash === "#battery") showTab("battery");
+  else if (location.hash === "#network") showTab("network");
 });
 </script>
 </body>

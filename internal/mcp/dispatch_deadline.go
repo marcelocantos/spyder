@@ -72,6 +72,9 @@ var toolDeadlineByName = func() map[string]func() time.Duration {
 	// ceiling maxExecDuration). FastRead (15s) was killing multi-step
 	// device recipes that correctly request 60–120s budgets.
 	add(func() time.Duration { return maxExecDuration + 5*time.Second }, "app_exec", "run_script", "list_scripts")
+	// lan_check probes up to lanProbeParallel devices at a time;
+	// wifi_reconnect waits for Wi-Fi to come back, then probes (🎯T260).
+	add(func() time.Duration { return 90 * time.Second }, "lan_check", "wifi_reconnect")
 	add(func() time.Duration { return DeadlineFastRead },
 		"devices", "resolve", "device_state", "battery_history", "list_apps", "is_running",
 		"notify_when_connected", "notifications", "notification_cancel",

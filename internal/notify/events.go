@@ -45,6 +45,7 @@ func EventTypes() []EventType {
 		{"health.changed", "Entity health state changed", []string{"kind", "name", "layer", "from", "state"}},
 		{"power.changed", "Device drain trend changed: ok, at_risk, critical or recharging (🎯T194.3)", []string{"device", "device_id", "from", "state", "level", "reason"}},
 		{"power.health", "Device power health changed: locked_secure, not_powered, hot, draining or ok", []string{"device", "device_id", "from", "state", "issues"}},
+		{"lan.reachability", "Device Wi-Fi reachability changed: ok, one_way (the Mac's frames to the device are lost), dark, no_wifi, off_lan or unknown, with the BSSID and band before and after (🎯T260)", []string{"device", "device_id", "from", "state", "to_device", "from_device", "ssid", "bssid", "band", "frequency_mhz", "rssi", "ip", "prev_bssid", "prev_band", "prev_frequency_mhz", "prev_rssi", "detail"}},
 		{"power.stepped_in", "spyder stopped apps on a device about to run flat (🎯T194.3) or idle (🎯T194.2)", []string{"device", "device_id", "reason", "stopped", "errors"}},
 		{"adb.server_restarted", "The adb server went away and spyder restarted it (🎯T194.5)", []string{"down_ms", "reverses", "evidence", "error"}},
 		{"verify.started", "Verification workflow started", []string{"run_id", "workflow", "owner", "device"}},

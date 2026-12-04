@@ -182,6 +182,12 @@ type Handler struct {
 	trends     map[string]*device.PowerTrend
 	lastHealth map[string]string
 
+	// lan is the Wi-Fi reachability probe (🎯T260). Nil until
+	// StartLANProbe opens its beacon listener. Its own lock, so device
+	// listings can read it whatever else they hold.
+	lanMu sync.Mutex
+	lan   *lanState
+
 	// reverses are the adb reverse mappings spyder made for app
 	// channels, restored after an adb server restart (🎯T194.5).
 	reverseMu sync.Mutex
@@ -924,6 +930,8 @@ func (h *Handler) contextHandlers() map[string]contextToolFunc {
 		"sim_inventory":      h.handleSimInventoryContext,
 		"sim_prune":          h.handleSimPruneContext,
 		"sim_prune_runtimes": h.handleSimPruneRuntimesContext,
+		"lan_check":          h.handleLANCheck,
+		"wifi_reconnect":     h.handleWiFiReconnect,
 		"deploy_app": func(ctx context.Context, args map[string]any) (*mcpgo.CallToolResult, error) {
 			return h.deployAppContext(ctx, args, false)
 		},
@@ -947,18 +955,24 @@ func (h *Handler) toolHandlers() map[string]toolFunc {
 		"resolve":                h.handleResolve,
 		"device_state":           h.handleDeviceState,
 		"battery_history":        h.handleBatteryHistory,
-		"screenshot":             h.handleScreenshot,
-		"list_apps":              h.handleListApps,
-		"launch_app":             h.handleLaunchApp,
-		"terminate_app":          h.handleTerminateApp,
-		"install_app":            h.handleInstallApp,
-		"uninstall_app":          h.handleUninstallApp,
-		"deploy_app":             h.handleDeployApp,
-		"launch_player":          h.handleLaunchPlayer,
-		"reserve":                h.handleReserve,
-		"release":                h.handleRelease,
-		"renew":                  h.handleRenew,
-		"reservations":           h.handleReservations,
+		"lan_check": func(args map[string]any) (*mcpgo.CallToolResult, error) {
+			return h.handleLANCheck(context.Background(), args)
+		},
+		"wifi_reconnect": func(args map[string]any) (*mcpgo.CallToolResult, error) {
+			return h.handleWiFiReconnect(context.Background(), args)
+		},
+		"screenshot":    h.handleScreenshot,
+		"list_apps":     h.handleListApps,
+		"launch_app":    h.handleLaunchApp,
+		"terminate_app": h.handleTerminateApp,
+		"install_app":   h.handleInstallApp,
+		"uninstall_app": h.handleUninstallApp,
+		"deploy_app":    h.handleDeployApp,
+		"launch_player": h.handleLaunchPlayer,
+		"reserve":       h.handleReserve,
+		"release":       h.handleRelease,
+		"renew":         h.handleRenew,
+		"reservations":  h.handleReservations,
 		// --- pigeon player binding (🎯T93.2) ---
 		"pair_player":    h.handlePairPlayer,
 		"pair_status":    h.handlePairStatus,
@@ -1157,6 +1171,21 @@ func allBaseDefinitions() []mcpgo.Tool {
 			),
 		),
 
+		mcpgo.NewTool("lan_check",
+			mcpgo.WithDescription("Probe Wi-Fi reachability between the Mac and USB-attached Android devices now (🎯T260). The daemon also probes every minute and shows the result as `lan` on devices rows and device_state. Mac to device: the Mac pings the device's Wi-Fi address. Device to Mac: the device sends a UDP beacon spyder counts. state is ok, one_way (the device reaches the Mac but the Mac's frames to it are lost: run wifi_reconnect), dark, no_wifi, off_lan or unknown, with ssid, bssid, band, frequency and rssi, and player_paths counting the spyder player's pigeon sessions on the LAN path against the relay. A state changes only after two probes agree; a change publishes lan.reachability. Read-only; not subject to reservations."),
+			mcpgo.WithString("device",
+				mcpgo.Description("Optional Android alias or serial; omit to probe every USB-attached Android device."),
+			),
+		),
+		mcpgo.NewTool("wifi_reconnect",
+			mcpgo.WithDescription("Toggle an Android device's Wi-Fi off and on (`svc wifi disable`, then `enable`), wait up to 30 s for it to have an address again, and probe its LAN reachability (🎯T260). Clears a one_way state, where a mesh access point holds stale state for the device. Never runs automatically. Strictly enforced: rejects if the device is reserved by a different owner. Returns {device, wifi, before?, after?, error?}."),
+			mcpgo.WithString("device", mcpgo.Required(),
+				mcpgo.Description("Android alias or serial."),
+			),
+			mcpgo.WithString("owner",
+				mcpgo.Description("Reservation owner, when the device is reserved."),
+			),
+		),
 		mcpgo.NewTool("battery_history",
 			mcpgo.WithDescription("Fleet battery charge history for connected iOS/Android devices (🎯T137). The daemon samples every minute into ~/.spyder/battery/. Read-only; not subject to reservations. Returns {since, until, bucket_s?, samples, latest}."),
 			mcpgo.WithString("since",

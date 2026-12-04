@@ -115,6 +115,17 @@ ensure_session(device=l["udid"], path="/path/to/App.app", owner="me")
 sim_release(lease_id=l["id"], owner="me")
 emit(sim_leases())   # leases + booted simulators nobody leases (uptime_s)
 
+# Wi-Fi reachability (Android, 🎯T260). Each devices row carries "lan",
+# probed every minute: state ok, one_way (the device reaches the Mac but
+# the Mac's frames to it are lost; pigeon falls back to the relay), dark,
+# no_wifi, off_lan; with ssid/bssid/band/rssi and player_paths. A change
+# publishes the lan.reachability event.
+emit(lan_check())                 # probe every Android device now
+emit(lan_check(device="S24"))
+# one_way is cleared by toggling the device's Wi-Fi. Only when asked;
+# refused if someone else holds the device.
+emit(wifi_reconnect(device="S24", owner="me"))
+
 # allowlisted OS setting (Android). iOS fails closed: not supported.
 device_setting(device="S24", key="refresh_rate", value="60")
 device_setting(device="S24", key="refresh_rate", restore=True)`,

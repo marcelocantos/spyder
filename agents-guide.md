@@ -603,6 +603,8 @@ Arguments below are shown in keyword-call form. A `?` suffix means optional.
 | `devices(platform?)` | List connected iOS + Android devices, annotated with inventory alias. iOS-17+ devices visible to USBMux but whose RSD tunnel hasn't settled yet appear with `tunnel_pending: true` (🎯T84) — they show up rather than disappearing during the settling window, but DTX-backed tools (screenshot, launch_app, …) may fail with a clear "tunnel not ready" error until the flag clears. USB-attached physical phones/tablets also carry `usb_speed` (IOKit negotiated Device Speed: `"480 Mb/s"`, `"5 Gb/s"`, `"10 Gb/s"`), `usb_ceiling` (highest speed observed for that serial), and `usb_anomaly` (true only when live < ceiling) (🎯T131 / 🎯T131.1). Wireless ADB, iOS Wi-Fi, simulators, emulators, and desktop omit those fields. | `platform` filter: `ios`, `android`, or `all` (default). |
 | `resolve(name?, selector?)` | Symbolic name → structured `Entry` with all known IDs. Exactly one of `name` (alias / raw UUID) or `selector` (JSON predicate, same grammar as `reserve`). | Unknown raw inputs are echoed back classified. With `selector`, returns the entry of the first matching live device. |
 | `device_state(device)` | Battery level, charging, extra native battery keys (`battery` map), thermal state, foreground app, and `power`: source (`ac`/`usb`/`wireless`/`dock`/`external`/`none`), status (`charging`/`discharging`/`not_charging`/`full`), `temperature_c`, `current_ma` (iOS), Android `wakefulness`/`stay_on`, lock fields (`keyguard_showing`, `device_locked`, `credential_set`), Android network fields (`airplane_mode`, `wifi_on`, `default_network` = `wifi`/`cellular`/…/`none`, `network_validated`) and `power_health`: `locked_secure`, `not_powered`, `offline` (no default network, or one Android has not validated), `hot` (≥ 40 °C), `draining` (powered but discharging) or `ok`, with `issues` naming each problem (🎯T194.1), and `trend`, the drain projection (see "Lab power policy"). | 2-second TTL cache. Thermal is currently a note on iOS 17.4+ (MobileGestalt deprecated). iOS extras come from lockdown + diagnostics IORegistry (`InstantAmperage`, capacities, cycle count). Android extras are the full `dumpsys battery` key set. iOS `device_locked` is the automation supervisor's last lock read (shown only when under 2 min old). `devices` rows carry the battery sampler's latest `power` (under 3 min old). |
+| `lan_check(device?)` | Probe Wi-Fi reachability between the Mac and USB-attached Android devices now (🎯T260); returns one row per device. The daemon also probes every minute, and `devices` rows and `device_state` carry the result as `lan`. See "Wi-Fi reachability". | Read-only. iOS is 🎯T260.1 and is refused with that reference. |
+| `wifi_reconnect(device, owner?)` | Toggle an Android device's Wi-Fi off and on (`svc wifi disable`, then `enable`), wait up to 30 s for an address, and probe again. Returns `{device, wifi, before?, after?, error?}`. | Never automatic. Reservation-gated: refused when another owner holds the device. |
 | `battery_history(since?, until?, device?, bucket_s?, sample?)` | Fleet charge history the daemon records every minute for connected iOS/Android devices (🎯T137). Returns `{since, until, bucket_s?, samples, latest}`. Each sample may include `details` (greedy native dump). | Default window `-24h`..now. `sample=True` takes a live tick first. Dashboard: `/dashboard#battery`. Desktop hosts are not sampled. |
 | `verify(workflow?, workflow_path?, cwd?, params?, answers?, wait?, validate_only?, allow_waive?, defer_human_gates?, review_deferred?, owner?)` | Run a product-neutral verification workflow YAML on the daemon-wide DAG scheduler (🎯T138). Step kinds: `shell`, `spyder_script` (in-process `app_exec`), `model` (Claudia-selected task), `human_gate`. | `wait=True` (default) blocks until the run ends. `defer_human_gates` completes automation without asking the owner and returns `prepared` (exit 4). `review_deferred` replays pending owner checks with fresh staging and model checks, showing model verdicts on static gates for confirmation. `owner` (default basename(cwd)) is the only caller that may `verify_dismiss` the finished run. Pass records: `<cwd>/verify-runs/resume/<workflow>.json`. Dashboard: `/dashboard#verify`. CLI: `spyder verify`. |
 | `verify_status()` | Snapshot of active and retained verification runs plus the single in-flight owner gate. | Read-only REST. Finished runs stay until their creator dismisses them; their screenshots are omitted (use `verify_detail`). The dashboard uses `/ws/verify` instead of polling this. |
@@ -1971,6 +1973,49 @@ the downtime, how many mappings came back, and the adb and Unity
 processes it saw. A run never fails to start because the server is down:
 any adb call starts it again.
 
+### Wi-Fi reachability (🎯T260)
+
+A mesh access point can keep stale state for a client and drop the
+Mac's unicast frames to it while the client's own frames still reach the
+Mac. ARP still resolves and the device looks fine from its side, but
+pigeon's LAN upgrade fails (the player logs `relay: LAN dial … failed`)
+and every session falls back to the relay. Toggling the device's Wi-Fi
+clears it.
+
+Every minute spyder probes each USB-attached Android device in both
+directions:
+
+- **Mac to device:** the Mac pings the device's Wi-Fi address. A ping is
+  a round trip, so an answer shows both directions work.
+- **Device to Mac:** over adb, the device sends a UDP beacon to a
+  listener in spyder, which counts its arrival and never replies. A ping
+  from the device cannot do this job: in a one-way failure the Mac's
+  echo reply is the frame that gets lost.
+
+The result is `lan` on `devices` rows and `device_state`:
+
+| `state` | Meaning |
+|---|---|
+| `ok` | The Mac's ping is answered. |
+| `one_way` | The beacon arrives but the ping is lost: the Mac's frames to the device are dropped. Run `wifi_reconnect`. |
+| `dark` | Neither got through. |
+| `no_wifi` | The device has no Wi-Fi connection with an address. |
+| `off_lan` | The device's address is not on a network the Mac is attached to. |
+| `unknown` | The probe failed (adb error). |
+
+`to_device` and `from_device` give each direction (`ok`, `lost` or
+`unknown`), `wifi` gives the SSID, BSSID, band, frequency and RSSI, and
+`player_paths` counts spyder player sessions on the device by the path
+they took, read from the player's `pigeon: session up; … path …` log
+line: `lan`, `relay`, and `lan_dial_failed` within `relay`. A state
+changes only after two probes in a row agree. Each change publishes a
+`lan.reachability` event with the BSSID and band before and after, to
+catch what triggers it; roaming between mesh nodes is the lead suspect.
+The dashboard's Network tab (`/dashboard#network`) shows the same table
+with a Reconnect button.
+
+iOS devices are not probed yet (🎯T260.1).
+
 ### Reservations inside `app_exec` (🎯T116)
 
 **`app_exec` does not auto-reserve.** Verbs inside a script run under
@@ -2001,7 +2046,7 @@ else:
 (`launch_app`, `terminate_app`, `install_app`, `uninstall_app`,
 `deploy_app`, `launch_player`, `rotate`, `network`, `perf_fps`,
 `port_forward_*`, `input_tap`, `input_swipe`, `input_key`, `input_text`,
-`ui_tap`); everything else passes
+`ui_tap`, `wifi_reconnect`); everything else passes
 regardless of who holds the device. `help("reservations")` inside a
 script carries the same policy and recipes.
 

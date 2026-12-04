@@ -201,6 +201,9 @@ func Run(ctx context.Context, cfg Config) error {
 		// policy can stop a game left running.
 		mcpHandler.SetLaunchRegistryPath(filepath.Join(paths.Base(), "launched.json"))
 		go mcpHandler.StartBatterySampler(ctx)
+		// 🎯T260: probe Wi-Fi reachability between the Mac and each
+		// USB-attached Android device, to catch a one-way failure.
+		go mcpHandler.StartLANProbe(ctx)
 		// 🎯T194.5: keep the adb server up and restore app-channel
 		// reverse mappings when something (Unity's exit) kills it.
 		if adb, err := exec.LookPath("adb"); err == nil {

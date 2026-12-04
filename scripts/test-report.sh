@@ -127,6 +127,17 @@ else
   run_suite_skipped live-sim "set SPYDER_LIVE_SIM_RUNTIME='iOS 18.6' to run; boots a throwaway simulator"
 fi
 
+# ── Tier 2c: live LAN reachability (🎯T260) ──────────────────────────────────
+# Gated on SPYDER_LIVE_ANDROID_SERIAL (a USB-attached Android device on the
+# Mac's Wi-Fi). Probes it for real, reads a player log line back through
+# logcat, and simulates a one-way failure. SPYDER_LIVE_WIFI_RECONNECT=1 also
+# toggles the device's Wi-Fi.
+if [[ -n "${SPYDER_LIVE_ANDROID_SERIAL:-}" ]]; then
+  run_suite live-lan "go test $DEFAULT_TIMEOUT $GO_TEST_FLAGS -count=1 -run '_Live$' ./internal/lanprobe/"
+else
+  run_suite_skipped live-lan "set SPYDER_LIVE_ANDROID_SERIAL=<serial> to run; needs a USB-attached Android device on the Mac's Wi-Fi"
+fi
+
 # ── Tier 3: live model appraisal of static owner gates (🎯T149.2) ──────────
 # Gated on SPYDER_LIVE_APPRAISE_DEVICE (an Android device alias). Stages the
 # Settings app and then the home screen, and needs a working Claudia/Claude

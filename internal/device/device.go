@@ -11,6 +11,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/marcelocantos/spyder/internal/lanprobe"
 	"github.com/marcelocantos/spyder/internal/network"
 )
 
@@ -50,6 +51,11 @@ type Info struct {
 	// USBAnomaly is true when USBSpeed is slower than USBCeiling.
 	// Equal live and ceiling is not an anomaly.
 	USBAnomaly bool `json:"usb_anomaly,omitempty"`
+
+	// LAN is the latest Wi-Fi reachability probe between the Mac and the
+	// device, when it is fresh (🎯T260): one_way means the device reaches
+	// the Mac but the Mac's frames to it are lost.
+	LAN *lanprobe.Status `json:"lan,omitempty"`
 }
 
 // LogFilter restricts which log lines are returned by LogRange or LogStream.
@@ -106,6 +112,9 @@ type State struct {
 	// AutomationError is the last reinstantiation error when
 	// AutomationSession is failed.
 	AutomationError string `json:"automation_error,omitempty"`
+
+	// LAN is the latest Wi-Fi reachability probe (🎯T260), when fresh.
+	LAN *lanprobe.Status `json:"lan,omitempty"`
 }
 
 // AppInfo summarises an installed third-party application.

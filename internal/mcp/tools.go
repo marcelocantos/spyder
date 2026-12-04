@@ -355,6 +355,7 @@ func (h *Handler) listDevicesUncached(platform string) devicesSnapshot {
 
 	h.annotateUSB(devices)
 	h.annotatePower(devices)
+	h.annotateLAN(devices)
 	return devicesSnapshot{devices: devices, errors: perAdapterErrors, at: time.Now()}
 }
 
@@ -528,6 +529,7 @@ func (h *Handler) handleDeviceState(args map[string]any) (*mcpgo.CallToolResult,
 	if state.Power != nil {
 		state.Power.Trend = h.trend(id)
 	}
+	state.LAN = h.lanStatusFor(id)
 	return toolJSON(state)
 }
 
@@ -1391,6 +1393,7 @@ var reservationGatedVerbs = []string{
 	"rotate",
 	"terminate_app",
 	"uninstall_app",
+	"wifi_reconnect",
 }
 
 // reservationPolicy is the one-line statement of the gating policy,
