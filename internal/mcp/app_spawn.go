@@ -154,6 +154,7 @@ func (h *Handler) spawnOnDevice(dev, bundleID string, args map[string]any) (*mcp
 	if err != nil {
 		return toolErr("app_spawn %s on %s: %v", bundleID, dev, err)
 	}
+	grantPlayerPermissions(context.Background(), adapter, id, bundleID)
 	if err := adapter.LaunchApp(id, bundleID, env); err != nil {
 		return toolErr("app_spawn %s on %s: %v", bundleID, dev, err)
 	}

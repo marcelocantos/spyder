@@ -721,6 +721,7 @@ func (h *Handler) launchAppLocked(dev, bundleID, owner string, env map[string]st
 		res, _ := toolErr("launch_app %s on %s: %v", bundleID, dev, err)
 		return "", res
 	}
+	grantPlayerPermissions(context.Background(), adapter, id, bundleID)
 	if err := adapter.LaunchApp(id, bundleID, env); err != nil {
 		res, _ := toolErr("launch_app %s on %s: %v", bundleID, dev, err)
 		return "", res
@@ -2242,6 +2243,7 @@ func (h *Handler) deployAppLockedContext(ctx context.Context, dev, path string, 
 	if err := ctx.Err(); err != nil {
 		return fail("deploy_app cancelled: %v", err)
 	}
+	grantPlayerPermissions(ctx, adapter, id, bundleID)
 	launchedAt := time.Now()
 	if err := adapter.LaunchApp(id, bundleID, env); err != nil {
 		return fail("deploy_app: launch %s on %s: %v", bundleID, dev, err)

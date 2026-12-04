@@ -215,6 +215,7 @@ func (h *Handler) handleEnsureSessionContext(ctx context.Context, args map[strin
 			return res
 		}
 		launchEnded := goios.LifecyclePhase(ctx, "ensure.launch", "device_id", id)
+		grantPlayerPermissions(ctx, adapter, id, bundleID)
 		lerr := adapter.LaunchApp(id, bundleID, env)
 		launchEnded(lerr)
 		if lerr != nil {
