@@ -6,6 +6,7 @@ package lanprobe
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -36,28 +37,43 @@ func liveDevice(t *testing.T) string {
 	return serial
 }
 
-// deadNeighbour finds an address on ip's /24 that does not answer the
+// silentNeighbour finds an address on ip's /24 that does not answer the
 // Mac's ping, to stand in for a device whose inbound frames are lost.
-func deadNeighbour(t *testing.T, ip string) string {
-	t.Helper()
+// found is false when every candidate answered; the caller keeps the
+// healthy probe and does not skip.
+func silentNeighbour(ip string) (addr string, found bool) {
 	base := net.ParseIP(ip).To4()
+	if base == nil {
+		return "", false
+	}
 	for last := 254; last > 200; last-- {
 		cand := net.IPv4(base[0], base[1], base[2], byte(last)).String()
 		if cand == ip {
 			continue
 		}
 		if !HostPing(context.Background(), cand) {
-			return cand
+			return cand, true
 		}
 	}
-	t.Skip("no silent address found on the device's network")
-	return ""
+	return "", false
+}
+
+// oneWayNeighbour keeps a finished healthy probe when the search finds
+// no silent address. The caller records the error and continues; a skip
+// would replace the healthy result, and a nil error would claim the
+// one-way simulation finished.
+func oneWayNeighbour(addr string, found bool) (string, error) {
+	if !found {
+		return "", errors.New("healthy probe stood; no silent neighbour, so the one-way simulation did not finish")
+	}
+	return addr, nil
 }
 
 // TestProbeAndroid_Live probes a real device over the real network: the
 // Mac's ping, the device's UDP beacon to a real listener, and its Wi-Fi
-// details. It then simulates a one-way failure by pointing the Mac's
-// ping at a silent address while the device's beacon still arrives.
+// details, then reads a player log line back. The one-way simulation is
+// TestProbeAndroidOneWay_Live so a missing silent neighbour cannot skip
+// this result.
 func TestProbeAndroid_Live(t *testing.T) {
 	serial := liveDevice(t)
 	b, err := ListenBeacon()
@@ -97,8 +113,31 @@ func TestProbeAndroid_Live(t *testing.T) {
 	if pp.LANDialFailed < 1 || !strings.Contains(pp.Last, marker) {
 		t.Errorf("the player line written to logcat was not read back: %+v", pp)
 	}
+}
 
-	dead := deadNeighbour(t, obs.WiFi.IP)
+// TestProbeAndroidOneWay_Live simulates a one-way failure by pointing the
+// Mac's ping at a silent address while the device's beacon still arrives.
+// No silent address fails this test and leaves TestProbeAndroid_Live's
+// healthy result in place.
+func TestProbeAndroidOneWay_Live(t *testing.T) {
+	serial := liveDevice(t)
+	b, err := ListenBeacon()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	p := &Prober{Adb: liveAdb, Beacon: b}
+	obs := p.ProbeAndroid(context.Background(), serial, PlayerCursor{})
+	if obs.WiFi == nil || obs.WiFi.IP == "" {
+		t.Fatalf("need the device Wi-Fi address before the one-way simulation: %+v", obs.WiFi)
+	}
+	addr, found := silentNeighbour(obs.WiFi.IP)
+	dead, err := oneWayNeighbour(addr, found)
+	if err != nil {
+		t.Error(err)
+		return
+	}
 	p.PingTarget = func(string) string { return dead }
 	obs = p.ProbeAndroid(context.Background(), serial, PlayerCursor{})
 	t.Logf("simulated one-way probe (ping to %s): state=%s to=%s from=%s detail=%q", dead, obs.State, obs.ToDevice, obs.FromDevice, obs.Detail)

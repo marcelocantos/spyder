@@ -37,6 +37,11 @@ head_sha=$(git rev-parse HEAD)
 
 suite_results=()
 
+unit_json=$(mktemp)
+unit_skip=$(mktemp)
+lan_json=$(mktemp)
+trap 'rm -f "$unit_json" "$unit_skip" "$lan_json"' EXIT
+
 run_suite() {
   local name="$1" cmd="$2"
   local started status duration
@@ -88,7 +93,15 @@ DEFAULT_TIMEOUT="-timeout 2m"
 # SPYDER_LIVE_UDID to enable the live tier below would also run the live
 # tests here, double-running them and exposing the unit tier to device
 # flakiness (🎯T72.6).
-run_suite go-unit "env -u SPYDER_LIVE_UDID -u SPYDER_LIVE_UDIDS -u SPYDER_LIVE_BUNDLE_ID -u SPYDER_LIVE_WEDGE -u SPYDER_LIVE_ANDROID_SERIAL -u SPYDER_LIVE_APPRAISE_DEVICE go test $DEFAULT_TIMEOUT $GO_TEST_FLAGS ./... github.com/danielpaulus/go-ios/ios/installationproxy"
+# -json so a skipped real-browser check is visible. go test still exits
+# 0 when that test skips; go-test-status.sh names it, and the suite below
+# records the DOM check as skipped rather than part of this pass.
+q_unit_json=$(printf '%q' "$unit_json")
+q_unit_skip=$(printf '%q' "$unit_skip")
+run_suite go-unit "env -u SPYDER_LIVE_UDID -u SPYDER_LIVE_UDIDS -u SPYDER_LIVE_BUNDLE_ID -u SPYDER_LIVE_WEDGE -u SPYDER_LIVE_ANDROID_SERIAL -u SPYDER_LIVE_WIFI_RECONNECT -u SPYDER_LIVE_APPRAISE_DEVICE go test -json $DEFAULT_TIMEOUT $GO_TEST_FLAGS ./... github.com/danielpaulus/go-ios/ios/installationproxy >$q_unit_json && bash scripts/go-test-status.sh $q_unit_json >$q_unit_skip"
+if grep -qx 'TestDashboard_NetworkTabInRealBrowser' "$unit_skip"; then
+  run_suite_skipped dashboard-network "TestDashboard_NetworkTabInRealBrowser skipped inside go-unit (findChrome); that DOM check did not run"
+fi
 
 # ── Pigeon backend against the real relay binary (🎯T93.2) ─────────────────
 run_suite pigeon-relay "make -s pigeon-relay-test"
@@ -129,13 +142,21 @@ fi
 
 # ── Tier 2c: live LAN reachability (🎯T260) ──────────────────────────────────
 # Gated on SPYDER_LIVE_ANDROID_SERIAL (a USB-attached Android device on the
-# Mac's Wi-Fi). Probes it for real, reads a player log line back through
-# logcat, and simulates a one-way failure. SPYDER_LIVE_WIFI_RECONNECT=1 also
-# toggles the device's Wi-Fi.
+# Mac's Wi-Fi). A pass is a finished healthy probe and a finished one-way
+# simulation. A skip of either is not a pass: go test exits 0 when every
+# selected test skips, and go-test-status.sh rejects that.
+# SPYDER_LIVE_WIFI_RECONNECT=1 is a separate suite. Left unset, the radio
+# is not toggled and the report says skipped.
+q_lan_json=$(printf '%q' "$lan_json")
 if [[ -n "${SPYDER_LIVE_ANDROID_SERIAL:-}" ]]; then
-  run_suite live-lan "go test $DEFAULT_TIMEOUT $GO_TEST_FLAGS -count=1 -run '_Live$' ./internal/lanprobe/"
+  run_suite live-lan "go test -json $DEFAULT_TIMEOUT $GO_TEST_FLAGS -count=1 -run '^(TestProbeAndroid_Live|TestProbeAndroidOneWay_Live)$' ./internal/lanprobe/ >$q_lan_json; ec=\$?; bash scripts/go-test-status.sh $q_lan_json TestProbeAndroid_Live TestProbeAndroidOneWay_Live >/dev/null; st=\$?; if [ \$ec -ne 0 ] || [ \$st -ne 0 ]; then exit 1; fi"
 else
   run_suite_skipped live-lan "set SPYDER_LIVE_ANDROID_SERIAL=<serial> to run; needs a USB-attached Android device on the Mac's Wi-Fi"
+fi
+if [[ -n "${SPYDER_LIVE_ANDROID_SERIAL:-}" && -n "${SPYDER_LIVE_WIFI_RECONNECT:-}" ]]; then
+  run_suite live-lan-wifi "go test $DEFAULT_TIMEOUT $GO_TEST_FLAGS -count=1 -run '^TestReconnectAndroid_Live$' ./internal/lanprobe/"
+else
+  run_suite_skipped live-lan-wifi "set SPYDER_LIVE_ANDROID_SERIAL and SPYDER_LIVE_WIFI_RECONNECT=1 to toggle Wi-Fi; a live-lan pass does not include that"
 fi
 
 # ── Tier 3: live model appraisal of static owner gates (🎯T149.2) ──────────

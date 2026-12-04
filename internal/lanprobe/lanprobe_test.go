@@ -301,6 +301,16 @@ func TestProbeAndroidClassifiesBothDirections(t *testing.T) {
 	}
 }
 
+func TestOneWayNeighbourMissIsNotAFinishedSimulation(t *testing.T) {
+	if _, err := oneWayNeighbour("", false); err == nil {
+		t.Fatal("missing neighbour counted as a finished one-way simulation")
+	}
+	got, err := oneWayNeighbour("192.0.2.1", true)
+	if err != nil || got != "192.0.2.1" {
+		t.Fatalf("found neighbour: %q %v", got, err)
+	}
+}
+
 // TestBeaconToUnboundPortIsNotHealthy is the case the healthy subtest
 // used to accept: the beacon command names the Mac, but the UDP port is
 // not the listener's, so the datagram never arrives. StateOK alone is
