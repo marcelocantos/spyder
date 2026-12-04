@@ -17,14 +17,33 @@ if(NOT EXISTS "${PLAYER_ROOT}/player_core.cpp")
 endif()
 
 # libopus (xiph/opus, BSD-3-Clause; NOTICES.md) decodes the game audio a ge
-# stream server sends (ge 🎯T218).
+# stream server sends (ge 🎯T218). Its sources compile straight into each
+# player target, with opus's flags on those files only (as player/Makefile
+# does): linking opus's own CMake target under the Xcode generator leaves
+# -lopus without the library's build dir on the search path. The file lists
+# are the library's own manifests. Float build, portable C.
 set(OPUS_SRC "${PLAYER_ROOT}/vendor/github.com/xiph/opus")
-set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
-set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
-set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
-set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
-set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
-add_subdirectory(${OPUS_SRC} ${CMAKE_CURRENT_BINARY_DIR}/opus EXCLUDE_FROM_ALL)
+function(player_opus_sources out mk var)
+    file(READ "${OPUS_SRC}/${mk}" txt)
+    string(REPLACE "\\\n" " " txt "${txt}")
+    string(REGEX MATCH "(^|\n)${var} = [^\n]*" line "${txt}")
+    string(REGEX REPLACE "^\n?${var} = " "" line "${line}")
+    separate_arguments(files UNIX_COMMAND "${line}")
+    if(NOT files)
+        message(FATAL_ERROR "no ${var} in ${OPUS_SRC}/${mk}")
+    endif()
+    list(TRANSFORM files PREPEND "${OPUS_SRC}/")
+    set(${out} ${files} PARENT_SCOPE)
+endfunction()
+player_opus_sources(_celt celt_sources.mk CELT_SOURCES)
+player_opus_sources(_silk silk_sources.mk SILK_SOURCES)
+player_opus_sources(_silk_float silk_sources.mk SILK_SOURCES_FLOAT)
+player_opus_sources(_opus opus_sources.mk OPUS_SOURCES)
+player_opus_sources(_opus_float opus_sources.mk OPUS_SOURCES_FLOAT)
+set(OPUS_FILES ${_celt} ${_silk} ${_silk_float} ${_opus} ${_opus_float})
+set_source_files_properties(${OPUS_FILES} PROPERTIES
+    COMPILE_DEFINITIONS "OPUS_BUILD;USE_ALLOCA;HAVE_LRINTF;HAVE_LRINT"
+    INCLUDE_DIRECTORIES "${OPUS_SRC}/include;${OPUS_SRC}/celt;${OPUS_SRC}/silk;${OPUS_SRC}/silk/float")
 
 set(LUNASVG_DIR ${PLAYER_ROOT}/vendor/lunasvg)
 file(GLOB LUNASVG_SRC ${LUNASVG_DIR}/source/*.cpp)
@@ -96,7 +115,8 @@ list(APPEND PLAYER_SOURCES
     ${PLAYER_ROOT}/player_pigeon.cpp
     ${PLAYER_ROOT}/src/PigeonLink.cpp
     ${PLAYER_ROOT}/src/SecretStore_ios.mm
-    ${PIGEON_C_SOURCES})
+    ${PIGEON_C_SOURCES}
+    ${OPUS_FILES})
 
 set_source_files_properties(${PLAYER_ROOT}/src/SokolSurface_apple.mm
     PROPERTIES COMPILE_FLAGS "-fobjc-arc")
@@ -134,7 +154,7 @@ function(add_player_variant target_name bundle_id info_plist xcassets_dir)
         ${CMAKE_CURRENT_SOURCE_DIR}
     )
 
-    target_link_libraries(${target_name} PRIVATE opus)
+    target_include_directories(${target_name} PRIVATE ${OPUS_SRC}/include)
     target_link_libraries(${target_name} PRIVATE
         -lSDL3
         -lSDL3_image
