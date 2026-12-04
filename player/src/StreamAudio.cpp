@@ -29,7 +29,11 @@ namespace {
 // arrives before the first frame).
 constexpr double kDefaultQueueSec = 0.060;
 // Floor on the queue whatever the video lag: absorbs Wi-Fi delivery jitter.
-constexpr double kMinQueueSec = 0.030;
+// Kept small because every millisecond here is audio played after its frame
+// when the frames themselves arrive fast (a 30 ms floor put tiltbuggy's
+// pulses ~50 ms behind their flash on a LAN path); underruns are counted in
+// the stats line so the trade is visible.
+constexpr double kMinQueueSec = 0.015;
 // Cap: never hold more than this much audio, whatever the video does.
 constexpr double kMaxQueueSec = 0.300;
 // Errors beyond this are fixed at once (drop a packet / insert silence);
@@ -108,6 +112,7 @@ struct StreamAudio::Impl {
     // Stats window.
     uint64_t statsStartUs = 0;
     int nPackets = 0, drops = 0, fills = 0, resets = 0;
+    int underruns = 0;  // packets that found the output queue empty
     double queueSumMs = 0, targetSumMs = 0, audioLagSumMs = 0;
     double skewSumMs = 0, skewMinMs = 1e9, skewMaxMs = -1e9;
     int nSkew = 0;
@@ -294,17 +299,17 @@ struct StreamAudio::Impl {
         if (nPackets > 0) {
             SPDLOG_INFO("StreamAudio: pkts={} queue={:.1f}ms target={:.1f}ms "
                         "audio_lag={:.1f}ms video_lag={} av_skew avg={} min={} max={} "
-                        "ratio={:.4f} drops={} fills={} rebuffers={} peak={:.3f}",
+                        "ratio={:.4f} drops={} fills={} underruns={} rebuffers={} peak={:.3f}",
                         nPackets, queueSumMs / nPackets, targetSumMs / nPackets,
                         audioLagSumMs / nPackets,
                         haveVideoLag ? fmt::format("{:.1f}ms", videoLagUs / 1e3) : "n/a",
                         nSkew ? fmt::format("{:.1f}ms", skewSumMs / nSkew) : "n/a",
                         nSkew ? fmt::format("{:.1f}ms", skewMinMs) : "n/a",
                         nSkew ? fmt::format("{:.1f}ms", skewMaxMs) : "n/a",
-                        ratio, drops, fills, resets, peak);
+                        ratio, drops, fills, underruns, resets, peak);
         }
         statsStartUs = nowUs;
-        nPackets = drops = fills = resets = nSkew = 0;
+        nPackets = drops = fills = resets = nSkew = underruns = 0;
         peak = 0.0f;
         queueSumMs = targetSumMs = audioLagSumMs = skewSumMs = 0;
         skewMinMs = 1e9;
@@ -336,6 +341,7 @@ struct StreamAudio::Impl {
             primed = true;
         }
         const double queue = queuedSec();
+        if (queue <= 0.0) ++underruns;
         const double err = queue - desired;
         bool drop = false;
         if (err > kHardErrorSec) {

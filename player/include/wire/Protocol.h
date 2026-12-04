@@ -191,9 +191,10 @@ struct BlobResendHeader {
 // Timing: samplePos counts samples per channel since the stream began; the
 // server emits every block (silence included) while it streams, so packets
 // are gap-free and samplePos only jumps after kAudioFlagDiscontinuity.
-// serverUs is the unix-epoch microsecond at which the block's first sample
-// was mixed on the server — the same clock as FrameMeta.serverUs, so the
-// glass can play each block in step with the frames emitted at that time.
+// serverUs is the unix-epoch microsecond of the block's first sample on the
+// server's real-time mix schedule (serverUs and samplePos advance together)
+// — the same clock as FrameMeta.serverUs, so the glass can play each block
+// in step with the frames emitted at that time.
 // frameSeq is the newest cmdstream frame seq emitted when the block was
 // mixed (0 before the first frame or under H.264).
 constexpr uint16_t kAudioVersion = 1;
