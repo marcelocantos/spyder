@@ -75,6 +75,20 @@ int main() {
     CHECK(offsetof(PerfPing, playerUs) == 8);
     CHECK(std::is_trivially_copyable_v<PerfReport>);
     CHECK(std::is_trivially_copyable_v<PerfPing>);
+    // v12 pending (ge 🎯T218): SP2O game audio.
+    CHECK(kAudioMagic == 0x5350324Fu);  // "SP2O"
+    CHECK(kStreamFeatAudio == 8u);
+    CHECK(sizeof(AudioPacketHeader) == 40);
+    CHECK(offsetof(AudioPacketHeader, headerBytes) == 6);
+    CHECK(offsetof(AudioPacketHeader, kind) == 8);
+    CHECK(offsetof(AudioPacketHeader, seq) == 12);
+    CHECK(offsetof(AudioPacketHeader, samplePos) == 16);
+    CHECK(offsetof(AudioPacketHeader, serverUs) == 24);
+    CHECK(offsetof(AudioPacketHeader, frameSeq) == 32);
+    CHECK(offsetof(AudioPacketHeader, payloadBytes) == 36);
+    CHECK(sizeof(AudioStreamConfig) == 12);
+    CHECK(std::is_trivially_copyable_v<AudioPacketHeader>);
+    CHECK(std::is_trivially_copyable_v<AudioStreamConfig>);
 
     std::printf("check-wire-layout OK "
                 "(MessageHeader=%zu SessionConfig=%zu DeviceInfo=%zu)\n",

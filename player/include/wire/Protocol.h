@@ -41,6 +41,7 @@ constexpr uint32_t kBlobInventoryMagic  = 0x53503248;  // "SP2H" — player → 
 constexpr uint32_t kBlobResendMagic     = 0x53503252;  // "SP2R" — player → server: BlobRef misses to resend (🎯T204.9)
 constexpr uint32_t kPerfReportMagic     = 0x5350325A;  // "SP2Z" — server → player: per-second production stats + clock echo (🎯T220)
 constexpr uint32_t kPerfPingMagic       = 0x5350327A;  // "SP2z" — player → server: clock-offset probe (🎯T220)
+constexpr uint32_t kAudioMagic          = 0x5350324F;  // "SP2O" — server → player: game audio stream (🎯T218)
 
 // 🎯T158: server → primary glass. The server owns AccelSynth and its arm
 // policy; the glass follows this signal for relative-mouse delivery only
@@ -78,6 +79,9 @@ struct FrameMeta {
 //      SP2z PerfPing (player → server). Gated on kStreamFeatPerfReport: the
 //      server sends SP2Z only to a wire whose SP2K advertised the bit, and
 //      the player pings only after it has received an SP2Z.
+// v12 (pending integration): game audio — SP2O AudioPacketHeader carrying
+//      an Opus stream (or its AudioStreamConfig record) server → player,
+//      gated on kStreamFeatAudio (🎯T218).
 constexpr uint16_t kProtocolVersion = 11;
 constexpr size_t   kMaxMessageSize = 512 * 1024 * 1024;  // 512MB (matches ged/bridge.go)
 
@@ -130,6 +134,10 @@ constexpr uint32_t kStreamFeatBlobResend      = 1u << 2;
 // Player wants SP2Z PerfReport records and answers them with SP2z pings
 // (🎯T220). Bit 8: bits 3..7 are reserved for sibling v12 features.
 constexpr uint32_t kStreamFeatPerfReport      = 1u << 8;
+// Player plays SP2O game audio (🎯T218). A server sends SP2O only to a
+// player that advertised this bit; a server build never plays audio on its
+// own host either way.
+constexpr uint32_t kStreamFeatAudio           = 1u << 3;
 
 // v2 adds streamFeatures (🎯T204.9).
 constexpr uint16_t kPlayerCapsVersion = 2;
@@ -226,6 +234,52 @@ struct PerfPing {
     uint16_t version = kPerfPingVersion;
     uint16_t _pad = 0;
     uint64_t playerUs = 0;         // player clock at send (unix epoch µs)
+};
+
+// ── Game audio (🎯T218) ─────────────────────────────────────────────
+//
+// SP2O (server → player, only to a player that advertised
+// kStreamFeatAudio). One message = AudioPacketHeader + payloadBytes, the
+// payload starting at headerBytes (so later versions can grow the header).
+//   kind == kAudioKindConfig — payload is an AudioStreamConfig. Sent before
+//       the first data packet on a wire and whenever the format changes.
+//   kind == kAudioKindOpus   — payload is one Opus packet holding
+//       config.frameSamples samples per channel.
+// Timing: samplePos counts samples per channel since the stream began; the
+// server emits every block (silence included) while it streams, so packets
+// are gap-free and samplePos only jumps after kAudioFlagDiscontinuity.
+// serverUs is the unix-epoch microsecond at which the block's first sample
+// was mixed on the server — the same clock as FrameMeta.serverUs, so the
+// glass can play each block in step with the frames emitted at that time.
+// frameSeq is the newest cmdstream frame seq emitted when the block was
+// mixed (0 before the first frame or under H.264).
+constexpr uint16_t kAudioVersion = 1;
+constexpr uint8_t  kAudioKindConfig = 1;
+constexpr uint8_t  kAudioKindOpus   = 2;
+// Stream (re)started or samples were lost: reset the decoder and rebuffer.
+constexpr uint8_t  kAudioFlagDiscontinuity = 1u << 0;
+constexpr uint8_t  kAudioCodecOpus = 1;
+
+struct AudioPacketHeader {
+    uint32_t magic = kAudioMagic;
+    uint16_t version = kAudioVersion;
+    uint16_t headerBytes = 40;  // sizeof(AudioPacketHeader) for v1
+    uint8_t  kind = 0;          // kAudioKind*
+    uint8_t  flags = 0;         // kAudioFlag*
+    uint16_t _pad = 0;
+    uint32_t seq = 0;           // per-stream packet counter
+    uint64_t samplePos = 0;     // first sample, per channel, since stream start
+    uint64_t serverUs = 0;      // mix time of the first sample, unix epoch µs
+    uint32_t frameSeq = 0;      // newest frame seq emitted at mix time
+    uint32_t payloadBytes = 0;  // codec bytes following the header
+};
+
+struct AudioStreamConfig {
+    uint8_t  codec = kAudioCodecOpus;  // kAudioCodec*
+    uint8_t  channels = 2;
+    uint16_t frameSamples = 480;       // per channel per data packet
+    uint32_t sampleRate = 48000;
+    uint32_t bitrate = 0;              // bits/s, informative
 };
 
 // SessionConfig.transport (server → player): selected rung after intersection.
@@ -370,5 +424,8 @@ static_assert(kPerfReportMagic == 0x5350325Au, "SP2Z");
 static_assert(kPerfPingMagic == 0x5350327Au, "SP2z");
 static_assert(sizeof(PerfReport) == 72, "SP2Z v1 is 72 bytes");
 static_assert(sizeof(PerfPing) == 16, "SP2z v1 is 16 bytes");
+static_assert(kAudioMagic == 0x5350324Fu, "SP2O");
+static_assert(sizeof(AudioPacketHeader) == 40, "SP2O v1 header is 40 bytes");
+static_assert(sizeof(AudioStreamConfig) == 12, "SP2O config record is 12 bytes");
 
 } // namespace wire
