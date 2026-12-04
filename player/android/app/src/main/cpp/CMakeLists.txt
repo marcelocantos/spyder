@@ -120,6 +120,8 @@ add_library(main SHARED
     ${PLAYER_ROOT}/src/SecretStore_android.cpp
     ${PLAYER_ROOT}/src/player_orientation_stub.cpp
     ${PLAYER_ROOT}/src/PlayerWireBridge.cpp
+    ${PLAYER_ROOT}/src/PlayerIap.cpp
+    ${PLAYER_ROOT}/src/IapSheet_android.cpp
     ${PLAYER_ROOT}/src/WebSocketClient.cpp
     ${PLAYER_ROOT}/src/PlayerRender.cpp
     ${PLAYER_ROOT}/src/CmdStream.cpp

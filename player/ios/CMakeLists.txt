@@ -26,6 +26,8 @@ set(PLAYER_SOURCES
     ${PLAYER_ROOT}/player_core.cpp
     ${PLAYER_ROOT}/src/player_orientation_ios.mm
     ${PLAYER_ROOT}/src/PlayerWireBridge.cpp
+    ${PLAYER_ROOT}/src/PlayerIap.cpp
+    ${PLAYER_ROOT}/src/IapSheet_ios.mm
     ${PLAYER_ROOT}/src/WebSocketClient.cpp
     ${PLAYER_ROOT}/src/VideoDecoder_apple.mm
     ${PLAYER_ROOT}/src/PlayerRender.cpp

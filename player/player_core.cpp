@@ -13,6 +13,7 @@
 
 #include <player/FrameLog.h>
 #include <player/PlayerRender.h>
+#include <player/PlayerIap.h>
 #include <player/PlayerWireBridge.h>
 #include <wire/Protocol.h>
 #include <player/Signal.h>
@@ -21,6 +22,7 @@
 
 // Immersive policy applied on the glass (status bar hide). Desktop stub.
 #include "Immersive.h"
+#include "IapSheet.h"
 
 #include <SDL3/SDL.h>
 #include <spdlog/spdlog.h>
@@ -115,6 +117,8 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
     spyder::PlayerWireBridge::Config wcfg{host, port, serverName};
     wcfg.connection = opts.connection;
     spyder::PlayerWireBridge wire(std::move(wcfg));
+    // 🎯T219.4 this glass can confirm a streamed game's purchases.
+    if (spyder::iapsheet::available()) wire.addStreamFeatures(wire::kStreamFeatIap);
     wire::SessionConfig cfg{};
     if (!wire.connect(cfg)) {
         if (!opts.keepSdl) SDL_Quit();
@@ -310,6 +314,9 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
             SPDLOG_WARN("SP2T: seed skipped: {}", ex.what());
         }
     }
+    // 🎯T219.4 purchase sheets; the ledger lives beside the game's durable db.
+    spyder::PlayerIap iap(serverName, playerDbPath == ":memory:" ? std::string()
+                                                                  : playerDbPath + ".iap");
     SPDLOG_INFO("player: entering main loop (wire open={})", wire.isOpen());
 
     // Mid-session orientation/resize only — re-measure the live surface.
@@ -531,6 +538,7 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
 #endif
             }
         }
+        iap.service(wire);  // 🎯T219.4
         const uint64_t tPump1 = SDL_GetPerformanceCounter();
 
         bool presentedCmd = false;

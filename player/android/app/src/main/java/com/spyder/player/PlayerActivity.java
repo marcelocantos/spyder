@@ -239,6 +239,13 @@ public class PlayerActivity extends SDLActivity {
         }
     }
 
+    /** 🎯T219.4 simulated purchase sheet (native: src/IapSheet_android.cpp). */
+    public void showIapSheet(int requestId, String title, String message, String buyLabel) {
+        IapSheet.show(this, requestId, title, message, buyLabel);
+    }
+
+    public void dismissIapSheet(int requestId) { IapSheet.dismiss(this, requestId); }
+
     @Override
     protected String[] getLibraries() {
         return new String[]{"SDL3", "main"};
