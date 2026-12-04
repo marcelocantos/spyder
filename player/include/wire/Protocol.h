@@ -81,35 +81,31 @@ struct FrameMeta {
 //      SP2R blob resend request (🎯T204.9). All gated on streamFeatures:
 //      a server never emits BlobEx to, nor expects SP2H/SP2R from, a player
 //      that did not advertise the matching bit.
-// v12 (pending integration): stream performance attribution (🎯T220).
-//      SP2Z PerfReport (server → player, ~1 Hz and in reply to SP2z) and
-//      SP2z PerfPing (player → server). Gated on kStreamFeatPerfReport: the
-//      server sends SP2Z only to a wire whose SP2K advertised the bit, and
-//      the player pings only after it has received an SP2Z.
-// v12 (pending integration): game audio — SP2O AudioPacketHeader carrying
-//      an Opus stream (or its AudioStreamConfig record) server → player,
-//      gated on kStreamFeatAudio (🎯T218).
-// v12 (pending integration): motion sensors (🎯T219.1). SessionConfig.sensors
-//      gains kSensorGyroscope / kSensorAttitude and SessionConfig grows a
-//      trailing motionHz (players tolerate the 8-byte v11 record). A player
-//      that advertises kStreamFeatMotion sends SP2Q MotionSample at that rate
-//      while the server asked for gyro or attitude; the server ignores SP2Q
-//      from a player that did not advertise the bit.
-// v12 (pending integration): glass effects (🎯T219.2 / 🎯T219.5). SP2U
-//      server → player device-effect requests (haptic, open-url, share,
-//      clipboard set / get, review prompt) and SP2u player → server
-//      replies (clipboard text), gated on kStreamFeatGlassEffects.
-// v12 (pending integration): text input (🎯T219.3). SP2J server → player
-//      text-input control (start/stop, input area, keyboard hints) and SP2j
-//      player → server text events (committed UTF-8 text, composition text
-//      with cursor), gated on kStreamFeatTextInput: a server never sends SP2J
-//      to a player without the bit, and a player sends SP2j only after an
-//      SP2J has started text input.
-// v12 (pending integration): in-app purchase confirmed on the glass
-//      (🎯T219.4) — SP2P IapRequest (server → primary glass) and SP2p
-//      IapResult (glass → server), gated on kStreamFeatIap. A server never
-//      sends SP2P to a player without the bit; its ge::iap::buy fails instead.
-constexpr uint16_t kProtocolVersion = 11;
+// v12: device-facing effects act on the glass, plus performance attribution.
+//      Every addition is gated on a PlayerCapabilities.streamFeatures bit, so
+//      a v11 player never receives, and a v11 server is never sent, any of it:
+//      - SP2Z PerfReport (server → player, ~1 Hz and in reply to SP2z) and
+//        SP2z PerfPing (player → server), kStreamFeatPerfReport (🎯T220). The
+//        player pings only after it has received an SP2Z.
+//      - SP2O game audio: AudioPacketHeader carrying an Opus stream or its
+//        AudioStreamConfig record, server → player, kStreamFeatAudio (🎯T218).
+//      - Motion sensors (🎯T219.1): SessionConfig.sensors gains
+//        kSensorGyroscope / kSensorAttitude and SessionConfig grows a
+//        trailing motionHz (players tolerate the 8-byte v11 record). A player
+//        that advertises kStreamFeatMotion sends SP2Q MotionSample at that
+//        rate while the server asks for gyro or attitude; the server ignores
+//        SP2Q from a player that did not advertise the bit.
+//      - Glass effects (🎯T219.2 / 🎯T219.5): SP2U device-effect requests
+//        (haptic, open-url, share, clipboard set / get, review prompt) and
+//        SP2u replies (clipboard text), kStreamFeatGlassEffects.
+//      - Text input (🎯T219.3): SP2J text-input control (start/stop, input
+//        area, keyboard hints) and SP2j text events (committed UTF-8 text,
+//        composition text with cursor), kStreamFeatTextInput. A player sends
+//        SP2j only after an SP2J has started text input.
+//      - In-app purchase confirmed on the glass (🎯T219.4): SP2P IapRequest
+//        (server → primary glass) and SP2p IapResult (glass → server),
+//        kStreamFeatIap. Without the bit the server's ge::iap::buy fails.
+constexpr uint16_t kProtocolVersion = 12;
 constexpr size_t   kMaxMessageSize = 512 * 1024 * 1024;  // 512MB (matches ged/bridge.go)
 
 // DeviceInfo.capabilities bits (player → server).
@@ -158,9 +154,6 @@ constexpr uint32_t kStreamFeatBlobInventory   = 1u << 1;
 // Player sends SP2R on a BlobRef cache miss; the server forgets those hashes
 // and re-emits a cold frame (full bodies for the forgotten hashes).
 constexpr uint32_t kStreamFeatBlobResend      = 1u << 2;
-// Player wants SP2Z PerfReport records and answers them with SP2z pings
-// (🎯T220). Bit 8: bits 3..7 are reserved for sibling v12 features.
-constexpr uint32_t kStreamFeatPerfReport      = 1u << 8;
 // Player plays SP2O game audio (🎯T218). A server sends SP2O only to a
 // player that advertised this bit; a server build never plays audio on its
 // own host either way.
@@ -180,6 +173,9 @@ constexpr uint32_t kStreamFeatTextInput       = 1u << 6;
 // 🎯T219.4: player shows a simulated purchase sheet for SP2P and answers
 // with SP2p. Without it the server's ge::iap::buy fails (never grants).
 constexpr uint32_t kStreamFeatIap             = 1u << 7;
+// Player wants SP2Z PerfReport records and answers them with SP2z pings
+// (🎯T220).
+constexpr uint32_t kStreamFeatPerfReport      = 1u << 8;
 
 // v2 adds streamFeatures (🎯T204.9).
 constexpr uint16_t kPlayerCapsVersion = 2;

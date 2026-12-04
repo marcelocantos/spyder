@@ -47,14 +47,18 @@ int main() {
     CHECK(kPlayerCapsMagic == 0x5350324Bu);
     CHECK(std::is_trivially_copyable_v<PlayerCapabilities>);
     // v11 (🎯T204.9): caps v2 streamFeatures, SP2H inventory, SP2R resend.
-    CHECK(kProtocolVersion == 11);
+    CHECK(kProtocolVersion == 12);
     CHECK(kPlayerCapsVersion == 2);
     CHECK(sizeof(PlayerCapabilities) == 24);
     CHECK(offsetof(PlayerCapabilities, streamFeatures) == 20);
     CHECK(kStreamFeatCompressedBlobs == 1u);
     CHECK(kStreamFeatBlobInventory == 2u);
     CHECK(kStreamFeatBlobResend == 4u);
-    // v12 pending (🎯T219.2/.5): SP2U glass effects + SP2u replies.
+    // v12: bits 0..8 are all assigned, each to one feature.
+    CHECK((kStreamFeatCompressedBlobs | kStreamFeatBlobInventory | kStreamFeatBlobResend |
+           kStreamFeatAudio | kStreamFeatMotion | kStreamFeatGlassEffects |
+           kStreamFeatTextInput | kStreamFeatIap | kStreamFeatPerfReport) == 0x1FFu);
+    // v12 (ge 🎯T219.2/.5): SP2U glass effects + SP2u replies.
     CHECK(kStreamFeatGlassEffects == (1u << 5));
     CHECK(kGlassEffectMagic == 0x53503255u);       // "SP2U"
     CHECK(kGlassEffectReplyMagic == 0x53503275u);  // "SP2u"
@@ -84,7 +88,7 @@ int main() {
     CHECK(kBlobInventoryFinal == 1u);
     CHECK(kMaxInventoryHashesPerMessage == 65536u);
     CHECK(kMaxResendHashesPerMessage == 4096u);
-    // v12 pending (ge 🎯T220): SP2Z perf report, SP2z ping, feature bit 8.
+    // v12 (ge 🎯T220): SP2Z perf report, SP2z ping, feature bit 8.
     CHECK(kPerfReportMagic == 0x5350325Au);  // "SP2Z"
     CHECK(kPerfPingMagic == 0x5350327Au);    // "SP2z"
     CHECK(kStreamFeatPerfReport == (1u << 8));
@@ -96,7 +100,7 @@ int main() {
     CHECK(offsetof(PerfPing, playerUs) == 8);
     CHECK(std::is_trivially_copyable_v<PerfReport>);
     CHECK(std::is_trivially_copyable_v<PerfPing>);
-    // v12 pending (ge 🎯T218): SP2O game audio.
+    // v12 (ge 🎯T218): SP2O game audio.
     CHECK(kAudioMagic == 0x5350324Fu);  // "SP2O"
     CHECK(kStreamFeatAudio == 8u);
     CHECK(sizeof(AudioPacketHeader) == 40);
@@ -110,7 +114,7 @@ int main() {
     CHECK(sizeof(AudioStreamConfig) == 12);
     CHECK(std::is_trivially_copyable_v<AudioPacketHeader>);
     CHECK(std::is_trivially_copyable_v<AudioStreamConfig>);
-    // v12 pending (🎯T219.1): SP2Q motion samples, SessionConfig.motionHz.
+    // v12 (ge 🎯T219.1): SP2Q motion samples, SessionConfig.motionHz.
     CHECK(kMotionSampleMagic == 0x53503251u);  // "SP2Q"
     CHECK(sizeof(MotionSample) == 48);
     CHECK(std::is_trivially_copyable_v<MotionSample>);
@@ -118,7 +122,7 @@ int main() {
     CHECK(sizeof(SessionConfig) == 12);
     CHECK(offsetof(SessionConfig, motionHz) == 8);
     CHECK(kSessionConfigMinBytes == 8);
-    // v12 pending (🎯T219.3): SP2J text-input control, SP2j text events.
+    // v12 (ge 🎯T219.3): SP2J text-input control, SP2j text events.
     CHECK(kStreamFeatTextInput == (1u << 6));
     CHECK(kTextInputControlMagic == 0x5350324Au);  // "SP2J"
     CHECK(kTextInputEventMagic == 0x5350326Au);    // "SP2j"
