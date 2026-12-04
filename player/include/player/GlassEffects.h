@@ -8,7 +8,8 @@
 // here and answers clipboard reads with SP2u.
 //
 //   iOS      UIFeedbackGenerator, UIActivityViewController,
-//            SKStoreReviewController; URL + clipboard via SDL (UIKit).
+//            SKStoreReviewController; URL and clipboard reads via SDL;
+//            clipboard writes local-only (no Universal Clipboard to the Mac).
 //   Android  Vibrator / view haptic feedback, the ACTION_SEND chooser, a
 //            labelled review stand-in dialog (Play's ReviewManager only
 //            works for the game's own store listing); URL + clipboard via
@@ -55,6 +56,10 @@ std::string haptic(std::uint8_t style);
 bool share(const std::string& text, const std::string& url);
 // Shows the store review sheet or a clearly labelled stand-in.
 bool reviewPrompt();
+// Puts text on this device's clipboard. iOS marks it local-only so
+// Universal Clipboard does not carry it to a Mac on the same Apple ID
+// (which is usually the stream server host).
+bool clipboardSet(const std::string& text);
 } // namespace platform
 
 } // namespace glassfx

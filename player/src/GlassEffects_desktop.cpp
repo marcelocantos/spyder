@@ -7,6 +7,8 @@
 
 #include <player/GlassEffects.h>
 
+#include <SDL3/SDL.h>
+
 #include <spdlog/spdlog.h>
 
 namespace spyder::glassfx::platform {
@@ -21,6 +23,10 @@ bool share(const std::string& text, const std::string& url) {
 bool reviewPrompt() {
     SPDLOG_INFO("GlassEffects: (desktop) store review prompt requested");
     return false;
+}
+
+bool clipboardSet(const std::string& text) {
+    return SDL_SetClipboardText(text.c_str());
 }
 
 } // namespace spyder::glassfx::platform

@@ -104,4 +104,8 @@ bool reviewPrompt() {
     return !j.clearException() && ok == JNI_TRUE;
 }
 
+bool clipboardSet(const std::string& text) {
+    return SDL_SetClipboardText(text.c_str());
+}
+
 } // namespace spyder::glassfx::platform

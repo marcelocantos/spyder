@@ -77,7 +77,7 @@ void perform(PlayerWireBridge& wire, const Request& r, bool headless) {
         break;
     }
     case wire::kGlassEffectClipboardSet: {
-        const bool ok = SDL_SetClipboardText(r.text.c_str());
+        const bool ok = platform::clipboardSet(r.text);
         if (ok) SPDLOG_INFO("GlassEffects: clipboard set ({} bytes): '{}'", r.text.size(), r.text);
         else SPDLOG_WARN("GlassEffects: clipboard set failed: {}", SDL_GetError());
         break;
