@@ -154,6 +154,8 @@ add_library(main SHARED
     ${PLAYER_ROOT}/src/FontLoader_android.cpp
     ${PLAYER_ROOT}/src/Immersive_android.cpp
     ${PLAYER_ROOT}/src/CutoutInsets_android.cpp
+    ${PLAYER_ROOT}/src/MotionStream.cpp
+    ${PLAYER_ROOT}/src/Attitude_android.cpp
     ${PLAYER_ROOT}/src/player_stubs.cpp
     ${PLAYER_ROOT}/src/player_sprite_stub.cpp
     ${PLAYER_ROOT}/src/StreamAudio.cpp

@@ -11,6 +11,7 @@
 // Engine-internal cutout query (draw-safe = cutouts only). Stub zeros on
 // desktop/iOS player links; Android returns WindowInsets.Type.displayCutout().
 #include "CutoutInsets.h"
+#include "MotionStream.h"  // 🎯T219.1 motionStreamFeatures
 
 #include <SDL3/SDL.h>
 #include <SDL3_image/SDL_image.h>
@@ -80,6 +81,9 @@ struct PlayerRender::Impl {
     // projection. Games only ever see SDL_EVENT_SENSOR_UPDATE, real or
     // synthetic; that contract is the engine's, not the player's.
     SDL_Sensor* accelSensor = nullptr;
+    // 🎯T219.1 gyroscope, opened only when SessionConfig asks for it.
+    SDL_Sensor* gyroSensor = nullptr;
+    SDL_SensorID gyroId = 0;
     // 🎯T156.7 headless oracle mode + declared-device overrides.
     bool headless = false;
     int accelOverride = -1;
@@ -200,6 +204,7 @@ PlayerRender::PlayerRender(const Config& cfg)
 
 PlayerRender::~PlayerRender() {
     if (i_->accelSensor) SDL_CloseSensor(i_->accelSensor);
+    if (i_->gyroSensor) SDL_CloseSensor(i_->gyroSensor);
 #ifndef SPYDER_PLAYER_NO_SOKOL
     i_->sokolReplay.reset();
     i_->videoQuad.reset();
@@ -274,6 +279,33 @@ void PlayerRender::enableAccelerometer() {
         SPDLOG_INFO("PlayerRender: no local accelerometer — tilt gestures "
                     "(Shift+drag) forward to the server's synthesizer");
     }
+}
+
+void PlayerRender::enableGyroscope() {
+    if (!realSensorAvailable()) return;
+    int count = 0;
+    SDL_SensorID* sensors = SDL_GetSensors(&count);
+    if (sensors) {
+        for (int k = 0; k < count && !i_->gyroSensor; k++) {
+            if (SDL_GetSensorTypeForID(sensors[k]) == SDL_SENSOR_GYRO) {
+                i_->gyroSensor = SDL_OpenSensor(sensors[k]);
+                if (i_->gyroSensor) i_->gyroId = sensors[k];
+            }
+        }
+        SDL_free(sensors);
+    }
+    SPDLOG_INFO("PlayerRender: gyroscope {}",
+                i_->gyroSensor ? "opened (SP2Q)" : "requested but not present");
+}
+
+uint8_t PlayerRender::displayOrientation() const {
+    SDL_DisplayOrientation o = SDL_ORIENTATION_UNKNOWN;
+    if (i_->window) {
+        if (SDL_DisplayID disp = SDL_GetDisplayForWindow(i_->window)) {
+            o = SDL_GetCurrentDisplayOrientation(disp);
+        }
+    }
+    return static_cast<uint8_t>(o);
 }
 
 void PlayerRender::getDeviceDimensions(int& w, int& h, int& pixelRatio) const {
@@ -412,6 +444,7 @@ void PlayerRender::fillPlayerCapabilities(wire::PlayerCapabilities& out) const {
         i_->sokolSurface->fillCapabilities(out);
     }
 #endif
+    out.streamFeatures |= motionStreamFeatures();  // 🎯T219.1 SP2Q
 }
 
 void PlayerRender::updateVideoTexture(const VideoFrame& frame) {
@@ -706,6 +739,19 @@ PlayerRender::PumpResult PlayerRender::pumpEvents() {
             r.upstreamEvents.push_back(e);
             break;
         case SDL_EVENT_SENSOR_UPDATE: {
+            // 🎯T219.1 gyroscope → SP2Q (device frame; the server frames it).
+            if (i_->gyroSensor && e.sensor.which == i_->gyroId) {
+                if (std::isfinite(e.sensor.data[0]) &&
+                    std::isfinite(e.sensor.data[1]) &&
+                    std::isfinite(e.sensor.data[2])) {
+                    r.hasGyro = true;
+                    r.gyro[0] = e.sensor.data[0];
+                    r.gyro[1] = e.sensor.data[1];
+                    r.gyro[2] = e.sensor.data[2];
+                    r.gyroTimestampNs = e.sensor.sensor_timestamp;
+                }
+                break;
+            }
             // A backend with no real data source can deliver non-finite
             // samples (observed: Emscripten devicemotion with no feed →
             // NaN, which detonates server-side physics). Never forward.

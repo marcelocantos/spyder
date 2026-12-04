@@ -10,6 +10,8 @@ import android.graphics.Insets;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.hardware.Sensor;
+import android.hardware.SensorManager;
 import android.os.Bundle;
 import android.os.Looper;
 import android.view.View;
@@ -54,6 +56,31 @@ public class PlayerActivity extends SDLActivity {
     // go to native, which silences playback and tells the server to pause.
     private AudioManager audioManager;
     private AudioFocusRequest audioFocusRequest;
+
+    // 🎯T219.1 Fused attitude for ge tilt parallax over the stream. Native
+    // (Attitude_android.cpp) starts it only when the session asks; it then
+    // follows onPause / onResume. Null until the first sample.
+    private SensorManager sensorManager;
+    private Sensor gameRotationVector;
+    private volatile int attitudePeriodUs = 0;  // 0 = not requested
+    private volatile float[] attitude = null;
+    private final android.hardware.SensorEventListener attitudeListener =
+        new android.hardware.SensorEventListener() {
+            @Override
+            public void onSensorChanged(android.hardware.SensorEvent ev) {
+                float qx = ev.values[0], qy = ev.values[1], qz = ev.values[2];
+                float qw;
+                if (ev.values.length > 3) {
+                    qw = ev.values[3];
+                } else {
+                    float ss = qx * qx + qy * qy + qz * qz;
+                    qw = ss < 1f ? (float) Math.sqrt(1f - ss) : 0f;
+                }
+                attitude = new float[]{qx, qy, qz, qw};
+            }
+            @Override
+            public void onAccuracyChanged(Sensor sensor, int accuracy) { }
+        };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -110,6 +137,7 @@ public class PlayerActivity extends SDLActivity {
                     == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             nativeOnAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN);
         }
+        registerAttitude();  // 🎯T219.1
     }
 
     @Override
@@ -120,10 +148,40 @@ public class PlayerActivity extends SDLActivity {
         if (audioManager != null && audioFocusRequest != null) {
             audioManager.abandonAudioFocusRequest(audioFocusRequest);
         }
+        if (sensorManager != null) sensorManager.unregisterListener(attitudeListener);  // 🎯T219.1
     }
 
     /** ge 🎯T218 — native: player/src/AudioFocus_android.cpp. */
     private static native void nativeOnAudioFocusChange(int focusChange);
+
+    /** 🎯T219.1: start TYPE_GAME_ROTATION_VECTOR at about {@code hz} (native). */
+    public void startAttitude(int hz) {
+        attitudePeriodUs = 1000000 / Math.max(1, hz);
+        registerAttitude();
+    }
+
+    /** 🎯T219.1: stop the attitude sensor (native). */
+    public void stopAttitude() {
+        attitudePeriodUs = 0;
+        if (sensorManager != null) sensorManager.unregisterListener(attitudeListener);
+        attitude = null;
+    }
+
+    /** 🎯T219.1: latest attitude {x, y, z, w}, or null before the first sample. */
+    public float[] getAttitude() { return attitude; }
+
+    private void registerAttitude() {
+        if (attitudePeriodUs <= 0) return;
+        if (sensorManager == null) {
+            sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+            gameRotationVector = sensorManager == null ? null
+                : sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
+        }
+        if (sensorManager != null && gameRotationVector != null) {
+            sensorManager.registerListener(attitudeListener, gameRotationVector,
+                attitudePeriodUs);
+        }
+    }
 
     /** Cutouts only (not status/nav/gesture). Native: CutoutInsets_android.cpp. */
     public int[] getDisplayCutoutInsets() { return cutoutInsets; }

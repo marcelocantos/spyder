@@ -113,6 +113,11 @@ public:
     // wire::kStreamFeatAudio, so the server streams the game's audio.
     void setOnAudioPacket(std::function<void(const std::uint8_t*, std::size_t)>);
 
+    // 🎯T219.1 Player → server: SP2Q gyroscope / attitude sample. The
+    // caller sends only when SessionConfig asked and the player advertised
+    // kStreamFeatMotion (MotionStreamer).
+    bool sendMotionSample(const wire::MotionSample&);
+
     // Player → server: safe-area change (orientation / chrome).
     bool sendSafeAreaUpdate(const wire::SafeAreaUpdate&);
 

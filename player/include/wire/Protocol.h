@@ -42,6 +42,7 @@ constexpr uint32_t kBlobResendMagic     = 0x53503252;  // "SP2R" — player → 
 constexpr uint32_t kPerfReportMagic     = 0x5350325A;  // "SP2Z" — server → player: per-second production stats + clock echo (🎯T220)
 constexpr uint32_t kPerfPingMagic       = 0x5350327A;  // "SP2z" — player → server: clock-offset probe (🎯T220)
 constexpr uint32_t kAudioMagic          = 0x5350324F;  // "SP2O" — server → player: game audio stream (🎯T218)
+constexpr uint32_t kMotionSampleMagic   = 0x53503251;  // "SP2Q" — player → server: gyroscope / attitude sample (🎯T219.1)
 
 // 🎯T158: server → primary glass. The server owns AccelSynth and its arm
 // policy; the glass follows this signal for relative-mouse delivery only
@@ -82,6 +83,12 @@ struct FrameMeta {
 // v12 (pending integration): game audio — SP2O AudioPacketHeader carrying
 //      an Opus stream (or its AudioStreamConfig record) server → player,
 //      gated on kStreamFeatAudio (🎯T218).
+// v12 (pending integration): motion sensors (🎯T219.1). SessionConfig.sensors
+//      gains kSensorGyroscope / kSensorAttitude and SessionConfig grows a
+//      trailing motionHz (players tolerate the 8-byte v11 record). A player
+//      that advertises kStreamFeatMotion sends SP2Q MotionSample at that rate
+//      while the server asked for gyro or attitude; the server ignores SP2Q
+//      from a player that did not advertise the bit.
 constexpr uint16_t kProtocolVersion = 11;
 constexpr size_t   kMaxMessageSize = 512 * 1024 * 1024;  // 512MB (matches ged/bridge.go)
 
@@ -138,6 +145,9 @@ constexpr uint32_t kStreamFeatPerfReport      = 1u << 8;
 // player that advertised this bit; a server build never plays audio on its
 // own host either way.
 constexpr uint32_t kStreamFeatAudio           = 1u << 3;
+// 🎯T219.1: player sends SP2Q MotionSample (gyroscope rate + fused attitude)
+// when SessionConfig.sensors asks for kSensorGyroscope or kSensorAttitude.
+constexpr uint32_t kStreamFeatMotion          = 1u << 4;
 
 // v2 adds streamFeatures (🎯T204.9).
 constexpr uint16_t kPlayerCapsVersion = 2;
@@ -283,6 +293,31 @@ struct AudioStreamConfig {
     uint32_t bitrate = 0;              // bits/s, informative
 };
 
+// ── Motion samples (🎯T219.1) ────────────────────────────────────────
+//
+// SP2Q (player → server, only from a player that advertised
+// kStreamFeatMotion, only while SessionConfig.sensors asks for gyroscope or
+// attitude): one sample of the glass's motion sensors, at most
+// SessionConfig.motionHz per second. Values are in the device-hardware frame
+// (SDL sensor convention); `orientation` is the glass's live
+// SDL_DisplayOrientation, so the server frames them exactly as a direct host
+// on that device would. Readers tolerate short (older) and long (newer)
+// payloads; a field the payload does not cover reads as absent.
+constexpr uint16_t kMotionSampleVersion = 1;
+constexpr uint8_t  kMotionHasGyro     = 1u << 0;  // gyro[] valid (rad/s)
+constexpr uint8_t  kMotionHasAttitude = 1u << 1;  // attitude[] valid (unit quaternion)
+
+struct MotionSample {
+    uint32_t magic = kMotionSampleMagic;
+    uint16_t version = kMotionSampleVersion;
+    uint8_t  flags = 0;          // kMotionHas*
+    uint8_t  orientation = 0;    // live SDL_DisplayOrientation of the glass
+    uint64_t timestampNs = 0;    // glass monotonic clock (informative)
+    float    gyro[3] = {0.f, 0.f, 0.f};          // rad/s, device frame
+    float    attitude[4] = {0.f, 0.f, 0.f, 1.f}; // x, y, z, w; device frame
+    uint32_t _reserved = 0;
+};
+
 // SessionConfig.transport (server → player): selected rung after intersection.
 constexpr uint8_t kTransportH264          = 0;
 constexpr uint8_t kTransportCommandStream = 1;
@@ -363,13 +398,23 @@ struct AspectLock {
 // flags (v8+ / 🎯T154): former pad byte. Older peers leave it 0.
 struct SessionConfig {
     uint32_t magic = kSessionConfigMagic;
-    uint8_t  sensors;       // Bitmask: kSensorAccelerometer
+    uint8_t  sensors;       // Bitmask: kSensor*
     uint8_t  orientation;   // kOrientation* value to lock, 0 = no lock
     uint8_t  transport = kTransportH264; // kTransport* selected rung
     uint8_t  flags = 0;     // kSessionFlag*
+    // v12+ (🎯T219.1): SP2Q rate the server asks for while sensors include
+    // gyroscope or attitude. 0 = player default (kDefaultMotionHz). A v11
+    // record is 8 bytes; readers must accept it and treat this as 0.
+    uint16_t motionHz = 0;
+    uint16_t _motionPad = 0;
 };
 
 constexpr uint8_t kSensorAccelerometer = 1;
+constexpr uint8_t kSensorGyroscope     = 1u << 1;  // 🎯T219.1 SP2Q gyro (rad/s)
+constexpr uint8_t kSensorAttitude      = 1u << 2;  // 🎯T219.1 SP2Q fused attitude
+constexpr uint16_t kDefaultMotionHz    = 60;
+// Smallest SessionConfig a reader accepts (the v11 record).
+constexpr size_t kSessionConfigMinBytes = 8;
 
 // SessionConfig.flags
 constexpr uint8_t kSessionFlagImmersive       = 1u << 0; // hide status/nav chrome
@@ -428,5 +473,8 @@ static_assert(sizeof(PerfPing) == 16, "SP2z v1 is 16 bytes");
 static_assert(kAudioMagic == 0x5350324Fu, "SP2O");
 static_assert(sizeof(AudioPacketHeader) == 40, "SP2O v1 header is 40 bytes");
 static_assert(sizeof(AudioStreamConfig) == 12, "SP2O config record is 12 bytes");
+static_assert(kMotionSampleMagic == 0x53503251u, "SP2Q");
+static_assert(sizeof(MotionSample) == 48, "SP2Q v1 is 48 bytes");
+static_assert(sizeof(SessionConfig) == 12, "SP2C v12 is 12 bytes");
 
 } // namespace wire
