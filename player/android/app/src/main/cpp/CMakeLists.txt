@@ -34,6 +34,16 @@ if(EXISTS "${SDL_TTF_SRC}/CMakeLists.txt")
     add_subdirectory(${SDL_TTF_SRC} ${CMAKE_CURRENT_BINARY_DIR}/SDL3_ttf)
 endif()
 
+# libopus (xiph/opus, BSD-3-Clause; NOTICES.md) decodes the game audio a ge
+# stream server sends (ge 🎯T218).
+set(OPUS_SRC "${PLAYER_ROOT}/vendor/github.com/xiph/opus")
+set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+add_subdirectory(${OPUS_SRC} ${CMAKE_CURRENT_BINARY_DIR}/opus EXCLUDE_FROM_ALL)
+
 set(FFMPEG_DIR ${PLAYER_ROOT}/vendor/ffmpeg)
 set(LUNASVG_DIR ${PLAYER_ROOT}/vendor/lunasvg)
 file(GLOB LUNASVG_SRC ${LUNASVG_DIR}/source/*.cpp)
@@ -141,6 +151,9 @@ add_library(main SHARED
     ${PLAYER_ROOT}/src/CutoutInsets_android.cpp
     ${PLAYER_ROOT}/src/player_stubs.cpp
     ${PLAYER_ROOT}/src/player_sprite_stub.cpp
+    ${PLAYER_ROOT}/src/StreamAudio.cpp
+    ${PLAYER_ROOT}/src/AudioFocus_android.cpp
+    ${PLAYER_ROOT}/src/audio.cpp
     ${PLAYER_ROOT}/src/VideoDecoder_android.cpp
     ${PLAYER_ROOT}/src/VideoDecoder_ffmpeg.cpp
     ${PLAYER_ROOT}/vendor/src/sqlite3.c
@@ -179,6 +192,7 @@ target_include_directories(main PRIVATE
 )
 
 target_link_libraries(main PRIVATE
+    opus
     pigeon_core
     SDL3::SDL3
     spydersokol-gles

@@ -16,6 +16,16 @@ if(NOT EXISTS "${PLAYER_ROOT}/player_core.cpp")
     message(FATAL_ERROR "PLAYER_ROOT=${PLAYER_ROOT} missing player_core.cpp")
 endif()
 
+# libopus (xiph/opus, BSD-3-Clause; NOTICES.md) decodes the game audio a ge
+# stream server sends (ge 🎯T218).
+set(OPUS_SRC "${PLAYER_ROOT}/vendor/github.com/xiph/opus")
+set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+add_subdirectory(${OPUS_SRC} ${CMAKE_CURRENT_BINARY_DIR}/opus EXCLUDE_FROM_ALL)
+
 set(LUNASVG_DIR ${PLAYER_ROOT}/vendor/lunasvg)
 file(GLOB LUNASVG_SRC ${LUNASVG_DIR}/source/*.cpp)
 file(GLOB PLUTOVG_SRC ${LUNASVG_DIR}/plutovg/source/*.c)
@@ -46,6 +56,9 @@ set(PLAYER_SOURCES
     ${PLAYER_ROOT}/src/CutoutInsets_stub.cpp
     ${PLAYER_ROOT}/src/player_stubs.cpp
     ${PLAYER_ROOT}/src/player_sprite_stub.cpp
+    ${PLAYER_ROOT}/src/StreamAudio.cpp
+    ${PLAYER_ROOT}/src/AudioFocus_ios.mm
+    ${PLAYER_ROOT}/src/audio.cpp
     ${PLAYER_ROOT}/vendor/src/sqlite3.c
     ${PLAYER_ROOT}/vendor/src/sqlpipe.cpp
     ${PLAYER_ROOT}/vendor/src/lz4.c
@@ -118,6 +131,7 @@ function(add_player_variant target_name bundle_id info_plist xcassets_dir)
         ${CMAKE_CURRENT_SOURCE_DIR}
     )
 
+    target_link_libraries(${target_name} PRIVATE opus)
     target_link_libraries(${target_name} PRIVATE
         -lSDL3
         -lSDL3_image
