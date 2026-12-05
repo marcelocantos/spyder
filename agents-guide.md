@@ -65,8 +65,9 @@ lsof -iTCP:3030 -sTCP:LISTEN
 {"name": "app_exec", "arguments": {"script": "devices(platform=\"all\")"}}
 ```
 
-If `lsof` returns nothing, the service isn't running — check
-`brew services list | grep spyder` and `brew services restart spyder`.
+If `lsof` returns nothing, the LaunchAgent isn't running. Restart it
+with `launchctl kickstart -k gui/$(id -u)/com.marcelocantos.spyder`.
+`brew services` must stay stopped.
 
 ### Generic MCP client config
 
@@ -2689,14 +2690,20 @@ restart that forgets `SPYDER_ADDR` still comes back on the previous
 address (🎯T103). A loopback bind while iOS/Android devices are in
 inventory logs a warning — LAN glasses cannot reach 127.0.0.1.
 
-### Brew-services environment (launchd)
+### LaunchAgent bind (not a Homebrew service on every interface)
 
-When spyder runs as a Homebrew service, launchd doesn't inherit your
-shell env. The formula sets a default `PATH` that covers
-`/opt/homebrew/bin` and the usual system paths. The bundled `ios`
-tunnel binary lives at `$(brew --prefix)/libexec/spyder/ios` and is
-resolved relative to the spyder executable automatically. No
-`launchctl setenv PATH` surgery required on a fresh machine.
+Day-to-day MCP is the LaunchAgent `com.marcelocantos.spyder`. Its plist
+sets `SPYDER_ADDR=127.0.0.1:3030`, so the daemon listens on loopback.
+`SPYDER_ADDR=:3030` or `spyder serve --addr :3030` is an explicit LAN
+bind. `brew services` must stay stopped; do not restart spyder with
+`brew services`.
+
+`launchd/run-spyder.sh` runs `daemon-pin`, which keeps a pinned copy of
+the installed keg at `~/.local/libexec/pinned/spyder/` (the binary
+launchd executes, so a Homebrew upgrade does not move the path macOS
+keyed the privacy grants to). The bundled `ios` tunnel binary sits
+beside that pinned executable and is resolved relative to it. Restart
+with `launchctl kickstart -k gui/$(id -u)/com.marcelocantos.spyder`.
 
 ## Screen recording
 
@@ -2755,8 +2762,8 @@ holder).
   Dashboard: `/dashboard#battery`.
 - **"tunneld unavailable"** in a tool error → the bundled `ios tunnel
   start --userspace` child process is meant to be running. If spyder
-  started it but it crashed, `brew services restart spyder` brings it
-  back up. Required on iOS 17+ for `screenshot` and for stable device
+  started it but it crashed, `launchctl kickstart -k gui/$(id -u)/com.marcelocantos.spyder` brings it
+  back up. Do not use `brew services`. Required on iOS 17+ for `screenshot` and for stable device
   enumeration; iOS <17 devices keep working over USBMux even without
   the tunnel.
 - **"Developer Mode is not enabled"** in a tool error (iOS 17+) → on
