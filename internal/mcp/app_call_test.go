@@ -21,6 +21,8 @@ func TestAppMethodsAndCall_DiscoverAndInvoke(t *testing.T) {
 		AppVersion: "9.9",
 		Methods: []appchannel.MethodDescriptor{
 			{Name: appchannel.MethodPing},
+			{Name: appchannel.MethodAudioSetMuted},
+			{Name: appchannel.MethodAudioStatus},
 			{
 				Name:          "select_country",
 				ExampleParams: map[string]any{"id": "FR"},
@@ -60,6 +62,12 @@ func TestAppMethodsAndCall_DiscoverAndInvoke(t *testing.T) {
 	if byName["ping"]["kind"] != "engine" {
 		t.Errorf("ping kind=%v want engine", byName["ping"]["kind"])
 	}
+	for _, name := range []string{appchannel.MethodAudioSetMuted, appchannel.MethodAudioStatus} {
+		if byName[name]["kind"] != "engine" {
+			t.Errorf("%s kind=%v want engine", name, byName[name]["kind"])
+		}
+	}
+
 	sel := byName["select_country"]
 	if sel["kind"] != "app" {
 		t.Errorf("select_country kind=%v want app", sel["kind"])

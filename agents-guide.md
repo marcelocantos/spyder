@@ -2810,3 +2810,13 @@ Use independent native process identity/stop proof for cleanup when transport
 fails. For the standing read-only hardware gate, reserve the canonical UDID
 before `make test-live-process-cancel SPYDER_LIVE_UDID=<UDID>`; the gate changes
 only its own loopback transport and does not launch/stop apps.
+
+### Silent GE testing
+
+Direct GE apps containing the audio output mute integration launch silently
+through Spyder on desktop, simulators, emulators and real devices. Playback
+and saved music settings continue normally. Use `app_call` with
+`method="audio_status"` to inspect the process mute, or
+`method="audio_set_muted", params={"muted": False}` for explicit audio review.
+`GE_AUDIO_MUTED=0` opts out at launch; `=1` also mutes launches without Spyder.
+Existing binaries need rebuilding against the updated engine.

@@ -342,6 +342,8 @@ const (
 	MethodSaveState        = "save_state"
 	MethodRestoreState     = "restore_state"
 	MethodScreenshotApp    = "screenshot_app"
+	MethodAudioSetMuted    = "audio_set_muted"
+	MethodAudioStatus      = "audio_status"
 
 	// Tweak control (🎯T91.2): tweak plane on the
 	// app-channel so a direct-mode app is tunable via spyder only.
@@ -398,6 +400,8 @@ var KnownMethods = []string{
 	MethodSaveState,
 	MethodRestoreState,
 	MethodScreenshotApp,
+	MethodAudioSetMuted,
+	MethodAudioStatus,
 	MethodTweakList,
 	MethodTweakGet,
 	MethodTweakSet,
