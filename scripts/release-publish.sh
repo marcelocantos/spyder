@@ -109,10 +109,10 @@ if [[ "$SKIP_BREW" == false ]]; then
 	daemon_service="gui/$(id -u)/${DAEMON_LABEL}"
 	if command -v launchctl >/dev/null 2>&1 && launchctl print "$daemon_service" >/dev/null 2>&1; then
 		# A restart kills every device run talking to :3030 (CLAUDE.md,
-		# "Restarts and lab runs"). Wait for the Pueue lab group to go idle.
-		if command -v pueue >/dev/null 2>&1; then
-			while pueue status --group lab 2>/dev/null | grep -q ' Running '; do
-				echo "release-publish: a Pueue lab job is running; waiting 30 s before restarting spyder …" >&2
+		# "Restarts and lab runs"). Wait until no cv job holds the lab pool.
+		if command -v cv >/dev/null 2>&1; then
+			while cv -pools 2>/dev/null | awk '$1 == "lab" && $3 > 0 { busy = 1 } END { exit !busy }'; do
+				echo "release-publish: a cv lab job is running; waiting 30 s before restarting spyder …" >&2
 				sleep 30
 			done
 		fi

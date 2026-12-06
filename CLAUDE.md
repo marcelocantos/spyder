@@ -118,11 +118,11 @@ or binary changes. Rules:
 Device runs hold leases and sessions on a daemon, and a restart kills
 them: every runner is SIGTERMed and reservation cleanup fails. Before
 restarting or redeploying the LaunchAgent daemon (`:3030`) or a dev
-daemon (`:3131`), run `pueue status --group lab`. If a job is running,
-wait for it to finish or queue the restart behind it:
+daemon (`:3131`), run `cv -pools` and look at the `lab` pool. If a job
+holds it, wait for it to finish or queue the restart behind it:
 
 ```bash
-pueue add --group lab --label 'spyder restart' -- launchctl kickstart -k "gui/$(id -u)/com.marcelocantos.spyder"
+cv -d -pool lab -label 'spyder restart' -- launchctl kickstart -k "gui/$(id -u)/com.marcelocantos.spyder"
 ```
 
 Afterwards, check `reservations` for leases the killed run left behind,
