@@ -23,12 +23,15 @@ often fails; Android is supported via `adb`.
   `logcat_buffer: "off"` opts a device out
 - The host adb server's lifecycle (🎯T194.5): restarted when something
   (Unity's exit) kills it, with app-channel reverse mappings restored
+- Wi-Fi reachability between the Mac and USB-attached Android devices
+  (`internal/lanprobe`): a probe each minute, shown as `lan` on device
+  rows while it is fresh
 - Session-aware test-run orchestration (`spyder run --` wraps the
   test command under an auto-acquired device reservation)
 - A bundled `ios` tunnel daemon (the go-ios CLI, spawned as a child
   process in `--userspace` mode) — provides the iOS-17+ RSD endpoint
   registry that the in-process iOS adapter queries
-- Stream relay, pairing, dashboard, and the **spyder player**
+- Stream relay, pigeon pairing (`internal/pigeonback`), dashboard, and the **spyder player**
   (`player/` → `bin/player`) — stream glass for headless game servers.
   **Transport note (2026-07-19): H.264 is deprecated in place.** The
   command-stream transport (ge SP2S, ge 🎯T128) is the default on both
@@ -161,6 +164,12 @@ it restarts.
 - **internal/inventory** — symbolic name resolution, JSON-backed
   (iOS / Android / desktop entries).
 - **internal/paths** — `~/.spyder/` path conventions.
+- **internal/pigeonback** — pigeon pairing backend. The daemon registers
+  with a relay so a player bound once can play stream servers on this
+  machine. An empty relay URL disables it.
+- **internal/lanprobe** — Wi-Fi reachability between the Mac and
+  USB-attached Android devices (ping toward the device, a UDP beacon
+  back, and the player's pigeon path counts).
 
 ## Device Inventory Format
 
@@ -206,19 +215,45 @@ Instead, the laptop is the test runner and `TEST-REPORT.json` at the
 repo root is the attestation:
 
 - `scripts/test-report.sh` (invoked via `make test-report`) runs every
-  tier on a clean tree and writes `TEST-REPORT.json`. Tiers:
-  1. `go-unit` — `go test ./...`
-  2. `live` — `go test -run '_Live$' ./internal/device/...` (gated on
-     `SPYDER_LIVE_UDID=<udid>`; requires a paired iOS device and the
-     bundled `ios tunnel start --userspace` running, which spyder
-     spawns automatically)
+  suite and writes `TEST-REPORT.json`. The suites are:
+  1. `go-unit` — `go test ./...` with the `SPYDER_LIVE_*` variables
+     unset, plus `github.com/danielpaulus/go-ios/ios/installationproxy`.
+  2. `pigeon-relay` — `make -s pigeon-relay-test`.
+  3. `govulncheck` — `GOWORK=off govulncheck ./...`. This suite is
+     skipped when `govulncheck` is not on `PATH`.
+  4. `player-wire` — on macOS, `make check-wire` and then
+     `./scripts/check-wire-ge-test.sh`. `make check-wire` runs the
+     player layout oracle, `make -C player check-blobstore`,
+     `make -C player check-perf`, and `scripts/check-wire-ge.sh`.
+     Other operating systems skip this suite.
+  5. `live` — `go test -run '_Live$' ./internal/device/...`, gated on
+     `SPYDER_LIVE_UDID`. It needs a paired iOS device and the bundled
+     `ios tunnel start --userspace`, which spyder spawns.
+  6. `live-sim` — `go test -run '_Live$' ./internal/simlease/`, gated
+     on `SPYDER_LIVE_SIM_RUNTIME` (for example `iOS 18.6`). It boots a
+     throwaway simulator.
+  7. `live-lan` — `go test -run '_Live$' ./internal/lanprobe/
+     ./internal/streamstats/ ./internal/logcatbuf/`, gated on
+     `SPYDER_LIVE_ANDROID_SERIAL` (a USB-attached Android device on the
+     Mac's Wi-Fi). The Wi-Fi toggle also needs
+     `SPYDER_LIVE_WIFI_RECONNECT=1`. `SPYDER_LIVE_LOGCAT_REBOOT=1`
+     also reboots the device so the suite can check that the logcat
+     buffer is applied again after boot.
+  8. `live-appraise` — the static-gate appraisal tests under
+     `./internal/mcp/`, gated on `SPYDER_LIVE_APPRAISE_DEVICE`. It
+     needs that device and a Claude login.
+- A skipped suite yields `overall: partial`. A failed suite yields
+  `overall: fail`. `overall: pass` means every suite passed.
+- `make pre-release` runs `scripts/check-test-report-fresh.sh`. The
+  script accepts a report whose `overall` is `pass` or `partial`, and
+  whose `head_sha` is an ancestor of `HEAD` with no later change on
+  the paths it watches (`internal/`, `bridge/src/`, `bridge/tests/`,
+  root `*.go` files, `Makefile`, `go.mod`, `go.sum`,
+  `bridge/pyproject.toml`, `bridge/uv.lock`, and `scripts/`). It does
+  not watch `player/`.
 - The report is an attestation — *the engineer ran these tests, here
-  are the per-tier outcomes*. Keeping it up to date relative to the
-  code is the engineer's responsibility. There is no automated
-  freshness check (the previous SHA-based one was removed; a better
-  mechanism is TBD).
-- HIL tiers (`integration`, `device`) skip routinely; `overall:
-  partial` is acceptable.
+  are the per-suite outcomes*. Keeping it up to date relative to the
+  code is the engineer's responsibility.
 
 Before pushing to `master` or cutting a release: `TEST-REPORT.json`
 should reflect a recent run with `overall ∈ {pass, partial}`.
