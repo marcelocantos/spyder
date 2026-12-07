@@ -42,10 +42,6 @@ namespace {
 constexpr const char* kBindingKey = "pigeon.binding"; // see PigeonLink.cpp
 constexpr uint64_t kReconnectMinMs = 1000;
 constexpr uint64_t kReconnectMaxMs = 10000;
-// How long a preselected server waits for an unanswered local-network
-// prompt before it plays over the relay. Unattended runs cannot answer it
-// (🎯T270: spyder cannot tap the iOS prompt), so the wait is bounded.
-constexpr uint64_t kPreselectLanHoldMs = 10000;
 
 constexpr spyder::la::float4 kText{0.92f, 0.94f, 0.97f, 1.0f};
 constexpr spyder::la::float4 kDim{0.60f, 0.64f, 0.70f, 1.0f};
@@ -179,7 +175,7 @@ int playerPigeon(const PigeonOptions& po, const PlayerOptions& baseOpts) {
     SPDLOG_INFO("spyder player starting in pigeon mode (secrets: {})",
                 spyder::secret::describe());
 
-    spyder::PigeonLink link({po.caFile, po.insecureSkipVerify, po.relayOverride, po.lan});
+    spyder::PigeonLink link({po.caFile, po.insecureSkipVerify, po.relayOverride});
     if (po.forget) link.forget();
 
     // Background work: one blocking pigeon call at a time.
@@ -204,7 +200,6 @@ int playerPigeon(const PigeonOptions& po, const PlayerOptions& baseOpts) {
     std::string preselect = po.serverName;
     std::atomic<uint64_t> nextConnectAt{0};
     std::atomic<uint64_t> backoff{kReconnectMinMs};
-    uint64_t lanHoldSince = 0; // when the preselect began waiting on the prompt
     int rc = 0;
 
     auto startPair = [&] {
@@ -287,24 +282,8 @@ int playerPigeon(const PigeonOptions& po, const PlayerOptions& baseOpts) {
             const auto servers = link.catalog(&gen);
             const bool connected = link.state() == spyder::PigeonLink::State::Connected;
             // Hold a preselected server while the local-network prompt is
-            // up, for a while: the answer decides whether it plays over the
-            // LAN, but an unattended run must not wait on it for ever.
-            bool holdForLan = false;
-            if (connected && !preselect.empty() && link.lanAwaitsPermission()) {
-                const uint64_t now = SDL_GetTicks();
-                if (lanHoldSince == 0) {
-                    lanHoldSince = now;
-                    SPDLOG_INFO("picker: holding '{}' up to {} ms for the local-network prompt",
-                                preselect, kPreselectLanHoldMs);
-                }
-                holdForLan = now - lanHoldSince < kPreselectLanHoldMs;
-                if (!holdForLan) {
-                    SPDLOG_INFO("picker: local-network prompt still unanswered; playing '{}' "
-                                "over the relay",
-                                preselect);
-                }
-            }
-            if (connected && !preselect.empty() && !holdForLan) {
+            // up: the answer decides whether it plays over the LAN.
+            if (connected && !preselect.empty() && !link.lanAwaitsPermission()) {
                 for (const auto& s : servers) {
                     if (s.name == preselect) {
                         SPDLOG_INFO("picker: preselected server '{}' is in the catalogue", s.name);

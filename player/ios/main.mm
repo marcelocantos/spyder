@@ -17,8 +17,7 @@
 // Pigeon (🎯T93.3): -pigeon_token <token> [-pigeon_auto_confirm 1] pairs with a
 // spyder daemon; afterwards a launch with no -stream_addr reconnects with the
 // stored binding (Keychain) and shows the daemon's catalogue. -server_name
-// preselects a catalogue entry; -pigeon_relay host:port overrides the relay;
-// -pigeon_lan 0 keeps the session on the relay (no LAN upgrade).
+// preselects a catalogue entry; -pigeon_relay host:port overrides the relay.
 
 #include <TargetConditionals.h>
 #include "player_core.h"
@@ -191,8 +190,6 @@ int main(int argc, char* argv[]) {
             pigeon.forget = truthy(argv[++i]);
         } else if (std::strcmp(a, "-pigeon_usb_tunnel") == 0 && i + 1 < argc) {
             usbTunnelTcpPort = std::atoi(argv[++i]);
-        } else if (std::strcmp(a, "-pigeon_lan") == 0 && i + 1 < argc) {
-            pigeon.lan = truthy(argv[++i]);
         }
     }
     const bool argvAddr = !host.empty();
@@ -210,7 +207,6 @@ int main(int argc, char* argv[]) {
     if (std::string v = envOr("PIGEON_RELAY", "pigeon_relay"); !v.empty()) pigeon.relayOverride = v;
     if (std::string v = envOr("PIGEON_USB_TUNNEL", "pigeon_usb_tunnel"); !v.empty())
         usbTunnelTcpPort = std::atoi(v.c_str());
-    if (std::string v = envOr("PIGEON_LAN", "pigeon_lan"); !v.empty()) pigeon.lan = truthy(v);
     // Lab devices whose network path is unusable: tunnel pigeon's UDP over a
     // TCP port the host reaches through usbmux (`ios forward`). The relay
     // override must then name a loopback port, which the tunnel serves.

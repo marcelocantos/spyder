@@ -50,7 +50,6 @@ struct PigeonOptions {
     std::string storeDir;        // desktop: keep identity/binding here
     bool forget = false;         // drop the stored binding first
     bool exitAfterSession = false; // quit instead of returning to the list
-    bool lan = true;             // false: never try pigeon's LAN path (relay only)
 };
 
 // True when a binding is stored (storeDir: desktop override, else default).
