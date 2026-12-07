@@ -13,7 +13,9 @@ import (
 
 // TestMain keeps this package's tests off the real adb and the real
 // usbmuxd unless a live tier is enabled (see packages adbstub and
-// usbmuxstub).
+// usbmuxstub), and removes the spyder binary the CLI tests share.
 func TestMain(m *testing.M) {
-	os.Exit(adbstub.RunTests(func() int { return usbmuxstub.RunTests(m.Run) }))
+	code := adbstub.RunTests(func() int { return usbmuxstub.RunTests(m.Run) })
+	removeSharedSpyder()
+	os.Exit(code)
 }
