@@ -12,6 +12,8 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/marcelocantos/pigeon"
+
+	"github.com/marcelocantos/spyder/internal/pigeonback/pigeontest"
 )
 
 // TestLANPathCarriesCatalogAndWire: a bound player that prefers the LAN
@@ -19,7 +21,7 @@ import (
 // upgrade, offered over the relay session), and the catalogue and a wire
 // then run over the direct connection.
 func TestLANPathCarriesCatalogAndWire(t *testing.T) {
-	relayURL, clientTLS := startPigeonRelay(t)
+	relayURL, clientTLS := pigeontest.StartRelay(t)
 	sr, wsBase := startStreamRelay(t)
 	h := &harness{relayURL: relayURL, tls: clientTLS, sr: sr, wsBase: wsBase,
 		stateDir: t.TempDir(), lanAddr: "127.0.0.1:0"}
