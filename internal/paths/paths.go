@@ -73,9 +73,10 @@ func USBSpeedPath() string {
 	return filepath.Join(Base(), "usb-speed.json")
 }
 
-// ListenAddrPath returns the last successful serve bind
-// (~/.spyder/listen-addr). A supervisor restart without SPYDER_ADDR
-// or --addr reuses this so LAN glasses keep working (🎯T103).
+// ListenAddrPath returns the last successful loopback serve bind
+// (~/.spyder/listen-addr). A restart without SPYDER_ADDR or --addr
+// reuses it (🎯T103). A LAN bind is never remembered: it lasts for the
+// run that asked for it (🎯T290).
 func ListenAddrPath() string {
 	return filepath.Join(Base(), "listen-addr")
 }
