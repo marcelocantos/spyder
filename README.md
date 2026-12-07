@@ -109,6 +109,7 @@ has signatures.
 | Sim leases | `sim_acquire`, `sim_release`, `sim_renew`, `sim_leases` — spyder alone boots and shuts down simulators; expired leases are reaped |
 | Sim inventory | `sim_inventory`, `sim_prune`, `sim_prune_runtimes`, `sim_claim`, `sim_unclaim` — who owns each simulator, AVD and runtime, its size and last use; dry-run-first cleanup of unowned ones |
 | Pigeon players | `pair_player`, `pair_status`, `pair_confirm`, `pairings`, `pairing_revoke` — a player bound once over pigeon plays any stream server on this daemon (🎯T93.2; [docs/streaming-data-plane-plan.md](docs/streaming-data-plane-plan.md)) |
+| LAN / Wi-Fi | `lan_check`, `wifi_reconnect` — `lan_check` probes USB-attached Android devices and is not reservation-gated. `wifi_reconnect` toggles that device's Wi-Fi, is reservation-gated, and refuses iOS |
 | Sim / emu | `sim_list`, `sim_create`, `sim_boot`, `sim_shutdown`, `sim_delete`, `emu_list`, `emu_create`, `emu_boot`, `emu_shutdown`, `emu_delete` |
 | Visual / record / net | `baseline_update`, `diff`, `baselines_list`, `record_start`, `record_stop`, `network` |
 | OS control | `perf_fps`, `port_forward_start`, `port_forward_stop`, `port_forward_list`, `input_tap`, `input_swipe`, `input_key`, `input_text`, `ui_tree`, `ui_tap`, `screen_secure`, `device_setting`, `system_alert`, `system_alert_tap` |
@@ -119,8 +120,8 @@ has signatures.
 
 Notifications call a webhook (for example a T3 Code thread webhook) when an
 event fires: a device connects, an app-channel session changes, a reservation
-or health state changes, a verification run completes, or a script publishes a
-`custom.*` event. Subscriptions take exact-match filters and family wildcards
+or health state changes, a LAN reachability change (`lan.reachability`), a
+verification run completes, or a script publishes a `custom.*` event. Subscriptions take exact-match filters and family wildcards
 (`app.*`), run once or recurring, and survive daemon restarts with retried,
 deduplicated delivery. CLI: `spyder notify events|subscribe|connected|list|cancel|publish`.
 See [agents-guide.md](agents-guide.md) ("The `app_exec` entry point") for the
