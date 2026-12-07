@@ -36,28 +36,33 @@ func liveDevice(t *testing.T) string {
 	return serial
 }
 
-// deadNeighbour finds an address on ip's /24 that does not answer the
+// silentNeighbour finds an address on ip's /24 that does not answer the
 // Mac's ping, to stand in for a device whose inbound frames are lost.
-func deadNeighbour(t *testing.T, ip string) string {
-	t.Helper()
+// A miss is a result. It does not skip the caller: the healthy probe
+// and this search are different tests, and a skip would replace a
+// finished healthy result.
+func silentNeighbour(ip string, answers func(string) bool) (string, bool) {
 	base := net.ParseIP(ip).To4()
+	if base == nil || answers == nil {
+		return "", false
+	}
 	for last := 254; last > 200; last-- {
 		cand := net.IPv4(base[0], base[1], base[2], byte(last)).String()
 		if cand == ip {
 			continue
 		}
-		if !HostPing(context.Background(), cand) {
-			return cand
+		if !answers(cand) {
+			return cand, true
 		}
 	}
-	t.Skip("no silent address found on the device's network")
-	return ""
+	return "", false
 }
 
 // TestProbeAndroid_Live probes a real device over the real network: the
 // Mac's ping, the device's UDP beacon to a real listener, and its Wi-Fi
-// details. It then simulates a one-way failure by pointing the Mac's
-// ping at a silent address while the device's beacon still arrives.
+// details, then reads a player log line back. The one-way simulation is
+// TestProbeAndroidOneWay_Live, so a missing silent neighbour cannot
+// replace this result with a skip.
 func TestProbeAndroid_Live(t *testing.T) {
 	serial := liveDevice(t)
 	b, err := ListenBeacon()
@@ -97,8 +102,31 @@ func TestProbeAndroid_Live(t *testing.T) {
 	if pp.LANDialFailed < 1 || !strings.Contains(pp.Last, marker) {
 		t.Errorf("the player line written to logcat was not read back: %+v", pp)
 	}
+}
 
-	dead := deadNeighbour(t, obs.WiFi.IP)
+// TestProbeAndroidOneWay_Live simulates a one-way failure by pointing
+// the Mac's ping at a silent address while the device's beacon still
+// arrives. With no silent address this test skips itself. That does not
+// skip TestProbeAndroid_Live.
+func TestProbeAndroidOneWay_Live(t *testing.T) {
+	serial := liveDevice(t)
+	b, err := ListenBeacon()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	p := &Prober{Adb: liveAdb, Beacon: b}
+	obs := p.ProbeAndroid(context.Background(), serial, PlayerCursor{})
+	if obs.State != StateOK || obs.WiFi == nil || obs.WiFi.IP == "" {
+		t.Fatalf("need a healthy probe before simulating one-way loss, got %s (%s) wifi=%+v", obs.State, obs.Detail, obs.WiFi)
+	}
+	dead, found := silentNeighbour(obs.WiFi.IP, func(ip string) bool {
+		return HostPing(context.Background(), ip)
+	})
+	if !found {
+		t.Skip("no silent address found on the device's network")
+	}
 	p.PingTarget = func(string) string { return dead }
 	obs = p.ProbeAndroid(context.Background(), serial, PlayerCursor{})
 	t.Logf("simulated one-way probe (ping to %s): state=%s to=%s from=%s detail=%q", dead, obs.State, obs.ToDevice, obs.FromDevice, obs.Detail)
@@ -138,4 +166,54 @@ func TestReconnectAndroid_Live(t *testing.T) {
 	if obs.State != StateOK {
 		t.Fatalf("after reconnect: %s (%s)", obs.State, obs.Detail)
 	}
+}
+
+func TestSilentNeighbourMissIsAResult(t *testing.T) {
+	if got, ok := silentNeighbour("10.9.8.7", func(string) bool { return true }); ok || got != "" {
+		t.Fatalf("silentNeighbour() = %q, %v; a full subnet is a miss, not a skip", got, ok)
+	}
+	if got, ok := silentNeighbour("10.9.8.7", func(ip string) bool { return ip != "10.9.8.254" }); !ok || got != "10.9.8.254" {
+		t.Fatalf("silentNeighbour() = %q, %v; want 10.9.8.254", got, ok)
+	}
+	if got, ok := silentNeighbour("10.9.8.254", func(ip string) bool { return ip != "10.9.8.253" }); !ok || got != "10.9.8.253" {
+		t.Fatalf("silentNeighbour() = %q, %v; want the next address when the device holds .254", got, ok)
+	}
+	if _, ok := silentNeighbour("not-an-ip", func(string) bool { return false }); ok {
+		t.Fatal("silentNeighbour accepted a non-IPv4 address")
+	}
+}
+
+// TestHealthyLiveProbeDoesNotSkipForAMissingNeighbour reads the live
+// tests back. A t.Skip in the neighbour search used to run after the
+// healthy assertions, and Go then recorded the whole test as skipped.
+func TestHealthyLiveProbeDoesNotSkipForAMissingNeighbour(t *testing.T) {
+	src, err := os.ReadFile("live_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := functionBody(string(src), "TestProbeAndroid_Live")
+	if body == "" {
+		t.Fatal("TestProbeAndroid_Live not found")
+	}
+	if strings.Contains(body, "silentNeighbour") || strings.Contains(body, "deadNeighbour") || strings.Contains(body, "t.Skip(") {
+		t.Fatal("TestProbeAndroid_Live runs the neighbour search or skips; a miss would replace the healthy result")
+	}
+	one := functionBody(string(src), "TestProbeAndroidOneWay_Live")
+	if !strings.Contains(one, "silentNeighbour") || !strings.Contains(one, "t.Skip(") {
+		t.Fatal("the one-way simulation is not a separate test that skips only itself")
+	}
+}
+
+func functionBody(src, name string) string {
+	const marker = "func "
+	start := strings.Index(src, marker+name+"(t *testing.T)")
+	if start < 0 {
+		return ""
+	}
+	rest := src[start+len(marker):]
+	next := strings.Index(rest, "\nfunc ")
+	if next < 0 {
+		return src[start:]
+	}
+	return src[start : start+len(marker)+next]
 }
