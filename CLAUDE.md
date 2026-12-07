@@ -64,7 +64,7 @@ make player                           # stream glass → bin/player (self-contai
 bin/spyder run -- xcodebuild test ... # wrapper: runs cmd under device reservation
 bin/player --host localhost --port 3030 --name tiltbuggy
 
-# Register with Claude Code (points at the brew daemon):
+# Register with Claude Code (LaunchAgent on 127.0.0.1:3030):
 claude mcp add --scope user --transport http spyder http://localhost:3030/mcp
 ```
 

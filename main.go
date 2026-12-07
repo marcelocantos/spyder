@@ -120,9 +120,9 @@ Serve:
 
   Default bind is 127.0.0.1:3030 (loopback). Precedence: --addr, then
   SPYDER_ADDR, then the last successful bind (~/.spyder/listen-addr),
-  then the loopback default. The Homebrew service sets SPYDER_ADDR=":3030"
-  so LAN devices (stream glasses, app-channel dial-backs) can reach the
-  daemon. A loopback bind while mobile devices are in inventory logs a
+  then the loopback default. The LaunchAgent plist sets SPYDER_ADDR to
+  127.0.0.1:3030. SPYDER_ADDR=:3030 or --addr :3030 is an explicit LAN
+  bind. A loopback bind while mobile devices are in inventory logs a
   warning (🎯T103).
 
   Runs an MCP server over streamable HTTP. Register with Claude Code:
