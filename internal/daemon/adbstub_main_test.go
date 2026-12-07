@@ -8,8 +8,12 @@ import (
 	"testing"
 
 	"github.com/marcelocantos/spyder/internal/adbstub"
+	"github.com/marcelocantos/spyder/internal/usbmuxstub"
 )
 
-// TestMain keeps this package's tests off the real adb unless a live
-// tier is enabled (see package adbstub).
-func TestMain(m *testing.M) { os.Exit(adbstub.RunTests(m.Run)) }
+// TestMain keeps this package's tests off the real adb and the real
+// usbmuxd unless a live tier is enabled (see packages adbstub and
+// usbmuxstub).
+func TestMain(m *testing.M) {
+	os.Exit(adbstub.RunTests(func() int { return usbmuxstub.RunTests(m.Run) }))
+}

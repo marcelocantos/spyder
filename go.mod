@@ -16,6 +16,7 @@ require (
 	golang.org/x/image v0.39.0
 	golang.org/x/net v0.60.0
 	gopkg.in/yaml.v3 v3.0.1
+	howett.net/plist v0.0.0-20200419221736-3b63eb3a43b5
 	modernc.org/sqlite v1.50.0
 	software.sslmate.com/src/go-pkcs12 v0.2.0
 )
@@ -80,7 +81,6 @@ require (
 	golang.org/x/tools v0.49.0 // indirect
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect
 	gvisor.dev/gvisor v0.0.0-20240405191320-0878b34101b5 // indirect
-	howett.net/plist v0.0.0-20200419221736-3b63eb3a43b5 // indirect
 	modernc.org/libc v1.72.0 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
