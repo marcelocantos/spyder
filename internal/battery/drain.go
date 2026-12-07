@@ -32,6 +32,14 @@ const (
 	// drainStale: a latest sample older than this means the device is not
 	// being sampled (disconnected), so no trend is reported.
 	drainStale = 5 * time.Minute
+	// drainNoiseRate is the steepest slope, in percent per hour, still
+	// treated as flat (🎯T237). The least-squares fit of a level that never
+	// moves returns float noise (observed -2.5e-13 %/h), not exactly zero;
+	// without a floor that reads as "falling", projects the floor billions
+	// of years out, and overflows the horizon check into at_risk. Levels
+	// are whole percents, so any real fall over the fit window is orders
+	// of magnitude steeper than this.
+	drainNoiseRate = 0.1
 )
 
 // Point is one level observation.
@@ -79,12 +87,12 @@ func Assess(points []Point, now time.Time) *device.PowerTrend {
 	if len(window) >= 3 && latest.TS.Sub(window[0].TS) >= drainMinSpan {
 		rate := slopePerHour(window)
 		t.RatePctPerHour = &rate
-		if rate < 0 && latest.Level > DrainFloor {
+		if isFalling(rate) && latest.Level > DrainFloor {
 			m := int(math.Round(float64(latest.Level-DrainFloor) / -rate * 60))
 			t.MinutesToFloor = &m
 		}
 	}
-	falling := t.RatePctPerHour != nil && *t.RatePctPerHour < 0
+	falling := t.RatePctPerHour != nil && isFalling(*t.RatePctPerHour)
 	if t.RatePctPerHour == nil {
 		falling = !latest.Charging
 	}
@@ -117,6 +125,12 @@ func Assess(points []Point, now time.Time) *device.PowerTrend {
 		t.Reason = fmt.Sprintf("falling %.0f%%/h; reaches %d%% in about %d min", -*t.RatePctPerHour, DrainFloor, *t.MinutesToFloor)
 	}
 	return t
+}
+
+// isFalling reports whether a fitted rate is a real fall, not the float
+// noise a flat series fits to.
+func isFalling(ratePctPerHour float64) bool {
+	return ratePctPerHour < -drainNoiseRate
 }
 
 // slopePerHour is the least-squares level slope in percent per hour.
