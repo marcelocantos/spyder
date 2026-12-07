@@ -4,6 +4,8 @@
 package mcp
 
 import (
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -278,6 +280,26 @@ func TestReservationStatus_FreeDevice(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("free-device status missing %q: %s", want, body)
 		}
+	}
+}
+
+// wifi_reconnect refuses a device another owner holds
+// (TestWiFiReconnectRefusesADeviceAnotherOwnerHolds); reservation_status
+// must say so, or callers are told the verb is free to use (🎯T266).
+func TestReservationStatus_ListsWiFiReconnectAsGated(t *testing.T) {
+	h, _ := newHandlerWithReservations(t, nil, nil)
+	r := dispatchJSON(t, h, "reservation_status", map[string]any{"device": "Raspberry"})
+	if r.IsError {
+		t.Fatalf("reservation_status should succeed; body=%s", resultText(t, &r))
+	}
+	var out struct {
+		GatedVerbs []string `json:"gated_verbs"`
+	}
+	if err := json.Unmarshal([]byte(resultText(t, &r)), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(out.GatedVerbs, "wifi_reconnect") {
+		t.Fatalf("gated_verbs does not list wifi_reconnect: %q", out.GatedVerbs)
 	}
 }
 
