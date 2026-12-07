@@ -47,7 +47,10 @@ func TestRunMonitor_ExitsOnContextCancel(t *testing.T) {
 
 	select {
 	case <-finished:
-	case <-time.After(2 * time.Second):
+	// An upper bound on an event, not an expected latency: RunMonitor joins
+	// the real `log stream` subprocess (kill, then Wait), which can take
+	// seconds to reap on a loaded machine. A genuine hang still fails.
+	case <-time.After(60 * time.Second):
 		t.Fatal("RunMonitor did not return after context cancel")
 	}
 }
