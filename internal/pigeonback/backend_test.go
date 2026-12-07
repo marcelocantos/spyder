@@ -103,6 +103,7 @@ type harness struct {
 	wsBase   string
 	backend  *Backend
 	stateDir string
+	lanAddr  string // non-empty ⇒ the backend offers pigeon's LAN path here
 	cancel   context.CancelFunc
 	token    string // the token of the last pair()
 }
@@ -123,7 +124,8 @@ func newHarnessWith(t *testing.T, relayURL string, clientTLS *tls.Config) *harne
 
 func (h *harness) start(t *testing.T) {
 	t.Helper()
-	b, err := New(Config{StreamRelay: h.sr, StateDir: h.stateDir, RelayURL: h.relayURL, TLS: h.tls})
+	b, err := New(Config{StreamRelay: h.sr, StateDir: h.stateDir, RelayURL: h.relayURL, TLS: h.tls,
+		LAN: h.lanAddr != "", LANAddr: h.lanAddr})
 	if err != nil {
 		t.Fatal(err)
 	}

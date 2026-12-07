@@ -68,6 +68,9 @@ type Config struct {
 	Token string
 	// LAN starts a direct-path QUIC listener (pigeon LAN upgrade).
 	LAN bool
+	// LANAddr is the LAN listener's bind address; "" ⇒ every interface on
+	// a free port, advertised at the machine's LAN IP.
+	LANAddr string
 	// TokenTTL bounds each pairing token; 0 ⇒ pigeon's default (5 min).
 	TokenTTL time.Duration
 }
@@ -220,7 +223,7 @@ func (b *Backend) Run(parent context.Context) {
 	var lan *pigeon.LANServer
 	if b.cfg.LAN {
 		var err error
-		lan, err = pigeon.NewLANServer("", nil)
+		lan, err = pigeon.NewLANServer(b.cfg.LANAddr, nil)
 		if err != nil {
 			slog.Warn("pigeon: LAN listener unavailable; relay path only", "error", err)
 			lan = nil
