@@ -132,9 +132,11 @@ fi
 # Mac's Wi-Fi). Probes it for real, reads a player log line back through
 # logcat, and simulates a one-way failure. SPYDER_LIVE_WIFI_RECONNECT=1 also
 # toggles the device's Wi-Fi. It also reads PlayerFPS lines back the way
-# stream_stats does (🎯T283).
+# stream_stats does (🎯T283), and shrinks then grows the device's logcat
+# buffer (🎯T284); SPYDER_LIVE_LOGCAT_REBOOT=1 also reboots it to check the
+# per-boot re-apply.
 if [[ -n "${SPYDER_LIVE_ANDROID_SERIAL:-}" ]]; then
-  run_suite live-lan "go test $DEFAULT_TIMEOUT $GO_TEST_FLAGS -count=1 -run '_Live$' ./internal/lanprobe/ ./internal/streamstats/"
+  run_suite live-lan "go test $DEFAULT_TIMEOUT $GO_TEST_FLAGS -count=1 -run '_Live$' ./internal/lanprobe/ ./internal/streamstats/ ./internal/logcatbuf/"
 else
   run_suite_skipped live-lan "set SPYDER_LIVE_ANDROID_SERIAL=<serial> to run; needs a USB-attached Android device on the Mac's Wi-Fi"
 fi

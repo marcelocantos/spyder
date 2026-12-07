@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/lanprobe"
+	"github.com/marcelocantos/spyder/internal/logcatbuf"
 	"github.com/marcelocantos/spyder/internal/network"
 )
 
@@ -56,6 +57,9 @@ type Info struct {
 	// device, when it is fresh (🎯T260): one_way means the device reaches
 	// the Mac but the Mac's frames to it are lost.
 	LAN *lanprobe.Status `json:"lan,omitempty"`
+	// Logcat is what spyder did to an Android device's logcat buffers on
+	// its current boot (🎯T284).
+	Logcat *logcatbuf.Status `json:"logcat_buffer,omitempty"`
 }
 
 // LogFilter restricts which log lines are returned by LogRange or LogStream.
@@ -115,6 +119,9 @@ type State struct {
 
 	// LAN is the latest Wi-Fi reachability probe (🎯T260), when fresh.
 	LAN *lanprobe.Status `json:"lan,omitempty"`
+	// Logcat is what spyder did to an Android device's logcat buffers on
+	// its current boot (🎯T284).
+	Logcat *logcatbuf.Status `json:"logcat_buffer,omitempty"`
 }
 
 // AppInfo summarises an installed third-party application.

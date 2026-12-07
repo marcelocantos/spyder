@@ -356,6 +356,9 @@ func (h *Handler) listDevicesUncached(platform string) devicesSnapshot {
 	h.annotateUSB(devices)
 	h.annotatePower(devices)
 	h.annotateLAN(devices)
+	for i := range devices {
+		devices[i].Logcat = h.logcatStatusFor(devices[i].UUID)
+	}
 	return devicesSnapshot{devices: devices, errors: perAdapterErrors, at: time.Now()}
 }
 
@@ -530,6 +533,7 @@ func (h *Handler) handleDeviceState(args map[string]any) (*mcpgo.CallToolResult,
 		state.Power.Trend = h.trend(id)
 	}
 	state.LAN = h.lanStatusFor(id)
+	state.Logcat = h.logcatStatusFor(id)
 	return toolJSON(state)
 }
 

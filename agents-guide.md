@@ -2017,6 +2017,25 @@ with a Reconnect button.
 
 iOS devices are not probed yet (🎯T260.1).
 
+### Logcat buffers on Android devices (🎯T284)
+
+Some builds keep only a 256 KiB main logcat buffer, which noisy system
+services fill in about a minute, so a player's `PlayerFPS` lines or an app's
+crash context are gone before anyone reads them. The daemon therefore grows
+the logcat buffers of every USB-attached Android device (not emulators) to
+16 MiB (`logcat -G 16M`) when it first sees the device and again after each
+reboot, which it detects by a new kernel boot id; it checks every minute. It
+never shrinks a buffer that is already larger. User builds refuse
+`persist.logd.size` from the shell, so the per-boot re-apply is what keeps
+it; some builds cap the size (Samsung: 5 MiB).
+
+`devices` rows and `device_state` show the result as `logcat_buffer`:
+`{want_bytes, size_bytes, changed, persisted, note?, error?, boot_id,
+applied_at}`. `note` names a build cap; `error` says why it could not be set.
+An inventory entry overrides the size with the attribute `logcat_buffer`:
+`"off"` leaves that device's buffers alone, a size such as `"32M"` asks for
+that instead.
+
 ### Reservations inside `app_exec` (🎯T116)
 
 **`app_exec` does not auto-reserve.** Verbs inside a script run under

@@ -185,8 +185,9 @@ type Handler struct {
 	// lan is the Wi-Fi reachability probe (🎯T260). Nil until
 	// StartLANProbe opens its beacon listener. Its own lock, so device
 	// listings can read it whatever else they hold.
-	lanMu sync.Mutex
-	lan   *lanState
+	lanMu  sync.Mutex
+	lan    *lanState
+	logcat *logcatBuffers // 🎯T284
 
 	// reverses are the adb reverse mappings spyder made for app
 	// channels, restored after an adb server restart (🎯T194.5).

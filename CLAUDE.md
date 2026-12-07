@@ -18,6 +18,9 @@ often fails; Android is supported via `adb`.
 - Lab power policy (🎯T194): drain trend, step-in at 10%, recharge hold
   to 30%, lease admission, and stopping idle apps it launched. It never
   sleeps or locks a device
+- Large logcat buffers (16 MiB) on USB-attached Android devices,
+  re-applied after each reboot (🎯T284); inventory attr
+  `logcat_buffer: "off"` opts a device out
 - The host adb server's lifecycle (🎯T194.5): restarted when something
   (Unity's exit) kills it, with app-channel reverse mappings restored
 - Session-aware test-run orchestration (`spyder run --` wraps the
