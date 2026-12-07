@@ -2711,12 +2711,16 @@ inventory logs a warning — LAN glasses cannot reach 127.0.0.1.
 
 ### Brew-services environment (launchd)
 
-When spyder runs as a Homebrew service, launchd doesn't inherit your
-shell env. The formula sets a default `PATH` that covers
-`/opt/homebrew/bin` and the usual system paths. The bundled `ios`
-tunnel binary lives at `$(brew --prefix)/libexec/spyder/ios` and is
-resolved relative to the spyder executable automatically. No
-`launchctl setenv PATH` surgery required on a fresh machine.
+Day-to-day spyder is the LaunchAgent `com.marcelocantos.spyder`. Its
+plist sets `SPYDER_ADDR` to `127.0.0.1:3030`, so the HTTP listener stays
+on loopback. `launchd/run-spyder.sh` calls `daemon-pin`, which keeps a
+signed copy of the installed keg at `~/.local/libexec/pinned/spyder/`
+and refreshes that copy when the installed version or the binary
+changes. The plist also sets `PATH` (Homebrew, Cargo, `~/.local/bin`,
+and the system directories). The bundled `ios` tunnel binary is
+resolved next to the spyder executable. Restart the agent with
+`launchctl kickstart -k gui/$(id -u)/com.marcelocantos.spyder` or
+`svc restart spyder`. Leave Homebrew's own spyder service unloaded.
 
 ## Screen recording
 
