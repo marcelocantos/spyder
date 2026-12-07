@@ -119,9 +119,14 @@ has signatures.
 | Notifications | `notification_events`, `notification_subscribe`, `notify_when_connected`, `notifications`, `notification_cancel`, `event_publish` |
 
 Notifications call a webhook (for example a T3 Code thread webhook) when an
-event fires: a device connects, an app-channel session changes, a reservation
-or health state changes, a LAN reachability change (`lan.reachability`), a
-verification run completes, or a script publishes a `custom.*` event. Subscriptions take exact-match filters and family wildcards
+event in the catalogue fires. That catalogue, in `internal/notify/events.go`,
+is `device.connected`, `device.disconnected`, `app.connected`,
+`app.disconnected`, `reservation.acquired`, `reservation.renewed`,
+`reservation.released`, `reservation.expired`, `health.changed`,
+`power.changed`, `power.health`, `lan.reachability`, `power.stepped_in`,
+`adb.server_restarted`, `verify.started`, `verify.completed`,
+`verify.waiting`, and `custom.*` for a named topic a script publishes.
+Subscriptions take exact-match filters and family wildcards
 (`app.*`), run once or recurring, and survive daemon restarts with retried,
 deduplicated delivery. CLI: `spyder notify events|subscribe|connected|list|cancel|publish`.
 See [agents-guide.md](agents-guide.md) ("The `app_exec` entry point") for the

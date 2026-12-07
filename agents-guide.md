@@ -36,8 +36,13 @@ session has been restarted.
 # 1. Install the binary.
 brew install marcelocantos/tap/spyder
 
-# 2. Start the persistent server.
-brew services start spyder
+# 2. The daemon is the LaunchAgent com.marcelocantos.spyder.
+#    From a checkout, load it once. That also stops Homebrew's spyder
+#    service, which must stay stopped so it does not also bind :3030.
+./launchd/install.sh
+#    Restart it later with either of:
+#    svc restart spyder
+#    launchctl kickstart -k gui/$(id -u)/com.marcelocantos.spyder
 
 # 3. Register with Claude Code (user-scope; HTTP transport).
 claude mcp add --scope user --transport http spyder http://localhost:3030/mcp
@@ -65,8 +70,10 @@ lsof -iTCP:3030 -sTCP:LISTEN
 {"name": "app_exec", "arguments": {"script": "devices(platform=\"all\")"}}
 ```
 
-If `lsof` returns nothing, the service isn't running — check
-`brew services list | grep spyder` and `brew services restart spyder`.
+If `lsof` returns nothing, the LaunchAgent is not listening. Restart it
+with `svc restart spyder` or
+`launchctl kickstart -k gui/$(id -u)/com.marcelocantos.spyder`.
+Homebrew's spyder service must stay stopped.
 
 ### Generic MCP client config
 
@@ -2597,7 +2604,7 @@ spyder log --capture-stop <session-id>
 spyder log --capture-list
 ```
 
-**Persistence.** Sessions are in-memory only. A daemon restart (graceful or crashed) drops every active session; `log_capture_get` / `log_capture_stop` on a session_id from before the restart returns "no such session." For captures that need to survive a `brew services restart spyder`, use the `--follow` SSE stream piped to a file instead.
+**Persistence.** Sessions are in-memory only. A daemon restart (graceful or crashed) drops every active session; `log_capture_get` / `log_capture_stop` on a session_id from before the restart returns "no such session." For captures that need to survive a restart of the LaunchAgent (`svc restart spyder`, or `launchctl kickstart -k gui/$(id -u)/com.marcelocantos.spyder`), use the `--follow` SSE stream piped to a file instead.
 
 **When to prefer `--capture` over `--follow`.** Use `--capture` whenever the agent needs to read the data across more than one turn (most agent workflows), needs to peek without stopping, or runs in a host without easy access to background shell + temp files (most MCP clients). Use `--follow` for human-driven tailing on the terminal or for very long captures where you want SSE-style streaming straight into a file.
 
@@ -2709,7 +2716,7 @@ restart that forgets `SPYDER_ADDR` still comes back on the previous
 address (🎯T103). A loopback bind while iOS/Android devices are in
 inventory logs a warning — LAN glasses cannot reach 127.0.0.1.
 
-### Brew-services environment (launchd)
+### LaunchAgent
 
 Day-to-day spyder is the LaunchAgent `com.marcelocantos.spyder`. Its
 plist sets `SPYDER_ADDR` to `127.0.0.1:3030`, so the HTTP listener stays
@@ -2779,7 +2786,8 @@ holder).
   Dashboard: `/dashboard#battery`.
 - **"tunneld unavailable"** in a tool error → the bundled `ios tunnel
   start --userspace` child process is meant to be running. If spyder
-  started it but it crashed, `brew services restart spyder` brings it
+  started it but it crashed, `svc restart spyder` or
+  `launchctl kickstart -k gui/$(id -u)/com.marcelocantos.spyder` brings it
   back up. Required on iOS 17+ for `screenshot` and for stable device
   enumeration; iOS <17 devices keep working over USBMux even without
   the tunnel.
@@ -2811,9 +2819,10 @@ holder).
   deploy starts, the terminate step returns "not running" which is treated as
   success and the deploy continues. There is no race window: terminate and install
   are sequential within the same handler lock.
-- **`brew services start spyder` + registration but no tools visible** → the
+- **The LaunchAgent is running and spyder is registered, but no tools are visible** → the
   agent session needs a restart. MCP servers are loaded at session start;
-  mid-session registration doesn't take effect.
+  mid-session registration doesn't take effect. Do not start a second
+  daemon with `brew services`; that service must stay stopped.
 
 ## Further reading
 
