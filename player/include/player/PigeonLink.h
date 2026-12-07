@@ -35,6 +35,7 @@ public:
         std::string caFile;             // trust this relay certificate (PEM)
         bool insecureSkipVerify = false; // development relays only
         std::string relayOverride;      // "host:port": dial here, not the binding's relay
+        bool lan = true;                // false: stay on the relay (no LAN upgrade)
     };
 
     struct Server {

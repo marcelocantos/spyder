@@ -13,6 +13,8 @@
 namespace spyder {
 
 // Install SIGINT/SIGTERM handlers. Call once at startup.
+// Also ignores SIGPIPE on every POSIX platform (mobile included), so a
+// refused socket write is an error, not a silent process death (🎯T270).
 void installSignalHandlers();
 
 // True after SIGINT or SIGTERM received.

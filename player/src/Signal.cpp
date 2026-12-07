@@ -49,6 +49,14 @@ static void handler(int) { g_quit = true; }
 namespace spyder {
 
 void installSignalHandlers() {
+#if !defined(_WIN32)
+    // A write to a socket the OS refuses raises SIGPIPE, whose default action
+    // kills the process with no crash report. On iOS a UDP send to the LAN
+    // while the Local Network permission is undecided does exactly that
+    // (🎯T270: pigeon's LAN dial killed the player on a fresh install).
+    // Ignored, the send fails with EPIPE and the caller handles the error.
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
 #if SPYDER_SIGNAL_SUPPORTED
     std::signal(SIGINT, handler);
     std::signal(SIGTERM, handler);

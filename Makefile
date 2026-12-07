@@ -52,6 +52,7 @@ check-wire:
 	$(MAKE) -C player check-wire
 	$(MAKE) -C player check-blobstore
 	$(MAKE) -C player check-perf
+	$(MAKE) -C player check-sigpipe
 	@./scripts/check-wire-ge.sh
 
 # Parent ../go.work (claudia/jevons) does not list this module; force

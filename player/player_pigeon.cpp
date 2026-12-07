@@ -175,7 +175,7 @@ int playerPigeon(const PigeonOptions& po, const PlayerOptions& baseOpts) {
     SPDLOG_INFO("spyder player starting in pigeon mode (secrets: {})",
                 spyder::secret::describe());
 
-    spyder::PigeonLink link({po.caFile, po.insecureSkipVerify, po.relayOverride});
+    spyder::PigeonLink link({po.caFile, po.insecureSkipVerify, po.relayOverride, po.lan});
     if (po.forget) link.forget();
 
     // Background work: one blocking pigeon call at a time.

@@ -50,6 +50,8 @@ int main(int argc, char* argv[]) {
             po.forget = true;
         } else if (std::strcmp(argv[i], "--pigeon-exit-after-session") == 0) {
             po.exitAfterSession = true;
+        } else if (std::strcmp(argv[i], "--pigeon-no-lan") == 0) {
+            po.lan = false;
         } else if (std::strcmp(argv[i], "--headless") == 0) {
             opts.headless = true;
         } else if (std::strcmp(argv[i], "--script") == 0 && i + 1 < argc) {

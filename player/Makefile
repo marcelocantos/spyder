@@ -158,7 +158,7 @@ MM_OBJ  = $(patsubst $(PLAYER_ROOT)/%.mm,$(BUILD_DIR)/%.o,$(MM_SRC))
 C_OBJ   = $(patsubst $(PLAYER_ROOT)/%.c,$(BUILD_DIR)/%.o,$(C_SRC))
 OBJS    = $(CXX_OBJ) $(MM_OBJ) $(C_OBJ) $(PIGEON_OBJ)
 
-.PHONY: all player clean check-wire check-blobstore check-perf check-motion web check-wire-web
+.PHONY: all player clean check-wire check-blobstore check-perf check-motion check-sigpipe web check-wire-web
 
 all: player
 
@@ -290,6 +290,14 @@ check-motion: tools/check-motion.cpp src/MotionStream.cpp src/MotionStream.h \
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(DEFS) tools/check-motion.cpp src/MotionStream.cpp \
 	    src/Attitude_stub.cpp -o $(BUILD_DIR)/check-motion
 	$(BUILD_DIR)/check-motion
+
+# 🎯T270 the player ignores SIGPIPE: a refused socket write is an error, not
+# a silent death (iOS Local Network prompt + pigeon's LAN dial).
+check-sigpipe: tools/check-sigpipe.cpp src/Signal.cpp include/player/Signal.h
+	@mkdir -p $(BUILD_DIR)
+	$(CXX) -std=c++20 -O2 $(INCLUDES) $(DEFS) tools/check-sigpipe.cpp src/Signal.cpp \
+	    -o $(BUILD_DIR)/check-sigpipe
+	$(BUILD_DIR)/check-sigpipe
 
 # Blob codec + durable cache oracle (ge 🎯T204.9 / 🎯T128.5).
 check-blobstore: tools/check-blobstore.cpp src/BlobStore.cpp src/CmdStream.cpp \
