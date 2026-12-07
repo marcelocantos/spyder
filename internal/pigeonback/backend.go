@@ -90,6 +90,10 @@ type Backend struct {
 	pairer     *pairing.Pairer
 	ceremonies map[string]*ceremony
 	cerSeq     uint64
+	// afterLookup, when set, runs after a successful lookup and before the
+	// session is accepted: a test seam for revoking in that window.
+	afterLookup func(peer string)
+	beginning   int // BeginPairing calls holding a ceremony slot, not yet in ceremonies
 }
 
 // IdentityPath and BindingsPath name the files under StateDir.
@@ -287,6 +291,9 @@ func (b *Backend) setRegistered(ok bool, lastErr string) {
 // lookup is pigeon's record lookup for a connecting client.
 func (b *Backend) lookup(peer string) (*crypto.PairingRecord, error) {
 	if rec, ok := b.store.record(peer); ok {
+		if b.afterLookup != nil {
+			b.afterLookup(peer)
+		}
 		return rec, nil
 	}
 	return nil, fmt.Errorf("player %s is not bound to this spyder", peer)
@@ -356,6 +363,15 @@ func (b *Backend) serveSession(ctx context.Context, sess *pigeon.Session) {
 	peer := sess.PeerID()
 	b.track(peer, sess, true)
 	defer b.track(peer, sess, false)
+	// The binding lookup ran before the session was tracked. A Revoke in
+	// between removed the binding but found no session to close. Tracking
+	// first and checking the store second closes that window: either
+	// Revoke sees this session, or this check sees the revoke.
+	if !b.store.has(peer) {
+		slog.Info("pigeon: binding revoked while the session was connecting; closing it", "peer", peer)
+		_ = sess.Close()
+		return
+	}
 	slog.Info("pigeon: player connected", "peer", peer, "lan", sess.UsingLAN())
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()

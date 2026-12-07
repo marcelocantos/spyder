@@ -18,6 +18,7 @@ import (
 
 	"github.com/marcelocantos/spyder/internal/listenaddr"
 	"github.com/marcelocantos/spyder/internal/paths"
+	"github.com/marcelocantos/spyder/internal/pigeonback"
 )
 
 // mcpTestServer wraps daemon.Build's mux in an httptest.Server; the
@@ -327,5 +328,39 @@ func TestRun_ShutsDownOnContextCancel(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Error("Run did not return within 3s after ctx cancel")
+	}
+}
+
+// A damaged bindings.json must surface through the pigeon verbs, not as
+// "pigeon is disabled (no relay configured)" (🎯T287).
+func TestBuild_DamagedPigeonBindingsAreReported(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stateDir := t.TempDir()
+	if err := os.WriteFile(pigeonback.BindingsPath(stateDir), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, handler, logCapMgr, appChanMgr := Build(Config{Version: "test", PigeonRelay: "https://relay.invalid", PigeonStateDir: stateDir})
+	t.Cleanup(func() {
+		if appChanMgr != nil {
+			appChanMgr.Close()
+		}
+		if logCapMgr != nil {
+			logCapMgr.Close()
+		}
+	})
+
+	for verb, args := range map[string]map[string]any{
+		"pairings":    nil,
+		"pair_player": nil,
+	} {
+		res, err := handler.Dispatch(context.Background(), verb, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := json.Marshal(res)
+		body := string(data)
+		if strings.Contains(body, "no relay configured") || !strings.Contains(body, "bindings.json") {
+			t.Errorf("%s with a damaged bindings.json: %s", verb, body)
+		}
 	}
 }

@@ -349,3 +349,26 @@ func TestPairingVerbsWithoutABackend(t *testing.T) {
 		}
 	}
 }
+
+// When the pigeon state cannot be loaded, the verbs say that, with the cause,
+// rather than blaming a missing relay (🎯T287).
+func TestPairingVerbsWhenThePigeonStateIsDamaged(t *testing.T) {
+	r := &pairingRig{h: newTestHandler(t)}
+	r.h.SetPigeonUnavailable(errors.New("pigeon is unavailable: its state in /x cannot be loaded: parse bindings.json: unexpected end of JSON input"))
+
+	st := r.call(t, "pairings", nil)
+	if st["enabled"] != false || !strings.Contains(st["error"].(string), "parse bindings.json") {
+		t.Fatalf("pairings with damaged state: %v", st)
+	}
+	for verb, args := range map[string]map[string]any{
+		"pair_player":    nil,
+		"pair_status":    {"pairing_id": "p1-1"},
+		"pair_confirm":   {"pairing_id": "p1-1", "accept": true},
+		"pairing_revoke": {"peer_id": "nobody"},
+	} {
+		msg := r.refused(t, verb, args)
+		if strings.Contains(msg, "no relay configured") || !strings.Contains(msg, "parse bindings.json") {
+			t.Errorf("%s with damaged state: %s", verb, msg)
+		}
+	}
+}
