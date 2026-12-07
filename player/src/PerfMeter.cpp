@@ -28,6 +28,7 @@ constexpr double kTransitExcessBudgets = 2.0;
 constexpr double kArrivalLossMinFrames = 3.0;   // ignore window-edge jitter at low rates
 constexpr double kServerStallBudgets = 4.0;     // a server frame gap this long is a stall
 constexpr double kStallMatchBudgets = 2.0;      // glass gap no longer than stall + this
+constexpr double kHitchBudgets = 3.0;           // a present gap this long is a visible hitch
 
 double percentile(std::vector<double> v, double p) {
     if (v.empty()) return 0.0;
@@ -78,9 +79,20 @@ Verdict classify(const Inputs& in) {
     const double target = in.targetFps > 0 ? in.targetFps : 60.0;
     const double budgetMs = 1000.0 / target;
     Verdict v;
+    // 🎯T285: a matched server stall is reported whatever label wins below.
+    const double hitchMs = kHitchBudgets * budgetMs;
+    if (in.haveServer && in.presentIntervalMaxMs >= hitchMs &&
+        in.serverIntervalMaxMs >= hitchMs &&
+        in.presentIntervalMaxMs <= in.serverIntervalMaxMs + kStallMatchBudgets * budgetMs) {
+        v.serverStall = true;
+        v.stallMs = in.serverIntervalMaxMs;
+    }
     if (in.presentFps >= kHealthyFrac * target) {
         v.label = Label::Healthy;
         v.why = fmt::format("presented {:.0f} of {:.0f} fps", in.presentFps, target);
+        if (v.serverStall)
+            v.why += fmt::format("; server stalled {:.0f} ms (glass's longest gap {:.0f} ms)",
+                                 in.serverIntervalMaxMs, in.presentIntervalMaxMs);
         return v;
     }
     if (in.renderCostMs >= kRenderCostFrac * budgetMs || in.busyFrac >= kBusyFrac) {
@@ -340,14 +352,19 @@ std::string formatLog(const Second& s) {
         out += fmt::format(" gpu={:.1f}/{:.1f}ms({})", s.gpuAvgMs, s.gpuMaxMs, s.gpuMethod);
     else
         out += fmt::format(" gpu=n/a({})", s.gpuMethod.empty() ? "none" : s.gpuMethod);
-    out += fmt::format(" pint={:.1f}/{:.1f}ms busy={:.0f}% shed={} why=\"{}\"",
+    out += fmt::format(" pint={:.1f}/{:.1f}ms busy={:.0f}% shed={}",
                        s.presentIntervalAvgMs, s.presentIntervalMaxMs, s.busyFrac * 100.0,
-                       s.shed, s.verdict.why);
+                       s.shed);
+    if (s.verdict.serverStall) out += fmt::format(" stall={:.0f}ms", s.verdict.stallMs);
+    out += fmt::format(" why=\"{}\"", s.verdict.why);
     return out;
 }
 
 std::string formatOverlay(const Second& s) {
-    std::string out = fmt::format("{}\n", labelName(s.verdict.label));
+    std::string out = s.verdict.serverStall
+                          ? fmt::format("{} (server stall {:.0f} ms)\n",
+                                        labelName(s.verdict.label), s.verdict.stallMs)
+                          : fmt::format("{}\n", labelName(s.verdict.label));
     out += fmt::format("present {:.0f}  arrive {:.0f}  server {}\n", s.presentFps,
                        s.arrivedFps,
                        s.haveServer ? fmt::format("{:.0f}", s.serverFps) : std::string("n/a"));

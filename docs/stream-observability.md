@@ -167,6 +167,7 @@ PlayerFPS: 13.3 fps over 1.05s (14 frames) cmdstream=1 last_wire=18989B last_seq
 | `pint` | mean/max present interval |
 | `busy` | max(Σ replay CPU, Σ GPU) / second |
 | `shed` | packets applied without drawing because a newer one was waiting |
+| `stall` | present only when a server stall explains the second's hitch, whatever `perf` says (🎯T285): the server's longest frame gap in ms |
 
 **Clock offset.** The player sends an SP2z ping (its unix-µs clock, t0)
 twice a second; the server answers at once with an SP2Z carrying t0, its
@@ -178,6 +179,17 @@ splits evenly between the directions). Pongs queue behind frame data on the
 same ordered stream, so a congested link inflates RTT and `clk_err`; the
 label does not depend on the offset, because `transit_excess` is a
 difference of raw transits.
+
+**Server stalls, beside the label (🎯T285).** `perf` names what limited
+the second's frame *rate*, so a second can present 74 fps against a 60 fps
+target, count as `healthy`, and still show visible jitter. Independently of
+the label, `stall=` is logged when the glass's longest present gap is a
+visible hitch (≥ 3 × budget, 50 ms at 60 fps), the server's longest frame gap
+is too, and the glass gap is no more than the server gap + 2 × budget. A
+hitch the server gap does not explain (a glass gap far longer than it, as
+with transit jitter) is not attributed to the server. `stream_stats` counts
+`hitch_seconds` and `stall_seconds` with the stall distribution, applying the
+same rule to lines from players that predate the field.
 
 **The rule**, in order (budget = 1000 / target ms, target 60 fps unless
 `SPYDER_PERF_TARGET_FPS` / `perf_target_fps` says otherwise):

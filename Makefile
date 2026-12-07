@@ -46,10 +46,12 @@ permission-fixture-check:
 player-web:
 	$(MAKE) -C player web
 
-# Player wire layout oracle (macOS/C++ only — see ENT-006 / 🎯T132.6).
+# Player wire layout oracle (macOS/C++ only — see ENT-006 / 🎯T132.6),
+# plus the glass's perf attribution oracle (ge 🎯T220, 🎯T285).
 check-wire:
 	$(MAKE) -C player check-wire
 	$(MAKE) -C player check-blobstore
+	$(MAKE) -C player check-perf
 	@./scripts/check-wire-ge.sh
 
 # Parent ../go.work (claudia/jevons) does not list this module; force

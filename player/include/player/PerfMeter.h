@@ -78,6 +78,12 @@ struct Inputs {
 struct Verdict {
     Label label = Label::Unknown;
     std::string why;
+    // A short server stall the glass felt, reported whatever the label
+    // (🎯T285): the glass's longest present gap was a visible hitch and the
+    // server's longest frame gap explains it. A second can present enough
+    // frames on average to be healthy and still show this jitter.
+    bool serverStall = false;
+    double stallMs = 0.0;  // the server's frame gap that explains the hitch
 };
 
 // The rule, in order (budget = 1000 / targetFps ms):
@@ -104,6 +110,12 @@ struct Verdict {
 //                         (cannot be told from a constant-rate link limit);
 //                         otherwise unknown.
 //  6. unknown             none of the above explains the shortfall.
+//
+// Independently of the label, serverStall is set when the glass's longest
+// present gap is a visible hitch (≥ 3 × budget, 50 ms at 60 fps), the
+// server's longest frame gap is too, and the glass gap is no more than the
+// server gap + 2 × budget. A hitch the server gap does not explain is not
+// attributed to the server.
 Verdict classify(const Inputs&);
 
 // ── Per-second accumulator ────────────────────────────────────────────

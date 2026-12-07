@@ -4,6 +4,10 @@
 package streamstats
 
 import (
+	"compress/gzip"
+	"io"
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -60,7 +64,7 @@ func TestParsePlayerFPS(t *testing.T) {
 	}
 	want := PlayerSecond{Presented: 74.2, Arrived: 99.8, Mbps: 24.1, Server: 100.1, HaveServer: true,
 		ServerGapMaxMs: 35, ServerBytes: 30180, TransitP50Ms: 7.7, TransitP90Ms: 11.2, HaveTransit: true,
-		Shed: 27, Perf: "player-render-bound"}
+		Shed: 27, Perf: "player-render-bound", PresentGapMaxMs: 20.1}
 	if p != want {
 		t.Fatalf("got %+v\nwant %+v", p, want)
 	}
@@ -93,5 +97,94 @@ func TestSummarizePlayer(t *testing.T) {
 	}
 	if s.Perf["player-render-bound"] != 2 || s.Perf["network-bound"] != 1 {
 		t.Fatalf("perf: %v", s.Perf)
+	}
+}
+
+// TestStall (🎯T285): a healthy second with a 125 ms hole that a 120 ms
+// server gap explains is a stall, whether the player logged stall= or an
+// older player's line is judged by the same rule; a hole the server gap does
+// not explain is a hitch only.
+func TestStall(t *testing.T) {
+	line := func(pint, gap, extra string) string {
+		return `PlayerFPS: 74.0 fps over 1.00s (74 frames) cmdstream=1 last_wire=1B last_seq=1 perf=healthy arr=99.0 mbps=24.00 srv=100.0 srv_prod=2.0ms srv_send=0.4ms srv_gap_max=` +
+			gap + `ms srv_bytes=30000 pint=13.5/` + pint + `ms busy=40% shed=25` + extra + ` why="presented 74 of 60 fps"`
+	}
+	logged, _ := ParsePlayerFPS(line("125.0", "120", " stall=120ms"))
+	if !logged.Stall || !logged.StallLogged || logged.StallMs != 120 || !logged.Hitch {
+		t.Fatalf("logged: %+v", logged)
+	}
+	old, _ := ParsePlayerFPS(line("125.0", "120", ""))
+	if !old.Stall || old.StallLogged || old.StallMs != 120 {
+		t.Fatalf("judged: %+v", old)
+	}
+	unexplained, _ := ParsePlayerFPS(line("125.0", "12", ""))
+	if unexplained.Stall || !unexplained.Hitch {
+		t.Fatalf("unexplained hitch: %+v", unexplained)
+	}
+	short, _ := ParsePlayerFPS(line("40.0", "45", ""))
+	if short.Stall || short.Hitch {
+		t.Fatalf("no visible hitch: %+v", short)
+	}
+	s := SummarizePlayer([]PlayerSecond{logged, old, unexplained, short})
+	if s.HitchSeconds != 3 || s.StallSeconds != 2 || s.StallMs == nil || s.StallMs.Max != 120 || s.Perf["healthy"] != 4 {
+		t.Fatalf("summary: %+v", s)
+	}
+}
+
+// TestStall_FoldCapture is a ratchet on real data (🎯T285): every
+// PlayerFPS line the Pixel 11 Pro Fold's logcat held of YourWorld over
+// pigeon on 2026-12-07 (21:20:58–21:38:54), from a player that predates
+// stall=. Across it, most seconds labelled healthy that hitched are
+// explained by server stalls; the rest had glass gaps far longer than the
+// server's, with transit jitter, and are not blamed on the server. The
+// counts are exact so a change to the rule shows here.
+// Baseline counts for the Fold capture.
+const (
+	wantFoldSeconds        = 1065
+	wantFoldHitches        = 1023
+	wantFoldStalls         = 557
+	wantFoldHealthyHitches = 448
+	wantFoldHealthyStalls  = 294
+)
+
+func TestStall_FoldCapture(t *testing.T) {
+	f, err := os.Open("testdata/fold-yourworld-2026-12-07.log.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var secs []PlayerSecond
+	healthyHitch, healthyStall := 0, 0
+	for line := range strings.SplitSeq(string(b), "\n") {
+		p, ok := ParsePlayerFPS(line)
+		if !ok {
+			continue
+		}
+		secs = append(secs, p)
+		if p.Perf == "healthy" && p.Hitch {
+			healthyHitch++
+			if p.Stall {
+				healthyStall++
+			}
+		}
+	}
+	s := SummarizePlayer(secs)
+	t.Logf("%d seconds, perf %v, hitches %d, stalls %d; healthy hitches %d, of which stalls %d",
+		s.Seconds, s.Perf, s.HitchSeconds, s.StallSeconds, healthyHitch, healthyStall)
+	if s.Seconds != wantFoldSeconds || s.HitchSeconds != wantFoldHitches || s.StallSeconds != wantFoldStalls ||
+		healthyHitch != wantFoldHealthyHitches || healthyStall != wantFoldHealthyStalls {
+		t.Fatalf("counts moved: seconds %d hitches %d stalls %d healthy hitches %d healthy stalls %d",
+			s.Seconds, s.HitchSeconds, s.StallSeconds, healthyHitch, healthyStall)
+	}
+	if 2*healthyStall <= healthyHitch {
+		t.Fatalf("server stalls should explain most hitched healthy seconds: %d of %d", healthyStall, healthyHitch)
 	}
 }

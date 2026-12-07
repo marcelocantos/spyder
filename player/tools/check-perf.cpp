@@ -167,6 +167,47 @@ int main() {
         CHECK(classify(in).label == Label::Unknown);
     }
     {
+        // 🎯T285: the Fold, YourWorld, 2026-12-07: 74 fps presented against
+        // 60 (healthy), but a 125 ms hole that a 120 ms server gap explains.
+        Inputs in = base();
+        in.presentFps = 74;
+        in.arrivedFps = 99;
+        in.serverFps = 100;
+        in.presentIntervalMaxMs = 125;
+        in.serverIntervalMaxMs = 120;
+        Verdict v = classify(in);
+        CHECK(v.label == Label::Healthy);
+        CHECK(v.serverStall);
+        CHECK(v.stallMs == 120);
+        CHECK(v.why.find("server stalled 120 ms") != std::string::npos);
+        // The same hole with no server gap is not the server's.
+        in.serverIntervalMaxMs = 12;
+        v = classify(in);
+        CHECK(v.label == Label::Healthy);
+        CHECK(!v.serverStall);
+        // A server gap that does not cover the glass's hole is not it either.
+        in.serverIntervalMaxMs = 60;
+        CHECK(!classify(in).serverStall);
+        // No visible hitch (40 ms < 50 ms): nothing to attribute.
+        in.serverIntervalMaxMs = 45;
+        in.presentIntervalMaxMs = 40;
+        CHECK(!classify(in).serverStall);
+        // No fresh server report: no attribution.
+        in = base();
+        in.presentFps = 74;
+        in.presentIntervalMaxMs = 125;
+        in.serverIntervalMaxMs = 120;
+        in.haveServer = false;
+        CHECK(!classify(in).serverStall);
+        // It rides along with other labels too: a render-bound second.
+        in.haveServer = true;
+        in.presentFps = 30;
+        in.renderCostMs = 25;
+        v = classify(in);
+        CHECK(v.label == Label::PlayerRenderBound);
+        CHECK(v.serverStall);
+    }
+    {
         // Server, arrivals and glass all fine, yet presents are low.
         Inputs in = base();
         in.arrivedFps = 60;
@@ -234,7 +275,15 @@ int main() {
         const std::string line = formatLog(s);
         CHECK(line.rfind("perf=server-bound ", 0) == 0);
         CHECK(line.find(" srv=25.0 ") != std::string::npos);
+        CHECK(line.find(" stall=") == std::string::npos);
         CHECK(formatOverlay(s).rfind("server-bound\n", 0) == 0);
+
+        // A stalled second prints stall= before why= and on the overlay.
+        s.verdict.serverStall = true;
+        s.verdict.stallMs = 55;
+        const std::string stalled = formatLog(s);
+        CHECK(stalled.find(" stall=55ms why=\"") != std::string::npos);
+        CHECK(formatOverlay(s).rfind("server-bound (server stall 55 ms)\n", 0) == 0);
     }
 
     std::printf("check-perf OK\n");

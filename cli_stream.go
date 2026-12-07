@@ -99,6 +99,13 @@ func renderStreamStats(w io.Writer, sessions []streamStatsView, now time.Time) {
 			if p.TransitP50Ms != nil {
 				fmt.Fprintf(w, "    transit   median %.1f ms, p90 %.1f ms (medians over seconds)\n", p.TransitP50Ms.P50, p.TransitP90Ms.P50)
 			}
+			if p.HitchSeconds > 0 {
+				fmt.Fprintf(w, "    hitches   %d s with a present gap ≥ 50 ms, %d of them server stalls", p.HitchSeconds, p.StallSeconds)
+				if p.StallMs != nil {
+					fmt.Fprintf(w, " (%s ms)", dist(*p.StallMs))
+				}
+				fmt.Fprintln(w)
+			}
 			fmt.Fprintf(w, "    limited by %s\n", perfCounts(p.Perf))
 		} else if s.PlayerNote != "" {
 			fmt.Fprintf(w, "  player: %s\n", s.PlayerNote)

@@ -149,6 +149,37 @@ type PlayerSecond struct {
 	Shed float64
 	// Perf is the player's label for what limited the second.
 	Perf string
+	// PresentGapMaxMs is the glass's longest gap between presents.
+	PresentGapMaxMs float64
+	// Hitch is a present gap long enough to see. Stall is a hitch that
+	// the server's longest frame gap explains, StallMs that gap (🎯T285).
+	// StallLogged is true when the player logged stall= itself; older
+	// players' lines are judged here by the same rule.
+	Hitch       bool
+	Stall       bool
+	StallMs     float64
+	StallLogged bool
+}
+
+// The stall rule, as in player/src/PerfMeter.cpp (kHitchBudgets,
+// kStallMatchBudgets): a present gap of at least hitchBudgets frame
+// budgets is a hitch, and the server's frame gap explains it when that gap
+// is a hitch too and the present gap is no more than it plus
+// stallMatchBudgets budgets. Lines do not carry the player's target rate,
+// so the player's default is assumed.
+const (
+	hitchBudgets      = 3.0
+	stallMatchBudgets = 2.0
+	defaultTargetFPS  = 60.0
+)
+
+// judgeStall applies the stall rule to the logged gaps.
+func judgeStall(presentGapMs float64, haveServer bool, serverGapMs float64) (hitch, stall bool) {
+	budget := 1000 / defaultTargetFPS
+	hitch = presentGapMs >= hitchBudgets*budget
+	stall = hitch && haveServer && serverGapMs >= hitchBudgets*budget &&
+		presentGapMs <= serverGapMs+stallMatchBudgets*budget
+	return hitch, stall
 }
 
 var (
@@ -188,6 +219,18 @@ func ParsePlayerFPS(msg string) (PlayerSecond, bool) {
 		p.TransitP50Ms = num(v)
 		p.TransitP90Ms = num(kv["transit_p90"])
 	}
+	if v, ok := kv["pint"]; ok { // "avg/maxms"
+		if _, mx, found := strings.Cut(v, "/"); found {
+			p.PresentGapMaxMs = num(mx)
+		}
+	}
+	p.Hitch, p.Stall = judgeStall(p.PresentGapMaxMs, p.HaveServer, p.ServerGapMaxMs)
+	if p.Stall {
+		p.StallMs = p.ServerGapMaxMs
+	}
+	if v, ok := kv["stall"]; ok {
+		p.Stall, p.StallMs, p.StallLogged = true, num(v), true
+	}
 	return p, true
 }
 
@@ -216,13 +259,26 @@ type PlayerSummary struct {
 	TransitP90Ms *Dist `json:"transit_p90_ms,omitempty"`
 	// Perf counts the seconds under each label.
 	Perf map[string]int `json:"perf"`
+	// HitchSeconds had a visible present gap; StallSeconds were hitches a
+	// server stall explains, whatever their label, and StallMs is the
+	// distribution of those stalls (🎯T285).
+	HitchSeconds int   `json:"hitch_seconds"`
+	StallSeconds int   `json:"stall_seconds"`
+	StallMs      *Dist `json:"stall_ms,omitempty"`
 }
 
 // SummarizePlayer summarises the player's seconds.
 func SummarizePlayer(secs []PlayerSecond) PlayerSummary {
 	s := PlayerSummary{Seconds: len(secs), Perf: map[string]int{}}
-	var pres, arr, shed, mbps, srv, srvBytes, t50, t90 []float64
+	var pres, arr, shed, mbps, srv, srvBytes, t50, t90, stalls []float64
 	for _, p := range secs {
+		if p.Hitch {
+			s.HitchSeconds++
+		}
+		if p.Stall {
+			s.StallSeconds++
+			stalls = append(stalls, p.StallMs)
+		}
 		pres = append(pres, p.Presented)
 		arr = append(arr, p.Arrived)
 		shed = append(shed, p.Shed)
@@ -249,6 +305,10 @@ func SummarizePlayer(secs []PlayerSecond) PlayerSummary {
 	if len(t50) > 0 {
 		a, b := Distribution(t50), Distribution(t90)
 		s.TransitP50Ms, s.TransitP90Ms = &a, &b
+	}
+	if len(stalls) > 0 {
+		d := Distribution(stalls)
+		s.StallMs = &d
 	}
 	return s
 }
