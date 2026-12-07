@@ -168,12 +168,16 @@ func TestDispatch_SlowInstallDoesNotStallWatchdog(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The stall window is far above the beat tick so a loaded machine can
+	// delay a beat by hundreds of ms without reading as a stall, and the
+	// install outlasts the window, which is the point of the test.
+	const stallWindow = time.Second
 	ios := &stubAdapter{installApp: func(id, path string) error {
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(stallWindow + stallWindow/2)
 		return nil
 	}}
 	h := newHandlerWithStubs(t, ios, nil)
-	h.EnableSelfHeal(80*time.Millisecond, time.Hour)
+	h.EnableSelfHeal(stallWindow, time.Hour)
 	h.selfRestart = health.NewSelfRestartLimiterForTest(3, time.Hour, func(int) {
 		t.Error("self-restart must not fire for a slow install")
 	})
@@ -210,7 +214,8 @@ func TestDispatch_AppExecSleepDoesNotStallWatchdog(t *testing.T) {
 	t.Cleanup(func() { execProgressTick = save })
 
 	h := NewHandler()
-	h.EnableSelfHeal(80*time.Millisecond, time.Hour)
+	// Stall window far above the beat tick; the sleep outlasts it.
+	h.EnableSelfHeal(time.Second, time.Hour)
 	h.selfRestart = health.NewSelfRestartLimiterForTest(3, time.Hour, func(int) {
 		t.Error("self-restart must not fire for a sleeping script")
 	})
@@ -223,8 +228,8 @@ func TestDispatch_AppExecSleepDoesNotStallWatchdog(t *testing.T) {
 	})
 
 	res, err := h.Dispatch(context.Background(), "app_exec", map[string]any{
-		"script":          "sleep(300)",
-		"max_duration_ms": float64(2000),
+		"script":          "sleep(1500)",
+		"max_duration_ms": float64(30000),
 	})
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
