@@ -137,6 +137,11 @@ std::string forcedBackend(std::string& source) {
 struct Choice {
     Backend backend = Backend::Gles3;
     std::string why;
+    // render_backend=vulkan-fail: take the Vulkan path, then fail its bring-up
+    // once the device and swapchain exist, so the GLES3 fallback (and the
+    // Vulkan teardown before it) can be exercised on a device that passes the
+    // probe.
+    bool simulateBringupFailure = false;
 };
 
 // Decided once per process, before the first window is created.
@@ -157,6 +162,13 @@ Choice& choice() {
                       VK_API_VERSION_MAJOR(probe.device_api_version),
                       VK_API_VERSION_MINOR(probe.device_api_version),
                       VK_API_VERSION_PATCH(probe.device_api_version));
+        if (forced == "vulkan-fail") {
+            out.backend = Backend::Vulkan;
+            out.simulateBringupFailure = true;
+            out.why = "forced by " + source + ", bring-up failure simulated (probe " +
+                      (accept ? "ACCEPT" : std::string("REJECT: ") + probe.reject_reasons) + ")";
+            return out;
+        }
         if (forced == "vulkan" || forced == "vk") {
             out.backend = Backend::Vulkan;
             out.why = "forced by " + source + " (probe " +
@@ -164,7 +176,7 @@ Choice& choice() {
             return out;
         }
         if (!forced.empty()) {
-            SPDLOG_WARN("SokolSurface: ignoring unknown {}='{}' (want gles|vulkan)",
+            SPDLOG_WARN("SokolSurface: ignoring unknown {}='{}' (want gles|vulkan|vulkan-fail)",
                         source, forced);
         }
         if (accept) {
@@ -359,6 +371,11 @@ struct VkImpl final : SokolSurface::Impl {
             return false;
         }
         if (!chooseDevice() || !createDevice() || !createSwapchain()) return false;
+        if (choice().simulateBringupFailure) {
+            SPDLOG_ERROR("SokolSurface: simulated Vulkan bring-up failure after swapchain "
+                         "(render_backend=vulkan-fail)");
+            return false;
+        }
 
         sg_desc desc{};
         desc.environment.defaults.color_format = sgFormat(swapchainFormat);

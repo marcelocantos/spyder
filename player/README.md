@@ -55,6 +55,12 @@ adb shell am start -n com.spyder.player/.PlayerActivity \
 # or: adb shell setprop debug.spyder.render_backend gles
 ```
 
+`render_backend=vulkan` forces Vulkan whatever the probe says.
+`render_backend=vulkan-fail` takes the Vulkan path and then fails its bring-up
+after the device and swapchain exist, which exercises the Vulkan→GLES3
+fallback (window recreated, `backend=GLES3 (Vulkan bring-up failed after ...)`)
+on a device that passes the probe.
+
 ## Vendor
 
 `vendor/` is a one-time seed of third-party code and platform prebuilts
