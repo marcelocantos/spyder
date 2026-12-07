@@ -7,9 +7,12 @@ The loopback HTTP and WebSocket relay has no authentication. A future production
 ## Architecture (what plugs where)
 
 ```
-ge server instance ──H.264──▶ spyder relay ──H.264──▶ dashboard browser player
-(STREAM mode)    ◀──input── (T91.4, done) ◀──input── (WebCodecs)
+ge server instance ──SP2S command stream──▶ spyder relay ──opaque frames──▶ spyder player
+                   ──SP2V H.264──────────▶  (byte pipe)   ──opaque frames──▶ dashboard browser player
+(STREAM mode)      ◀──SP2I input─────────                  ◀──── input ────
 ```
+
+The relay copies each frame either way and does not read the magic (`TestRelay_PipesCommandStreamMagic`). The spyder player replays an SP2S command stream on its GPU and can decode SP2V. The dashboard browser player draws SP2V with WebCodecs and skips every other magic.
 
 ## DONE — spyder relay (T91.4), `internal/streamrelay/relay.go`
 
