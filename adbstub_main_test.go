@@ -12,4 +12,8 @@ import (
 
 // TestMain keeps this package's tests off the real adb unless a live
 // tier is enabled (see package adbstub).
-func TestMain(m *testing.M) { os.Exit(adbstub.RunTests(m.Run)) }
+func TestMain(m *testing.M) {
+	code := adbstub.RunTests(m.Run)
+	removeSharedSpyder()
+	os.Exit(code)
+}

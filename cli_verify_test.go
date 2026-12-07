@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/marcelocantos/spyder/internal/daemon"
@@ -216,15 +217,42 @@ cleanup:
 	}
 }
 
+// sharedSpyder is the CLI binary the tests in this package drive. It is
+// built once per test process: each `go build` links the whole daemon, and
+// three of them in a row took over ten minutes on a machine under heavy
+// load (cv job 423), which killed the package at go test's default
+// timeout. TestMain removes the directory when the run ends.
+var sharedSpyder struct {
+	once sync.Once
+	dir  string
+	bin  string
+	err  error
+	out  []byte
+}
+
 func buildSpyder(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "spyder")
-	cmd := exec.Command("go", "build", "-o", bin, ".")
-	cmd.Dir = "."
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("go build: %v\n%s", err, out)
+	sharedSpyder.once.Do(func() {
+		dir, err := os.MkdirTemp("", "spyder-cli-test-")
+		if err != nil {
+			sharedSpyder.err = err
+			return
+		}
+		sharedSpyder.dir = dir
+		sharedSpyder.bin = filepath.Join(dir, "spyder")
+		cmd := exec.Command("go", "build", "-o", sharedSpyder.bin, ".")
+		cmd.Dir = "."
+		sharedSpyder.out, sharedSpyder.err = cmd.CombinedOutput()
+	})
+	if sharedSpyder.err != nil {
+		t.Fatalf("go build: %v\n%s", sharedSpyder.err, sharedSpyder.out)
 	}
-	return bin
+	return sharedSpyder.bin
+}
+
+// removeSharedSpyder deletes the binary built by buildSpyder, if any.
+func removeSharedSpyder() {
+	if sharedSpyder.dir != "" {
+		_ = os.RemoveAll(sharedSpyder.dir)
+	}
 }
