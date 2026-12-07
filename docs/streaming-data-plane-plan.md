@@ -2,7 +2,7 @@
 
 Status: the relay is a byte pipe. It does not inspect message magic, and it counts opaque frames and bytes (`TestRelay_PipesCommandStreamMagic`). Command-stream (SP2S) is the default rung: the player advertises it, and the server selects it when the capability record, sokol backend, and shader format all match (ge `selectTransportFromCaps`). H.264 (SP2V) remains when that record is missing, H.264 is forced, or the formats do not match. Pigeon is a separate paired path. The HTTP listener stays on loopback (`127.0.0.1:3030`) unless `--addr`, `SPYDER_ADDR`, or an address remembered in `~/.spyder/listen-addr` says otherwise.
 
-The HTTP and WebSocket relay has no authentication, and neither do `/mcp` and `/api/v1/` on the same listener: any client that can reach the bind address can use them, on loopback and on a LAN bind alike. While `launch_player` holds an `adb reverse` or usbmux forward, the attached device reaches that listener too. Pigeon players are the exception: they authenticate with their pairing record. Pairing itself is started and confirmed through verbs on this listener. A future production stream is a separate design.
+The HTTP and WebSocket relay has no authentication, and neither do `/mcp` and `/api/v1/` on the same listener: any client that can reach the bind address can use them, on loopback and on a LAN bind alike. While `launch_player` holds an `adb reverse` or usbmux forward, the attached device reaches that listener too. Pigeon players are the exception: they authenticate with their pairing record. Pairing itself is started and confirmed through verbs on this listener; confirming takes the code the player shows, and `auto_confirm` takes the local credential in `~/.spyder/local-auth` (🎯T286). What the listener does check is where a request comes from: Host must name this machine and a browser's Origin must be the daemon's own, so a web page (cross-site or by DNS rebinding) cannot call it (🎯T286). A future production stream is a separate design.
 
 ## Architecture (what plugs where)
 
@@ -187,11 +187,14 @@ sets `PreferLAN` moves to a direct QUIC path.
 **Pairing.** `spyder pair` (verbs `pair_player`, `pair_status`,
 `pair_confirm`) mints a single-use token that lasts 5 minutes and prints
 it as a terminal QR code and as text. Once the player's handshake
-completes, both sides show pigeon's 6-digit code and the operator answers
-y/N. `spyder pair --auto-confirm` (`pair_player auto_confirm=true`)
-accepts the code without a human. Nothing checks the caller or how the
-token travels, so use it only when the token goes straight to a device
-you control, for example over USB.
+completes, the player shows pigeon's 6-digit code and the operator types
+it into `spyder pair`; spyder checks it against its own side of the
+handshake and does not display it (🎯T286). `spyder pair --auto-confirm`
+(`pair_player auto_confirm=true`) accepts the code without a human. The
+daemon honours `auto_confirm` only from a caller that sends the
+credential in `~/.spyder/local-auth`, which the CLI does. Nothing checks
+how the token travels, so use it only when the token goes straight to a
+device you control, for example over USB.
 `spyder pairings` lists the bindings with their live session counts, and
 `spyder pairings --revoke <peer_id>` (`pairing_revoke`) unbinds a player
 and ends its sessions.

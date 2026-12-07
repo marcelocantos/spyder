@@ -169,6 +169,12 @@ func asDaemonError(err error) (*daemonError, bool) {
 // to spawn a detached `spyder serve` and retry once. Users who set
 // SPYDER_DAEMON_URL to a remote daemon get a plain transport error.
 func postTool(ctx context.Context, tool string, args map[string]any) (*toolResultContent, error) {
+	return postToolHeader(ctx, tool, args, nil)
+}
+
+// postToolHeader is postTool with extra request headers (the local-auth
+// credential for `spyder pair --auto-confirm`, 🎯T286).
+func postToolHeader(ctx context.Context, tool string, args map[string]any, hdr http.Header) (*toolResultContent, error) {
 	args = mergePassthrough(tool, args)
 	body, err := json.Marshal(args)
 	if err != nil {
@@ -176,7 +182,7 @@ func postTool(ctx context.Context, tool string, args map[string]any) (*toolResul
 	}
 	base := daemonBaseURL()
 	url := base + rest.Prefix + tool
-	resp, err := postWithAutostart(ctx, url, body)
+	resp, err := postWithAutostart(ctx, url, body, hdr)
 	if err != nil {
 		if strings.Contains(err.Error(), "auto-start failed") {
 			return nil, &daemonError{ErrorMessage: err.Error()}
@@ -224,14 +230,14 @@ func postTool(ctx context.Context, tool string, args map[string]any) (*toolResul
 // postWithAutostart POSTs to the daemon, waiting out a supervised restart
 // when ~/.spyder already has a persisted listen address, then optionally
 // auto-starts a detached serve on the loopback default only (🎯T173).
-func postWithAutostart(ctx context.Context, url string, body []byte) (*http.Response, error) {
-	resp, err := postWithCtx(ctx, url, body)
+func postWithAutostart(ctx context.Context, url string, body []byte, hdr http.Header) (*http.Response, error) {
+	resp, err := postWithCtx(ctx, url, body, hdr)
 	if err == nil || !isConnRefused(err) || daemonBaseURL() != defaultDaemonURL {
 		return resp, err
 	}
 	if clidaemon.ExistingInstall(paths.ListenAddrPath()) {
 		waitErr := clidaemon.PollWhileConnRefused(ctx, clidaemon.RestartWait, clidaemon.RestartPoll, func() (bool, error) {
-			resp, err = postWithCtx(ctx, url, body)
+			resp, err = postWithCtx(ctx, url, body, hdr)
 			if err == nil {
 				return false, nil
 			}
@@ -248,15 +254,20 @@ func postWithAutostart(ctx context.Context, url string, body []byte) (*http.Resp
 		return nil, fmt.Errorf("daemon not reachable at %s and auto-start failed: %v — try `brew services start spyder`",
 			defaultDaemonURL, spawnErr)
 	}
-	return postWithCtx(ctx, url, body)
+	return postWithCtx(ctx, url, body, hdr)
 }
 
 // postWithCtx is http.Post with a context. Extracted so the retry path
 // can share the same helper.
-func postWithCtx(ctx context.Context, url string, body []byte) (*http.Response, error) {
+func postWithCtx(ctx context.Context, url string, body []byte, hdr http.Header) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
+	}
+	for k, vs := range hdr {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	return http.DefaultClient.Do(req)
@@ -2105,7 +2116,7 @@ func streamSSELog(ctx context.Context, body map[string]any, jsonMode bool) {
 	}
 	base := daemonBaseURL()
 	url := base + rest.StreamPath
-	resp, err := postWithAutostart(ctx, url, encoded)
+	resp, err := postWithAutostart(ctx, url, encoded, nil)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			cliexit.Errorf(cliexit.ExitTimeout, "spyder log: request timed out: %v", err)

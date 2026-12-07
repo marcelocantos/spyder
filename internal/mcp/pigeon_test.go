@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/marcelocantos/pigeon/crypto"
 	"github.com/marcelocantos/pigeon/pairing"
 
+	"github.com/marcelocantos/spyder/internal/localauth"
 	"github.com/marcelocantos/spyder/internal/pigeonback"
 	"github.com/marcelocantos/spyder/internal/pigeonback/pigeontest"
 	"github.com/marcelocantos/spyder/internal/streamrelay"
@@ -30,6 +32,29 @@ type pairingRig struct {
 	h        *Handler
 	tls      *tls.Config
 	stateDir string
+	ctx      context.Context // the caller's context; nil means an untrusted caller
+}
+
+// dispatch runs a verb as the rig's caller.
+func (r *pairingRig) dispatch(t *testing.T, verb string, args map[string]any) callToolResultForTest {
+	t.Helper()
+	ctx := r.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	res, err := r.h.Dispatch(ctx, verb, args)
+	if err != nil {
+		t.Fatalf("Dispatch(%s) err = %v", verb, err)
+	}
+	data, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("marshal result: %v", err)
+	}
+	var out callToolResultForTest
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatalf("unmarshal result: %v", err)
+	}
+	return out
 }
 
 func newPairingRig(t *testing.T) *pairingRig {
@@ -74,7 +99,7 @@ func (r *pairingRig) call(t *testing.T, verb string, args map[string]any) map[st
 // callBody is call, also returning the reply text as sent.
 func (r *pairingRig) callBody(t *testing.T, verb string, args map[string]any) (map[string]any, string) {
 	t.Helper()
-	res := dispatchJSON(t, r.h, verb, args)
+	res := r.dispatch(t, verb, args)
 	body := resultText(t, &res)
 	if res.IsError {
 		t.Fatalf("%s %v failed: %s", verb, args, body)
@@ -89,7 +114,7 @@ func (r *pairingRig) callBody(t *testing.T, verb string, args map[string]any) (m
 // refused dispatches a pairing verb that must fail and returns its message.
 func (r *pairingRig) refused(t *testing.T, verb string, args map[string]any) string {
 	t.Helper()
-	res := dispatchJSON(t, r.h, verb, args)
+	res := r.dispatch(t, verb, args)
 	body := resultText(t, &res)
 	if !res.IsError {
 		t.Fatalf("%s %v succeeded: %s", verb, args, body)
@@ -180,14 +205,16 @@ func TestPairingVerbsBindAndRevokeAPlayer(t *testing.T) {
 	st = r.callNoToken(t, token, "pair_status", map[string]any{
 		"pairing_id": id, "after": pigeonback.PairWaitingForPlayer, "wait_ms": 10000.0,
 	})
-	if st["state"] != pigeonback.PairCode || st["code"] != playerCode {
+	// spyder does not say the code: the operator reads it off the player
+	// (🎯T286).
+	if _, shown := st["code"]; st["state"] != pigeonback.PairCode || shown {
 		t.Fatalf("pair_status after the handshake: %v; the player shows %s", st, playerCode)
 	}
 	if n := len(r.bindings(t)); n != 0 {
 		t.Fatalf("%d bindings before anyone confirmed", n)
 	}
 
-	r.callNoToken(t, token, "pair_confirm", map[string]any{"pairing_id": id, "accept": true})
+	r.callNoToken(t, token, "pair_confirm", map[string]any{"pairing_id": id, "code": playerCode})
 	rec, err := cer.Confirm(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -254,9 +281,10 @@ func TestPairConfirmNoBindsNobody(t *testing.T) {
 	_, id, token := r.begin(t, nil)
 
 	// No decision is possible before there is a code to compare.
-	r.refused(t, "pair_confirm", map[string]any{"pairing_id": id, "accept": true})
+	r.refused(t, "pair_confirm", map[string]any{"pairing_id": id, "code": "123456"})
+	r.refused(t, "pair_confirm", map[string]any{"pairing_id": id, "accept": false})
 
-	_, cer, _ := r.initiate(t, ctx, token)
+	_, cer, code := r.initiate(t, ctx, token)
 	st := r.callNoToken(t, token, "pair_status", map[string]any{
 		"pairing_id": id, "after": pigeonback.PairWaitingForPlayer, "wait_ms": 10000.0,
 	})
@@ -264,12 +292,15 @@ func TestPairConfirmNoBindsNobody(t *testing.T) {
 		t.Fatalf("pair_status after the handshake: %v", st)
 	}
 
-	// A call that does not say yes or no decides nothing, and neither does
-	// one for a pairing that does not exist.
-	if msg := r.refused(t, "pair_confirm", map[string]any{"pairing_id": id}); !strings.Contains(msg, "accept") {
-		t.Errorf("pair_confirm without accept: %s", msg)
+	// A yes without the player's code decides nothing (a bare accept was
+	// enough before 🎯T286), and neither does a call for a pairing that does
+	// not exist.
+	for _, args := range []map[string]any{{"pairing_id": id}, {"pairing_id": id, "accept": true}} {
+		if msg := r.refused(t, "pair_confirm", args); !strings.Contains(msg, "code is required") {
+			t.Errorf("pair_confirm %v: %s", args, msg)
+		}
 	}
-	r.refused(t, "pair_confirm", map[string]any{"pairing_id": id + "-other", "accept": true})
+	r.refused(t, "pair_confirm", map[string]any{"pairing_id": id + "-other", "code": code})
 	r.refused(t, "pair_status", map[string]any{"pairing_id": id + "-other"})
 	if st := r.call(t, "pair_status", map[string]any{"pairing_id": id}); st["state"] != pigeonback.PairCode {
 		t.Fatalf("an undecided pairing moved to %v", st)
@@ -290,7 +321,7 @@ func TestPairConfirmNoBindsNobody(t *testing.T) {
 	}
 
 	// A yes after the no is refused and binds nobody.
-	r.refused(t, "pair_confirm", map[string]any{"pairing_id": id, "accept": true})
+	r.refused(t, "pair_confirm", map[string]any{"pairing_id": id, "code": code})
 	if n := len(r.bindings(t)); n != 0 {
 		t.Fatalf("%d bindings after a rejected pairing", n)
 	}
@@ -300,13 +331,15 @@ func TestPairConfirmNoBindsNobody(t *testing.T) {
 }
 
 // auto_confirm is the only way to bind without pair_confirm, and only when
-// pair_player asked for it.
+// pair_player asked for it as a trusted local caller.
 func TestPairPlayerAutoConfirm(t *testing.T) {
 	r := newPairingRig(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
+	r.ctx = localauth.WithTrusted(context.Background())
 	out, id, token := r.begin(t, map[string]any{"auto_confirm": true})
+	r.ctx = nil
 	if out["auto_confirm"] != true {
 		t.Fatalf("pair_player auto_confirm=true: %v", out)
 	}
@@ -341,7 +374,7 @@ func TestPairingVerbsWithoutABackend(t *testing.T) {
 	for verb, args := range map[string]map[string]any{
 		"pair_player":    nil,
 		"pair_status":    {"pairing_id": "p1-1"},
-		"pair_confirm":   {"pairing_id": "p1-1", "accept": true},
+		"pair_confirm":   {"pairing_id": "p1-1", "code": "123456"},
 		"pairing_revoke": {"peer_id": "nobody"},
 	} {
 		if msg := r.refused(t, verb, args); !strings.Contains(msg, "pigeon is disabled") {
@@ -363,7 +396,7 @@ func TestPairingVerbsWhenThePigeonStateIsDamaged(t *testing.T) {
 	for verb, args := range map[string]map[string]any{
 		"pair_player":    nil,
 		"pair_status":    {"pairing_id": "p1-1"},
-		"pair_confirm":   {"pairing_id": "p1-1", "accept": true},
+		"pair_confirm":   {"pairing_id": "p1-1", "code": "123456"},
 		"pairing_revoke": {"peer_id": "nobody"},
 	} {
 		msg := r.refused(t, verb, args)
@@ -371,4 +404,64 @@ func TestPairingVerbsWhenThePigeonStateIsDamaged(t *testing.T) {
 			t.Errorf("%s with damaged state: %s", verb, msg)
 		}
 	}
+}
+
+// A caller that can reach the daemon but has not shown the local-auth
+// credential (any MCP client, a REST caller without the header) cannot bind
+// a player without a human: auto_confirm is refused, the reply says why,
+// and no pairing is started (🎯T286).
+func TestPairPlayerAutoConfirmNeedsATrustedCaller(t *testing.T) {
+	r := newPairingRig(t)
+	for _, auto := range []any{true, "true", "1"} {
+		msg := r.refused(t, "pair_player", map[string]any{"auto_confirm": auto})
+		if !strings.Contains(msg, "auto_confirm refused") || !strings.Contains(msg, "spyder pair --auto-confirm") {
+			t.Errorf("auto_confirm=%v from an untrusted caller: %s", auto, msg)
+		}
+		if strings.Contains(msg, "token") && strings.Contains(msg, "pairing_id") {
+			t.Errorf("the refusal looks like a pairing: %s", msg)
+		}
+	}
+	// Without auto_confirm the same caller may start a manual pairing; it
+	// is the code check that keeps it from completing one alone.
+	r.begin(t, nil)
+}
+
+// pair_confirm accepts only the code the player shows; a wrong code binds
+// nobody, and a numeric code (JSON or Starlark) is read as typed.
+func TestPairConfirmChecksThePlayersCode(t *testing.T) {
+	r := newPairingRig(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	_, id, token := r.begin(t, nil)
+	playerID, cer, code := r.initiate(t, ctx, token)
+	r.callNoToken(t, token, "pair_status", map[string]any{
+		"pairing_id": id, "after": pigeonback.PairWaitingForPlayer, "wait_ms": 10000.0,
+	})
+	wrong := "000000"
+	if code == wrong {
+		wrong = "000001"
+	}
+	if msg := r.refused(t, "pair_confirm", map[string]any{"pairing_id": id, "code": wrong}); !strings.Contains(msg, "does not match") {
+		t.Errorf("pair_confirm with a wrong code: %s", msg)
+	}
+	if n := len(r.bindings(t)); n != 0 {
+		t.Fatalf("%d bindings after a wrong code", n)
+	}
+	if st := r.call(t, "pair_status", map[string]any{"pairing_id": id}); st["state"] != pigeonback.PairCode {
+		t.Fatalf("one wrong code ended the pairing: %v", st)
+	}
+	n, err := strconv.Atoi(code)
+	if err != nil {
+		t.Fatalf("player code %q is not numeric", code)
+	}
+	r.callNoToken(t, token, "pair_confirm", map[string]any{"pairing_id": id, "code": float64(n)})
+	if _, err := cer.Confirm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	peer := crypto.InstanceIDFromPublicKey(playerID.PublicKey())
+	r.waitFor(t, "the player bound", func() bool {
+		list := r.bindings(t)
+		return len(list) == 1 && list[0].(map[string]any)["peer_id"] == peer
+	})
 }
