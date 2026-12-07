@@ -325,16 +325,22 @@ func TestRelay_PipesCommandStreamMagic(t *testing.T) {
 		t.Fatalf("input mismatch: got % x want % x", gotIn, input)
 	}
 
-	sessions := relay.Sessions()
-	if len(sessions) != 1 {
-		t.Fatalf("sessions: got %d want 1", len(sessions))
-	}
-	si := sessions[0]
-	if si.FramesS2P < 1 || si.BytesS2P < uint64(len(frame)) {
-		t.Fatalf("s2p counters for SP2S: frames=%d bytes=%d", si.FramesS2P, si.BytesS2P)
-	}
-	if si.FramesP2S < 1 || si.BytesP2S < uint64(len(input)) {
-		t.Fatalf("p2s counters for SP2I: frames=%d bytes=%d", si.FramesP2S, si.BytesP2S)
+	// pipe counts a message after forwarding it, so the receiving side can
+	// see the payload a moment before the counter moves. Wait for the
+	// counters rather than reading them the instant the payload arrives.
+	var si SessionInfo
+	countersSettled := waitFor(30*time.Second, func() bool {
+		sessions := relay.Sessions()
+		if len(sessions) != 1 {
+			return false
+		}
+		si = sessions[0]
+		return si.FramesS2P >= 1 && si.BytesS2P >= uint64(len(frame)) &&
+			si.FramesP2S >= 1 && si.BytesP2S >= uint64(len(input))
+	})
+	if !countersSettled {
+		t.Fatalf("counters never settled: sessions=%d s2p frames=%d bytes=%d (want ≥1, ≥%d) p2s frames=%d bytes=%d (want ≥1, ≥%d)",
+			len(relay.Sessions()), si.FramesS2P, si.BytesS2P, len(frame), si.FramesP2S, si.BytesP2S, len(input))
 	}
 }
 
