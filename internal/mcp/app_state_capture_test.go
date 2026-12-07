@@ -193,17 +193,22 @@ func TestAppStateCapture_StartGetStopRoundTrip(t *testing.T) {
 		t.Errorf("start resp = %+v", startResp)
 	}
 
-	// Wait for samples to land.
-	time.Sleep(150 * time.Millisecond)
-
-	// Get drains.
-	r = dispatchJSON(t, h, "app_state_capture_get", map[string]any{"capture_id": startResp.CaptureID})
-	if r.IsError {
-		t.Fatalf("app_state_capture_get: %s", resultText(t, &r))
-	}
-	body := resultText(t, &r)
-	if !strings.Contains(body, `"tick"`) {
-		t.Errorf("body missing tick field: %s", body)
+	// Get drains, so poll until a sample has landed. The deadline is
+	// generous: a loaded machine delivers ticks late.
+	var body string
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		r = dispatchJSON(t, h, "app_state_capture_get", map[string]any{"capture_id": startResp.CaptureID})
+		if r.IsError {
+			t.Fatalf("app_state_capture_get: %s", resultText(t, &r))
+		}
+		body = resultText(t, &r)
+		if strings.Contains(body, `"tick"`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("body missing tick field: %s", body)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 
 	// List shows the active capture.

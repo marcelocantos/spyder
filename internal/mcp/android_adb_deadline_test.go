@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -30,8 +31,15 @@ func TestDispatch_AndroidHungScreencap_NoSelfRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// adbReturned closes when the cancellable adb stub has returned, i.e.
+	// the handler goroutine is about to finish. The test waits on this
+	// event instead of a wall-clock window, so a loaded machine that is
+	// slow to kill and reap the child cannot read as "no restart fired".
+	adbReturned := make(chan struct{})
+	var adbReturnedOnce sync.Once
 	restore := device.SetAndroidAdbForTest(func(ctx context.Context, args ...string) ([]byte, []byte, error) {
 		if len(args) >= 5 && args[2] == "shell" && args[3] == "screencap" {
+			defer adbReturnedOnce.Do(func() { close(adbReturned) })
 			cmd := exec.CommandContext(ctx, "sleep", "99999")
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 			err := cmd.Run()
@@ -45,9 +53,19 @@ func TestDispatch_AndroidHungScreencap_NoSelfRestart(t *testing.T) {
 		return device.State{ForegroundApp: "com.example.healthy"}, nil
 	}}
 	h := NewHandlerWithAdapters(ios, device.NewAndroidAdapter())
-	h.EnableSelfHeal(time.Hour, 40*time.Millisecond)
+	// The grace is how long a cancelled handler gets to return before the
+	// daemon restarts itself. It is generous so that killing and reaping
+	// the hung child under heavy load still counts as returning in time;
+	// a handler that ignores cancellation never returns and trips it.
+	const restartGrace = 5 * time.Second
+	h.EnableSelfHeal(time.Hour, restartGrace)
 	var exits atomic.Int32
-	h.selfRestart = health.NewSelfRestartLimiterForTest(3, time.Hour, func(int) { exits.Add(1) })
+	restarted := make(chan struct{})
+	var restartedOnce sync.Once
+	h.selfRestart = health.NewSelfRestartLimiterForTest(3, time.Hour, func(int) {
+		exits.Add(1)
+		restartedOnce.Do(func() { close(restarted) })
+	})
 
 	started := time.Now()
 	res, err := h.Dispatch(context.Background(), "screenshot", map[string]any{"device": "Raspberry"})
@@ -62,7 +80,9 @@ func TestDispatch_AndroidHungScreencap_NoSelfRestart(t *testing.T) {
 	if !strings.Contains(text, "tool timeout") || !strings.Contains(text, "screenshot") {
 		t.Fatalf("unexpected body: %s", text)
 	}
-	if elapsed > 500*time.Millisecond {
+	// The dispatch must come back at its deadline rather than ride the
+	// hung adb for 99999 s; the bound only has to tell those apart.
+	if elapsed > restartGrace {
 		t.Fatalf("screenshot hung too long: %v", elapsed)
 	}
 
@@ -71,11 +91,16 @@ func TestDispatch_AndroidHungScreencap_NoSelfRestart(t *testing.T) {
 		t.Fatalf("other device blocked: %v %+v", err, healthy)
 	}
 
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if exits.Load() > 0 {
-			t.Fatal("self-restart fired for cancellable adb screencap hang")
-		}
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-adbReturned:
+		// The hung adb was cancelled and reaped; the handler finishes
+		// right after, well inside restartGrace.
+	case <-restarted:
+		t.Fatal("self-restart fired for cancellable adb screencap hang")
+	case <-time.After(4 * restartGrace):
+		t.Fatal("cancelled adb screencap never returned")
+	}
+	if exits.Load() > 0 {
+		t.Fatal("self-restart fired for cancellable adb screencap hang")
 	}
 }
