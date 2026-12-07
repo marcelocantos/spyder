@@ -84,6 +84,36 @@ Attach/detach log lines include the same remotes and path classes.
 
 Catalogue `GET /stream/servers` is unchanged (name + session count).
 
+## Spyder: bandwidth per session (🎯T283)
+
+`GET /stream/stats[?server=NAME][&samples=1]`, the `stream_stats` verb,
+`spyder stream stats [SERVER] [--device D]` and the dashboard's Stream tab
+answer "what bandwidth does this app need?". From the moment the server's
+wire opens, the relay records once a second what it piped each way. Each
+session reports, over its seconds:
+
+| Field | Meaning |
+|-------|---------|
+| `relay.mbps_s2p` | server → player Mbit/s: p10, p50, p90, max, avg. A second in which nothing was sent counts as 0 |
+| `relay.fps_sent` | messages per second the server sent |
+| `relay.bytes_per_frame` | each second's mean message size, over the seconds that carried any |
+| `relay.max_frame_bytes` | the largest single message |
+| `relay.mbps_p2s` | player → server Mbit/s |
+| `relay.bytes_s2p` … | totals |
+
+Live sessions come first, then the last 64 that ended, newest first; an
+ended session keeps its summary and (with `samples=1`) its per-second
+history, up to three hours of it. The detach log line carries the p50, p90
+and max Mbit/s and the p50 frame size.
+
+The relay cannot see what the glass did with the frames. With `device`,
+`stream_stats` reads that device's `PlayerFPS` lines (below) over the newest
+session's span and adds `player`: presented, arrived and shed frames per
+second, Mbit/s as the player measured it, transit p50/p90, the server's own
+frame rate and its longest frame gap, and how many seconds fell under each
+`perf` label. `player_note` says why that is missing (another device ran the
+player, its log rolled over, or the player predates the perf fields).
+
 ## Ge app-channel (🎯T149) — preferred for encode/player metrics
 
 **Wire is already MessagePack** (length-prefixed), not JSON text. In-process

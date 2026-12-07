@@ -72,11 +72,17 @@ type Relay struct {
 	// orientation, transports) changes (🎯T93.2).
 	watchers map[int]chan struct{}
 	watchSeq int
+
+	// sampleInterval is how often each session's bandwidth is recorded
+	// (🎯T283); ended keeps the summaries of sessions that have ended.
+	sampleInterval time.Duration
+	ended          endedStats
 }
 
 // New returns an empty relay.
 func New() *Relay {
-	return &Relay{servers: map[string]*serverConn{}, sessions: map[string]*session{}, watchers: map[int]chan struct{}{}}
+	return &Relay{servers: map[string]*serverConn{}, sessions: map[string]*session{}, watchers: map[int]chan struct{}{},
+		sampleInterval: DefaultSampleInterval}
 }
 
 // CatalogEntry is one registered streaming server as advertised to remote
@@ -245,6 +251,8 @@ type session struct {
 
 	s2p hopRates // server → player (video messages)
 	p2s hopRates // player → server (input messages)
+
+	stats sampler // per-second history (🎯T283)
 }
 
 func (s *session) noteS2P(n int) { s.s2p.note(n) }
@@ -699,14 +707,12 @@ func (r *Relay) AttachPlayer(parent context.Context, name string, c MsgConn, pla
 		if s := r.sessions[id]; s != nil {
 			age := time.Since(s.started)
 			ageMs = age.Milliseconds()
-			var fps1s, bps1s float64
-			framesS2P, bytesS2P, maxS2P, _, fps1s, bps1s, fpsAvg, bpsAvg = s.s2p.snapshot(age)
+			framesS2P, bytesS2P, maxS2P, _, _, _, fpsAvg, bpsAvg = s.s2p.snapshot(age)
 			framesP2S, bytesP2S, _, _, _, _, _, _ = s.p2s.snapshot(age)
-			_ = fps1s
-			_ = bps1s
 		}
 		delete(r.sessions, id)
 		r.mu.Unlock()
+		bw := r.ended.add(sess, time.Now()).Relay
 		// A dead/replaced sideband does not need a detach (and writing to it
 		// with Background could strand cleanup forever).
 		r.mu.Lock()
@@ -731,6 +737,10 @@ func (r *Relay) AttachPlayer(parent context.Context, name string, c MsgConn, pla
 			"fps_avg_s2p", fpsAvg,
 			"bytes_per_sec_avg_s2p", bpsAvg,
 			"age_ms", ageMs,
+			"mbps_s2p_p50", bw.MbpsS2P.P50,
+			"mbps_s2p_p90", bw.MbpsS2P.P90,
+			"mbps_s2p_max", bw.MbpsS2P.Max,
+			"bytes_per_frame_p50", bw.BytesPerFrame.P50,
 		)
 	}()
 
@@ -760,6 +770,7 @@ func (r *Relay) AttachPlayer(parent context.Context, name string, c MsgConn, pla
 	// unblocks the other's Read/Write immediately (no close-handshake wait).
 	pctx, pcancel := context.WithCancel(ctx)
 	defer pcancel()
+	sess.startSampling(r.sampleInterval, pctx.Done())
 	go func() {
 		pipe(pctx, wire, c, sess.noteS2P, id+" s2p")
 		pcancel()

@@ -270,7 +270,11 @@ record_start(device="iPad", owner="me")
 # record_stop(device="iPad", owner="me")
 
 # rotate a sim/emu before capturing
-rotate(device="<sim-udid>", orientation="landscape-left")`,
+rotate(device="<sim-udid>", orientation="landscape-left")
+
+# what bandwidth does the stream need? (relay Mbit/s p50/p90/max,
+# bytes per frame; device adds the player's presented/shed fps, transit)
+emit(stream_stats(server="yourworld", device="Fold"))`,
 
 	"verify": `verify — product-neutral DAG workflows (🎯T138)
 

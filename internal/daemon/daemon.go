@@ -532,6 +532,7 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 	mux.HandleFunc("/ws/wire", relay.HandlePlayerWire) // ge's native player (PlayerWireBridge)
 	mux.HandleFunc("/stream/servers", relay.HandleServerList)
 	mux.HandleFunc("/stream/sessions", relay.HandleSessionList) // 🎯T96 hop telemetry
+	mux.HandleFunc("/stream/stats", relay.HandleStats)          // 🎯T283 bandwidth
 	// 🎯T100.3: launch_player needs the catalogue + listen port for STREAM_ADDR.
 	if handler != nil {
 		handler.SetStreamRelay(relay, spydermcpParseListenPort(cfg.Addr))

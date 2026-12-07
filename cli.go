@@ -106,6 +106,7 @@ func init() {
 		{"verify-report", "spyder verify-report --run ID", runVerifyReport},
 		{"verify-status", "spyder verify-status [--json]", runVerifyStatus},
 		{"pair", "spyder pair [--auto-confirm] [--json]  (bind a stream player over pigeon: QR + token, then the 6-digit code)", runPair},
+		{"stream", "spyder stream stats [SERVER] [--device D] [--samples] [--json]  (stream bandwidth: Mbit/s, frame sizes; --device adds the player's view)", runStream},
 		{"pairings", "spyder pairings [--revoke PEER_ID] [--json]  (players bound over pigeon)", runPairings},
 	}
 }

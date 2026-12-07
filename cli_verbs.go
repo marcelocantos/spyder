@@ -391,6 +391,7 @@ var cliVerbOf = map[string]string{
 	"run-script":      "run_script",
 	"screen-secure":   "screen_secure",
 	"screenshot":      "screenshot",
+	"stream":          "stream_stats",
 	"terminate-app":   "terminate_app",
 	"ui-tap":          "ui_tap",
 	"ui-tree":         "ui_tree",

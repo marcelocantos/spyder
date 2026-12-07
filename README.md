@@ -103,7 +103,7 @@ has signatures.
 
 | Group | Verbs |
 |---|---|
-| Device | `devices`, `resolve`, `device_state`, `battery_history`, `screenshot`, `list_apps`, `launch_app`, `terminate_app`, `install_app`, `uninstall_app`, `deploy_app`, `launch_player`, `is_running` |
+| Device | `devices`, `resolve`, `device_state`, `battery_history`, `screenshot`, `list_apps`, `launch_app`, `terminate_app`, `install_app`, `uninstall_app`, `deploy_app`, `launch_player`, `stream_stats`, `is_running` |
 | Reservations / runs | `reserve`, `release`, `renew`, `reservations`, `reservation_status`, `runs_list`, `runs_show` |
 | Observe | `rotate`, `crashes`, `logs`, `log_capture_start`, `log_capture_get`, `log_capture_stop`, `log_capture_list` |
 | Sim leases | `sim_acquire`, `sim_release`, `sim_renew`, `sim_leases` — spyder alone boots and shuts down simulators; expired leases are reaped |

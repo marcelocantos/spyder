@@ -102,7 +102,7 @@
   label.tog { display: inline-flex; align-items: center; gap: 4px; color: var(--dim); font-size: 12px; }
   .batt-wrap { width: 100%; overflow: hidden; }
   .net-wrap { width: 100%; overflow-x: auto; }
-  #net-table td { white-space: nowrap; }
+  #net-table td, #bw-table td { white-space: nowrap; }
   #net-table tr.net-main td { border-bottom: none; }
   #net-table td.net-detail { white-space: normal; color: var(--dim); font-size: 12px; padding-top: 0; }
   .net-state { font-weight: 600; }
@@ -302,6 +302,16 @@
         <canvas id="stream-canvas" tabindex="0"
           style="max-width:100%;border:1px solid var(--line);border-radius:8px;background:#000;outline:none"></canvas>
         <div class="muted" style="margin-top:6px;font-size:11px">Click the canvas and hold Shift + drag to drive (tiltbuggy).</div>
+        <h2 style="margin:18px 0 4px">Bandwidth</h2>
+        <p class="muted" style="margin-top:0">What each stream session sent, per second of the session, live and for
+          the last 64 that ended. <code>spyder stream stats SERVER --device D</code> adds the player's own view.</p>
+        <div class="net-wrap">
+          <table id="bw-table">
+            <thead><tr><th>Session</th><th>Server</th><th>State</th><th>Length</th><th>Mbit/s p50</th><th>p90</th>
+              <th>max</th><th>Frames/s</th><th>KB/frame</th><th>Peak frame</th><th>Total</th><th>Path</th></tr></thead>
+            <tbody id="bw-body"><tr><td colspan="12" class="muted">Loading…</td></tr></tbody>
+          </table>
+        </div>
       </div>
 
       <div id="tab-battery" class="tabpane hidden">
@@ -466,6 +476,7 @@ function showTab(tab, force) {
   stopLogPoll();
   stopBattPoll();
   stopNetPoll();
+  stopBwPoll();
   if (tab === "verify") stopShotPoll();
   else if (sel) startShotPoll();
   if (tab === "battery" || tab === "network") {
@@ -478,7 +489,7 @@ function showTab(tab, force) {
   if (tab === "tweaks") loadTweaks();
   else if (tab === "logs") startLogPoll();
   else if (tab === "state") loadSlices();
-  else if (tab === "stream") loadStreamServers();
+  else if (tab === "stream") { loadStreamServers(); startBwPoll(); }
   else if (tab === "battery") startBattPoll(true);
   else if (tab === "network") startNetPoll();
 }
@@ -657,6 +668,40 @@ async function loadStreamServers() {
     $("stream-stat").textContent = servers.length
       ? `${servers.length} streaming server(s)` : "no streaming servers (launch a game with a stream server via spyder)";
   } catch (e) { $("stream-stat").textContent = "offline"; }
+}
+
+// ---- stream bandwidth (🎯T283) ---------------------------------------------
+let bwTimer = null;
+function stopBwPoll() { if (bwTimer) { clearInterval(bwTimer); bwTimer = null; } }
+function startBwPoll() {
+  loadBandwidth();
+  stopBwPoll();
+  bwTimer = setInterval(() => { if (curTab === "stream") loadBandwidth(); }, 5000);
+}
+function bwDur(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 120 ? s + " s" : Math.floor(s / 60) + " min " + (s % 60) + " s";
+}
+function bwKB(b) { return (b / 1000).toFixed(b < 10000 ? 1 : 0) + " KB"; }
+async function loadBandwidth() {
+  const body = $("bw-body");
+  let r;
+  try { r = await fetch("/stream/stats").then(x => x.json()); }
+  catch (e) { body.innerHTML = `<tr><td colspan="12" class="muted">offline</td></tr>`; return; }
+  const rows = r.sessions || [];
+  if (!rows.length) {
+    body.innerHTML = `<tr><td colspan="12" class="muted">No stream sessions yet.</td></tr>`;
+    return;
+  }
+  body.innerHTML = rows.map(s => {
+    const b = s.relay || {}, m = b.mbps_s2p || {}, f = b.fps_sent || {}, bpf = b.bytes_per_frame || {};
+    const end = s.ended_at ? Date.parse(s.ended_at) : Date.now();
+    const state = s.live ? `<span class="net-state ok">live</span>` : "ended " + esc(new Date(s.ended_at).toLocaleTimeString());
+    return `<tr data-session="${esc(s.session_id)}"><td>${esc(s.session_id)}</td><td>${esc(s.server)}</td><td>${state}</td>` +
+      `<td>${bwDur(end - Date.parse(s.started_at))}</td><td><b>${m.p50 ?? 0}</b></td><td>${m.p90 ?? 0}</td><td>${m.max ?? 0}</td>` +
+      `<td>${f.p50 ?? 0}</td><td>${bwKB(bpf.p50 || 0)}</td><td>${bwKB(b.max_frame_bytes || 0)}</td>` +
+      `<td>${((b.bytes_s2p || 0) / 1e6).toFixed(1)} MB</td><td>${esc(s.player_path_class || "")}</td></tr>`;
+  }).join("");
 }
 
 function stopStream() {
