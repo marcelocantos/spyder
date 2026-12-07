@@ -561,7 +561,7 @@ bool PigeonLink::connect(std::string* error) {
     // "send failed"), so skip it and stay on the relay; the picker
     // reconnects for the LAN path once the permission is granted.
     const localnet::Access lan = localnet::access();
-    ca.lan_wait_ms = lan == localnet::Access::Granted ? kLanWaitMs : 0;
+    ca.lan_wait_ms = i_->cfg.lan && lan == localnet::Access::Granted ? kLanWaitMs : 0;
     ca.lan_timeout_ms = kLanTimeoutMs;
     pigeon_connection* conn = nullptr;
     const int rv = pigeon_connect(&ca, &conn);
@@ -591,9 +591,11 @@ bool PigeonLink::connect(std::string* error) {
         i_->lanAccess = lan;
         i_->lanPolledAt = std::chrono::steady_clock::now();
     }
-    i_->lanHeldForPermission = lan != localnet::Access::Granted;
+    i_->lanHeldForPermission = i_->cfg.lan && lan != localnet::Access::Granted;
     i_->state = State::Connected;
-    if (lan == localnet::Access::Granted) {
+    if (!i_->cfg.lan) {
+        SPDLOG_INFO("pigeon: session up; catalog stream open; path relay: LAN path off");
+    } else if (lan == localnet::Access::Granted) {
         SPDLOG_INFO("pigeon: session up; catalog stream open; path {}",
                     pigeon_connect_lan_status(conn));
     } else {
