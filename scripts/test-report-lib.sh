@@ -106,7 +106,9 @@ emit_live_lan() {
     return
   fi
   local cmd tmp started duration result
-  cmd="go test -json $DEFAULT_TIMEOUT $GO_TEST_FLAGS -count=1 -run '_Live$' -skip '^TestReconnectAndroid_Live$' ./internal/lanprobe/ ./internal/streamstats/ ./internal/logcatbuf/"
+  # -p 1: these packages share one device. logcatbuf's test resizes the
+  # logcat buffer, which drops lines streamstats' test has just written.
+  cmd="go test -json -p 1 $DEFAULT_TIMEOUT $GO_TEST_FLAGS -count=1 -run '_Live$' -skip '^TestReconnectAndroid_Live$' ./internal/lanprobe/ ./internal/streamstats/ ./internal/logcatbuf/"
   tmp=$(mktemp)
   echo "── test-report: running live-lan ──"
   started=$(date +%s)
