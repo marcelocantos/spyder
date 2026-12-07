@@ -6,17 +6,10 @@ package pigeonback
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"math/big"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -28,57 +21,9 @@ import (
 	"github.com/marcelocantos/pigeon/crypto"
 	"github.com/marcelocantos/pigeon/pairing"
 
+	"github.com/marcelocantos/spyder/internal/pigeonback/pigeontest"
 	"github.com/marcelocantos/spyder/internal/streamrelay"
 )
-
-// ---- in-process pigeon relay (the real relay library on loopback) ----
-
-func selfSigned(t *testing.T) tls.Certificate {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	serial, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	nb := time.Now().Add(-time.Hour)
-	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		DNSNames:     []string{"localhost"},
-		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback},
-		NotBefore:    nb, NotAfter: nb.Add(24 * time.Hour),
-		KeyUsage:    x509.KeyUsageDigitalSignature,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
-}
-
-// startPigeonRelay serves a raw-QUIC pigeon relay on a random loopback port
-// and returns its URL and a client TLS config that trusts it.
-func startPigeonRelay(t *testing.T) (string, *tls.Config) {
-	t.Helper()
-	cert := selfSigned(t)
-	srvTLS := &tls.Config{Certificates: []tls.Certificate{cert}}
-	wt, err := pigeon.NewWebTransportServer("127.0.0.1:0", srvTLS, pigeon.Auth{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := udp.LocalAddr().(*net.UDPAddr).Port
-	q := pigeon.NewQUICServer(fmt.Sprintf("127.0.0.1:%d", port), srvTLS, pigeon.Auth{}, wt.Hub())
-	go q.ServeWithTLS(udp, srvTLS)
-	t.Cleanup(func() { _ = q.Close(); _ = wt.Close() })
-	leaf, _ := x509.ParseCertificate(cert.Certificate[0])
-	roots := x509.NewCertPool()
-	roots.AddCert(leaf)
-	return fmt.Sprintf("https://127.0.0.1:%d", port), &tls.Config{RootCAs: roots}
-}
 
 // ---- spyder side: a real streamrelay behind an httptest server ----
 
@@ -159,11 +104,12 @@ type harness struct {
 	backend  *Backend
 	stateDir string
 	cancel   context.CancelFunc
+	token    string // the token of the last pair()
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	relayURL, clientTLS := startPigeonRelay(t)
+	relayURL, clientTLS := pigeontest.StartRelay(t)
 	return newHarnessWith(t, relayURL, clientTLS)
 }
 
@@ -218,6 +164,7 @@ func (h *harness) pair(t *testing.T, auto bool) (*player, PairingInfo) {
 	if info.Token == "" || info.QR == "" || info.State != PairWaitingForPlayer {
 		t.Fatalf("BeginPairing: %+v", info)
 	}
+	h.token = info.Token
 	pid, err := crypto.NewFileIdentity(t.TempDir() + "/player.json")
 	if err != nil {
 		t.Fatal(err)
