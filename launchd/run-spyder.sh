@@ -12,7 +12,14 @@ if [ -z "${HOME:-}" ]; then
 fi
 export USER="${USER:-$(id -un)}"
 export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:${HOME}/.cargo/bin:${HOME}/.local/bin:${HOME}/.py/bin:${HOME}/go/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-export SPYDER_ADDR="${SPYDER_ADDR:-:3030}"
+# Loopback unless the plist (or the caller) asks for more: a bare ":3030" would
+# listen on every interface, and nothing on the listener authenticates callers (🎯T290).
+export SPYDER_ADDR="${SPYDER_ADDR:-127.0.0.1:3030}"
+
+if [ "${1:-}" = "--print-addr" ]; then
+  echo "$SPYDER_ADDR"
+  exit 0
+fi
 
 if [ -n "${SPYDER_BIN:-}" ]; then
   BIN="$SPYDER_BIN"

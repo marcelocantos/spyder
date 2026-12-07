@@ -119,10 +119,13 @@ Serve:
   changing HOME or device authentication keys.
 
   Default bind is 127.0.0.1:3030 (loopback). Precedence: --addr, then
-  SPYDER_ADDR, then the last successful bind (~/.spyder/listen-addr),
-  then the loopback default. The LaunchAgent plist sets SPYDER_ADDR to
-  127.0.0.1:3030. SPYDER_ADDR=:3030 or --addr :3030 is an explicit LAN
-  bind. A loopback bind while mobile devices are in inventory logs a
+  SPYDER_ADDR, then the last successful loopback bind
+  (~/.spyder/listen-addr), then the loopback default. Only a loopback
+  bind is remembered: a non-loopback address in that file is ignored and
+  replaced on the next start, so a bare serve never exposes the daemon
+  beyond this machine. The LaunchAgent plist sets SPYDER_ADDR to
+  127.0.0.1:3030. SPYDER_ADDR=:3030 or --addr :3030 is a LAN bind that
+  applies to that run only (🎯T290). A loopback bind while mobile devices are in inventory logs a
   warning (🎯T103).
 
   Runs an MCP server over streamable HTTP. Register with Claude Code:
@@ -218,11 +221,16 @@ func runServe(args []string) {
 		exitlog.Record(2, err.Error())
 		os.Exit(2)
 	}
-	addr, explicit, err := parseServeAddr(args, os.Getenv("SPYDER_ADDR"), listenaddr.Load(paths.ListenAddrPath()))
+	remembered := listenaddr.Load(paths.ListenAddrPath())
+	addr, explicit, err := parseServeAddr(args, os.Getenv("SPYDER_ADDR"), remembered)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		exitlog.Record(2, err.Error())
 		os.Exit(2)
+	}
+	if remembered != "" && !listenaddr.IsLoopback(remembered) {
+		fmt.Fprintf(os.Stderr, "serve: ignoring remembered non-loopback address %q in %s; only loopback binds are remembered (pass --addr or SPYDER_ADDR to bind beyond loopback)\n",
+			remembered, paths.ListenAddrPath())
 	}
 	if err := daemon.Start(daemon.Config{
 		Addr: addr, Version: version, ExplicitAddr: explicit, SuperviseAgents: true,
@@ -284,7 +292,8 @@ func parsePigeonFlags(args []string, lookupEnv func(string) (string, bool)) ([]s
 }
 
 // parseServeAddr resolves the HTTP bind: --addr, then env (SPYDER_ADDR),
-// then the last successful persist, then the loopback default (🎯T103).
+// then the last successful loopback persist, then the loopback default
+// (🎯T103). A persisted non-loopback address is ignored (🎯T290).
 //
 // The second return value reports whether the bind was overridden by the
 // caller (--addr or SPYDER_ADDR) rather than derived from the persisted
