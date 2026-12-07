@@ -1,0 +1,66 @@
+# Shared pigeon fragment vector.
+# Read by internal/pigeonback (Go) and player/tools/check-pigeon-framing (C++).
+#
+# const <name> <decimal>
+# case <name>
+# max <decimal>   0 selects the framer's own max fragment payload
+# msg <hex>       even-length hex; empty is an empty message
+# frag <hex>      one fragment, flags byte first
+# A blank line ends the open case. # starts a comment.
+
+const flag_final 1
+const max_fragment_payload 1048558
+const max_wire_message 16777216
+
+case empty
+max 8
+msg
+frag 01
+
+case one
+max 8
+msg ab
+frag 01ab
+
+case seven
+max 8
+msg ababababababab
+frag 01ababababababab
+
+case eight
+max 8
+msg abababababababab
+frag 01abababababababab
+
+case nine
+max 8
+msg ababababababababab
+frag 00abababababababab
+frag 01ab
+
+case hundred
+max 8
+msg abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab
+frag 00abababababababab
+frag 00abababababababab
+frag 00abababababababab
+frag 00abababababababab
+frag 00abababababababab
+frag 00abababababababab
+frag 00abababababababab
+frag 00abababababababab
+frag 00abababababababab
+frag 00abababababababab
+frag 00abababababababab
+frag 00abababababababab
+frag 01abababab
+
+case empty-default
+max 0
+msg
+frag 01
+
+case one-default
+max 0
+msg ab
+frag 01ab

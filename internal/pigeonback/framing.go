@@ -27,6 +27,9 @@ import (
 // message (flags byte + payload) fits one pigeon record:
 // MaxFragmentPayload is the largest payload that does.
 const (
+	// FlagFinal, MaxFragmentPayload and MaxWireMessage are also recorded in
+	// testdata/pigeon-framing.txt. The Go test and the player tool both
+	// refuse a change that lands on only one side.
 	FlagFinal byte = 0x01
 
 	// MaxFragmentPayload is pigeon's largest record plaintext

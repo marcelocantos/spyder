@@ -77,6 +77,7 @@ CXX_SRC = \
 	$(PLAYER_ROOT)/player_core.cpp \
 	$(PLAYER_ROOT)/player_pigeon.cpp \
 	$(PLAYER_ROOT)/src/PigeonLink.cpp \
+	$(PLAYER_ROOT)/src/PigeonFraming.cpp \
 	$(PLAYER_ROOT)/src/LocalNetwork_stub.cpp \
 	$(PLAYER_ROOT)/src/SecretStore_file.cpp \
 	$(PLAYER_ROOT)/src/PlayerRender.cpp \
@@ -158,7 +159,7 @@ MM_OBJ  = $(patsubst $(PLAYER_ROOT)/%.mm,$(BUILD_DIR)/%.o,$(MM_SRC))
 C_OBJ   = $(patsubst $(PLAYER_ROOT)/%.c,$(BUILD_DIR)/%.o,$(C_SRC))
 OBJS    = $(CXX_OBJ) $(MM_OBJ) $(C_OBJ) $(PIGEON_OBJ)
 
-.PHONY: all player clean check-wire check-blobstore check-perf check-motion web check-wire-web
+.PHONY: all player clean check-wire check-blobstore check-perf check-motion check-pigeon-framing web check-wire-web
 
 all: player
 
@@ -282,6 +283,17 @@ check-perf: tools/check-perf.cpp src/PerfMeter.cpp include/player/PerfMeter.h in
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(DEFS) tools/check-perf.cpp src/PerfMeter.cpp \
 	    -o $(BUILD_DIR)/check-perf
 	$(BUILD_DIR)/check-perf
+
+# Pigeon fragment framing (🎯T265): the C++ framer against the vector the
+# Go test reads. No pigeon or ngtcp2.
+check-pigeon-framing: tools/check-pigeon-framing.cpp src/PigeonFraming.cpp \
+		include/player/PigeonFraming.h \
+		$(SPYDER_ROOT)/internal/pigeonback/testdata/pigeon-framing.txt
+	@mkdir -p $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(DEFS) tools/check-pigeon-framing.cpp \
+	    src/PigeonFraming.cpp -o $(BUILD_DIR)/check-pigeon-framing
+	$(BUILD_DIR)/check-pigeon-framing \
+	    $(SPYDER_ROOT)/internal/pigeonback/testdata/pigeon-framing.txt
 
 # 🎯T219.1 SP2Q rate gate + session gating (glass side).
 check-motion: tools/check-motion.cpp src/MotionStream.cpp src/MotionStream.h \
