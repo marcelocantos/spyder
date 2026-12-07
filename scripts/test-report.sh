@@ -72,6 +72,9 @@ run_suite_skipped() {
   echo
 }
 
+# shellcheck source=scripts/test-report-lib.sh
+. scripts/test-report-lib.sh
+
 # Per-suite extra flags (e.g. -v for streamed test names + log output).
 # Set TEST_FLAGS in the environment to add to every `go test` invocation.
 GO_TEST_FLAGS="${TEST_FLAGS:-}"
@@ -82,13 +85,18 @@ GO_TEST_FLAGS="${TEST_FLAGS:-}"
 # TEST_FLAGS so a caller can override with e.g. TEST_FLAGS='-timeout 10m'.
 DEFAULT_TIMEOUT="-timeout 2m"
 
+OUTCOME_BIN=$(mktemp)
+trap 'rm -f "$OUTCOME_BIN"' EXIT
+GOWORK=off go build -o "$OUTCOME_BIN" ./internal/testreport/cmd
+
 # ── Tier 1: Go unit ──────────────────────────────────────────────────────────
 # Hermetic: the live tests gate on SPYDER_LIVE_* env vars at runtime (not a
 # build tag), so we must clear them for this invocation — otherwise setting
 # SPYDER_LIVE_UDID to enable the live tier below would also run the live
 # tests here, double-running them and exposing the unit tier to device
-# flakiness (🎯T72.6).
-run_suite go-unit "env -u SPYDER_LIVE_UDID -u SPYDER_LIVE_UDIDS -u SPYDER_LIVE_BUNDLE_ID -u SPYDER_LIVE_WEDGE -u SPYDER_LIVE_ANDROID_SERIAL -u SPYDER_LIVE_APPRAISE_DEVICE go test $DEFAULT_TIMEOUT $GO_TEST_FLAGS ./... github.com/danielpaulus/go-ios/ios/installationproxy"
+# flakiness (🎯T72.6). The Network tab DOM check is classified from this
+# run's JSON: a findChrome skip is its own skipped suite, not a pass.
+emit_go_unit
 
 # ── Pigeon backend against the real relay binary (🎯T93.2) ─────────────────
 run_suite pigeon-relay "make -s pigeon-relay-test"
@@ -130,16 +138,14 @@ fi
 # ── Tier 2c: live LAN reachability (🎯T260) ──────────────────────────────────
 # Gated on SPYDER_LIVE_ANDROID_SERIAL (a USB-attached Android device on the
 # Mac's Wi-Fi). Probes it for real, reads a player log line back through
-# logcat, and simulates a one-way failure. SPYDER_LIVE_WIFI_RECONNECT=1 also
-# toggles the device's Wi-Fi. It also reads PlayerFPS lines back the way
-# stream_stats does (🎯T283), and shrinks then grows the device's logcat
-# buffer (🎯T284); SPYDER_LIVE_LOGCAT_REBOOT=1 also reboots it to check the
-# per-boot re-apply.
-if [[ -n "${SPYDER_LIVE_ANDROID_SERIAL:-}" ]]; then
-  run_suite live-lan "go test $DEFAULT_TIMEOUT $GO_TEST_FLAGS -count=1 -run '_Live$' ./internal/lanprobe/ ./internal/streamstats/ ./internal/logcatbuf/"
-else
-  run_suite_skipped live-lan "set SPYDER_LIVE_ANDROID_SERIAL=<serial> to run; needs a USB-attached Android device on the Mac's Wi-Fi"
-fi
+# logcat, and simulates a one-way failure. A pass requires that simulation
+# to have finished; a run of only skips is skipped, not a pass.
+# SPYDER_LIVE_WIFI_RECONNECT=1 toggles the device's Wi-Fi as its own suite
+# (live-lan-reconnect). Without that variable the report says the radio was
+# not toggled. The tier also reads PlayerFPS lines back the way stream_stats
+# does (🎯T283), and shrinks then grows the device's logcat buffer (🎯T284);
+# SPYDER_LIVE_LOGCAT_REBOOT=1 also reboots it to check the per-boot re-apply.
+emit_live_lan
 
 # ── Tier 3: live model appraisal of static owner gates (🎯T149.2) ──────────
 # Gated on SPYDER_LIVE_APPRAISE_DEVICE (an Android device alias). Stages the
