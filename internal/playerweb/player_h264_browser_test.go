@@ -161,11 +161,12 @@ func TestPlayer_WasmWebCodecsH264_InChrome(t *testing.T) {
 		// 55 fps. Browser frame rate collapses when the host is starved
 		// of CPU (5 fps was observed at load ≈ 240), so excuse only the
 		// rate, and only when the host is oversubscribed right now.
+		// The functional half has passed; the rate was not measured, so the
+		// test reports SKIP rather than a pass it did not earn.
 		if load, over := hostOversubscribed(); over {
-			t.Logf("PlayerFPS ≥55 NOT verified: host oversubscribed (load average %.0f over %d CPUs); "+
+			t.Skipf("PlayerFPS ≥55 NOT verified: host oversubscribed (load average %.0f over %d CPUs); "+
 				"WebCodecs configured and decoded frames; last probe: %s",
 				load, goruntime.NumCPU(), lastProbe)
-			ok = true
 		}
 	}
 	if !ok {
