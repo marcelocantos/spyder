@@ -120,6 +120,7 @@ set_source_files_properties(${PIGEON_C_SOURCES} PROPERTIES
 list(APPEND PLAYER_SOURCES
     ${PLAYER_ROOT}/player_pigeon.cpp
     ${PLAYER_ROOT}/src/PigeonLink.cpp
+    ${PLAYER_ROOT}/src/PigeonFraming.cpp
     ${PLAYER_ROOT}/src/LocalNetwork_stub.cpp
     ${PLAYER_ROOT}/src/SecretStore_ios.mm
     ${PIGEON_C_SOURCES}

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <player/LocalNetwork.h>
+#include <player/PigeonFraming.h>
 #include <player/PigeonLink.h>
 #include <player/SecretStore.h>
 
@@ -25,6 +26,9 @@ extern "C" {
 
 namespace spyder {
 
+static_assert(kMaxFragmentPayload + 1 == PIGEON_MAX_RECORD_PLAINTEXT,
+              "fragment payload is one pigeon record minus the flags byte");
+
 namespace {
 
 constexpr const char* kIdentityKey = "pigeon.identity";
@@ -41,14 +45,8 @@ constexpr auto kLanPermissionPoll = std::chrono::milliseconds(500);
 constexpr const char* kWirePrefix = "wire/";
 constexpr const char* kDefaultQuicPort = "4433"; // pigeon's raw-QUIC relay port
 
-constexpr uint8_t kFlagFinal = 0x01;
 // How long a closed wire waits for spyder to end its side before a reset.
 constexpr auto kCloseGrace = std::chrono::milliseconds(1500);
-// Largest fragment payload: one pigeon record less the flags byte.
-constexpr size_t kMaxFragmentPayload = PIGEON_MAX_RECORD_PLAINTEXT - 1;
-// Largest reassembled message (the daemon's cap too: its loopback relay's
-// WebSocket read limit).
-constexpr size_t kMaxMessage = 16u << 20;
 // Receive buffer for one pigeon message.
 constexpr size_t kRecvBuf = PIGEON_MAX_MSG;
 
@@ -106,11 +104,18 @@ bool recvFragmented(pigeon_stream* st, std::vector<uint8_t>& buf,
     for (;;) {
         rv = pigeon_stream_recv(st, buf.data(), buf.size());
         if (rv < 0) return false;
-        if (rv == 0) { rv = PIGEON_ERR_PROTOCOL; return false; } // no flags byte
-        const size_t n = static_cast<size_t>(rv);
-        if (out.size() + n - 1 > kMaxMessage) { rv = PIGEON_ERR_TOO_LARGE; return false; }
-        out.insert(out.end(), buf.begin() + 1, buf.begin() + static_cast<long>(n));
-        if (buf[0] & kFlagFinal) return true; // bits 1..7 reserved: ignored
+        switch (pushFragment(out, buf.data(), static_cast<size_t>(rv))) {
+        case FramePush::Empty:
+            rv = PIGEON_ERR_PROTOCOL; // no flags byte
+            return false;
+        case FramePush::TooLarge:
+            rv = PIGEON_ERR_TOO_LARGE;
+            return false;
+        case FramePush::Done:
+            return true; // bits 1..7 reserved: ignored
+        case FramePush::NeedMore:
+            break;
+        }
     }
 }
 
@@ -118,11 +123,7 @@ int sendFragmented(pigeon_stream* st, const uint8_t* data, size_t len) {
     std::vector<uint8_t> frag;
     size_t off = 0;
     do {
-        const size_t n = std::min(len - off, kMaxFragmentPayload);
-        frag.resize(1 + n);
-        frag[0] = (off + n == len) ? kFlagFinal : 0;
-        if (n) std::memcpy(frag.data() + 1, data + off, n);
-        off += n;
+        off += writeFragment(data, len, off, 0, frag);
         if (int rv = pigeon_stream_send(st, frag.data(), frag.size()); rv != 0) return rv;
     } while (off < len);
     return 0;
