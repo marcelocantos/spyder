@@ -96,3 +96,40 @@ func TestPointFromSample_PrefersPowerStatus(t *testing.T) {
 		t.Fatal("no level")
 	}
 }
+
+// A level that never moves fits to float noise, not zero (🎯T237): with
+// these timestamps the fit returns about -1.25e-13 %/h. That must read as
+// ok with no projection to the floor, never at_risk.
+func TestAssess_FlatFullDeviceIsOKNotAtRisk(t *testing.T) {
+	base := time.Date(2026, 11, 24, 3, 17, 42, 123456789, time.UTC)
+	ps := make([]Point, 14)
+	for i := range ps {
+		ps[i] = Point{TS: base.Add(time.Duration(i) * time.Minute), Level: 100, Charging: true}
+	}
+	tr := Assess(ps, last(ps))
+	if tr.RatePctPerHour == nil || *tr.RatePctPerHour >= 0 || *tr.RatePctPerHour < -1e-9 {
+		t.Fatalf("fixture no longer yields negative float noise: %+v", tr)
+	}
+	if tr.State != device.DrainOK || tr.MinutesToFloor != nil {
+		t.Fatalf("flat series: %+v", tr)
+	}
+}
+
+func TestIsFalling_NoiseThreshold(t *testing.T) {
+	cases := []struct {
+		rate float64
+		want bool
+	}{
+		{-2.500236899394385e-13, false}, // observed on a full device on power
+		{0, false},
+		{1.5, false},
+		{-drainNoiseRate, false},
+		{-1, true},
+		{-30, true},
+	}
+	for _, c := range cases {
+		if got := isFalling(c.rate); got != c.want {
+			t.Errorf("isFalling(%g) = %v, want %v", c.rate, got, c.want)
+		}
+	}
+}
