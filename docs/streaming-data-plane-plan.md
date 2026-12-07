@@ -1,19 +1,8 @@
 # T92.2 dev streaming data plane — implementation plan
 
-Status (2026-07-05): **T91.4 relay DONE + committed** (spyder side). The ge
-server streaming, the browser player, and input translation remain — scoped
-here to the line so the next focused session executes without re-investigation.
+Status: the relay is a byte pipe. It does not inspect message magic, and it counts opaque frames and bytes (`TestRelay_PipesCommandStreamMagic`). Command-stream (SP2S) is the default rung: the player advertises it, and the server selects it when the capability record, sokol backend, and shader format all match (ge `selectTransportFromCaps`). H.264 (SP2V) remains when that record is missing, H.264 is forced, or the formats do not match. Pigeon is a separate paired path. The HTTP listener stays on loopback (`127.0.0.1:3030`) unless `SPYDER_ADDR` or `--addr` says otherwise.
 
-Boundary principle: **ge owns the codec + render + input; spyder is a
-payload-agnostic byte pipe.** LAN/trusted dev only, no authn (same trust model
-as the app-channel). A future production stream is a separate clean-slate
-design — do NOT accommodate it here.
-
-**Multi-rung (🎯T97 / ge 🎯T128):** the relay does **not** inspect
-`MessageHeader.magic`. H.264 (`SP2V`) and command-stream (`SP2S`) are end-to-end
-rungs negotiated by ge player + server; spyder only pipes binary messages and
-counts opaque frames/bytes. Class-1 oracle:
-`TestRelay_PipesCommandStreamMagic`.
+The loopback HTTP and WebSocket relay has no authentication. A future production stream is a separate design.
 
 ## Architecture (what plugs where)
 
