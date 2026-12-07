@@ -16,3 +16,4 @@ devimages/
 selfIdentity.plist
 player/build/
 player/web/dist/
+build/pkgconfig/

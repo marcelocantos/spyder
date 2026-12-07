@@ -31,11 +31,27 @@ rm -rf "$DIST"
 mkdir -p "$STAGE/bin" "$STAGE/libexec/spyder" "$STAGE/libexec/spyder/player"
 
 echo "release-package: building spyder ${TAG} (darwin/arm64, CGO=1)" >&2
-CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
-	go build -trimpath -ldflags "-s -w -X main.version=${TAG} -X github.com/marcelocantos/spyder/internal/runs.BuildBranch=$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)" \
+# pigeon's cgo asks pkg-config for libsodium; point it at the vendored static
+# build so the binary carries no Homebrew dylib. -a: Go's build cache does not
+# key on PKG_CONFIG_PATH, so a cached cwire object would keep the dylib.
+sodium_pc="$("$ROOT/scripts/sodium-pkgconfig.sh")"
+PKG_CONFIG_PATH="$sodium_pc" CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
+	go build -a -trimpath -ldflags "-s -w -X main.version=${TAG} -X github.com/marcelocantos/spyder/internal/runs.BuildBranch=$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)" \
 	-o "$STAGE/bin/spyder" .
 
 "$ROOT/scripts/codesign-spyder.sh" "$STAGE/bin/spyder" com.marcelocantos.spyder
+
+# A hardened-runtime binary signed with our Team ID cannot load a Homebrew
+# dylib, so it would not start (v0.116.0). Refuse to package one, and run the
+# signed binary once.
+if otool -L "$STAGE/bin/spyder" | tail -n +2 | grep -E '/opt/homebrew/|/usr/local/' >&2; then
+	echo "release-package: spyder links a Homebrew library (above); refusing to package" >&2
+	exit 1
+fi
+if ! got="$("$STAGE/bin/spyder" version 2>&1)" || [[ "$got" != *"${TAG}"* ]]; then
+	echo "release-package: the signed spyder does not run: ${got}" >&2
+	exit 1
+fi
 
 echo "release-package: building go-ios" >&2
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 \
