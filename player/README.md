@@ -33,11 +33,25 @@ tree only (`PLAYER_ROOT` + `vendor/`).
 ```bash
 # iOS — needs vendor/sdl3/lib/ios-arm64{,-simulator}
 cd player/ios && cmake -B build/xcode -G Xcode
-cmake --build build/xcode --config Debug --target Player
+xcodebuild -project build/xcode/Player.xcodeproj -scheme Player -configuration Debug \
+  -sdk iphoneos -destination 'generic/platform=iOS' -allowProvisioningUpdates build
+xcodebuild -project build/xcode/Player.xcodeproj -scheme Player -configuration Debug \
+  -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+# → build/xcode/Debug-iphoneos/Player.app, build/xcode/Debug-iphonesimulator/Player.app
+#   (same for the PlayerLand / PlayerPort schemes)
 
 # Android — needs vendor/github.com/libsdl-org/SDL* + vendor/ffmpeg android-arm64
 cd player/android && ./gradlew :app:assembleDebug
 ```
+
+The iOS players (Player, PlayerLand, PlayerPort) replay the sokol command
+stream on Metal (🎯T256.2) through `src/SokolSurface_apple.mm`, at the
+screen's native pixel size. sokol picks its Metal backend from the SDK: a
+device build runs `SG_BACKEND_METAL_IOS`, a simulator build
+`SG_BACKEND_METAL_SIMULATOR`, and the player advertises the matching shader
+format to the server. The log names it
+(`SokolSurface: 2622x1206 Metal (<gpu>) backend=<sg_backend>`; 3 is
+METAL_IOS, 5 is METAL_SIMULATOR).
 
 The Android player replays the sokol command stream on the device GPU
 (🎯T256.3): Vulkan when the device passes the probe in

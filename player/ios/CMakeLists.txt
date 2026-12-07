@@ -227,6 +227,11 @@ function(add_player_variant target_name bundle_id info_plist xcassets_dir)
         XCODE_GENERATE_SCHEME TRUE
         XCODE_SCHEME_ENABLE_GPU_API_VALIDATION OFF
         XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET 16.3
+        # One output dir per SDK (Debug-iphoneos / Debug-iphonesimulator):
+        # CMake's default <config>/ dir is shared, so a device build
+        # overwrote the simulator .app (sokol's Metal backend differs
+        # between the two). launch_player looks in these per-SDK dirs.
+        XCODE_ATTRIBUTE_CONFIGURATION_BUILD_DIR "${CMAKE_BINARY_DIR}/$(CONFIGURATION)$(EFFECTIVE_PLATFORM_NAME)"
         "XCODE_ATTRIBUTE_LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" "${SDL_DEVICE_DIR} ${PIGEON_DIR}/build/iphoneos/lib"
         "XCODE_ATTRIBUTE_LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" "${SDL_SIM_DIR} ${PIGEON_DIR}/build/iphonesimulator/lib"
     )
