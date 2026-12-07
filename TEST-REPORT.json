@@ -1,37 +1,61 @@
 {
   "schema_version": 2,
-  "generated_at": "2026-11-27T11:37:33Z",
-  "head_sha": "004706de7794afc2b76fa819e5c8f056a2cbe944",
+  "generated_at": "2026-12-07T14:43:17Z",
+  "head_sha": "6d4c4f8c450d08c59e96ffeffe4f2c045bcabf90",
   "host": "colossus",
   "suites": [
     {
       "name": "go-unit",
-      "cmd": "env -u SPYDER_LIVE_UDID -u SPYDER_LIVE_UDIDS -u SPYDER_LIVE_BUNDLE_ID -u SPYDER_LIVE_WEDGE -u SPYDER_LIVE_ANDROID_SERIAL -u SPYDER_LIVE_APPRAISE_DEVICE go test -timeout 2m  ./... github.com/danielpaulus/go-ios/ios/installationproxy",
-      "duration_s": 86,
+      "cmd": "env -u SPYDER_LIVE_UDID -u SPYDER_LIVE_UDIDS -u SPYDER_LIVE_BUNDLE_ID -u SPYDER_LIVE_WEDGE -u SPYDER_LIVE_ANDROID_SERIAL -u SPYDER_LIVE_WIFI_RECONNECT -u SPYDER_LIVE_APPRAISE_DEVICE go test -json -timeout 2m  ./... github.com/danielpaulus/go-ios/ios/installationproxy",
+      "duration_s": 15,
+      "status": "pass"
+    },
+    {
+      "name": "network-dom",
+      "cmd": "classified from go-unit JSON: TestDashboard_NetworkTabInRealBrowser",
+      "duration_s": 0,
+      "status": "pass"
+    },
+    {
+      "name": "pigeon-relay",
+      "cmd": "make -s pigeon-relay-test",
+      "duration_s": 6,
       "status": "pass"
     },
     {
       "name": "govulncheck",
       "cmd": "GOWORK=off govulncheck ./...",
-      "duration_s": 3,
+      "duration_s": 5,
       "status": "pass"
     },
     {
       "name": "player-wire",
       "cmd": "make check-wire && ./scripts/check-wire-ge-test.sh",
-      "duration_s": 1,
+      "duration_s": 34,
       "status": "pass"
     },
     {
       "name": "live",
-      "status": "skipped",
-      "reason": "set SPYDER_LIVE_UDID=<udid> to run; requires a paired device"
+      "cmd": "go test -timeout 2m  -run '_Live$' ./internal/device/...",
+      "duration_s": 1,
+      "status": "pass"
     },
     {
       "name": "live-sim",
       "cmd": "go test -timeout 2m  -count=1 -run '_Live$' ./internal/simlease/",
+      "duration_s": 26,
+      "status": "pass"
+    },
+    {
+      "name": "live-lan",
+      "cmd": "go test -json -p 1 -timeout 2m  -count=1 -run '_Live$' -skip '^TestReconnectAndroid_Live$' ./internal/lanprobe/ ./internal/streamstats/ ./internal/logcatbuf/",
       "duration_s": 20,
       "status": "pass"
+    },
+    {
+      "name": "live-lan-reconnect",
+      "status": "skipped",
+      "reason": "SPYDER_LIVE_WIFI_RECONNECT is not set, so the device's Wi-Fi was not toggled"
     },
     {
       "name": "live-appraise",
