@@ -9,7 +9,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/itchyny/gojq v0.12.19
 	github.com/marcelocantos/claudia v0.44.0
-	github.com/marcelocantos/pigeon v0.0.0-00010101000000-000000000000
+	github.com/marcelocantos/pigeon v0.36.0
 	github.com/mark3labs/mcp-go v0.47.0
 	github.com/vmihailenco/msgpack/v5 v5.4.1
 	go.starlark.net v0.0.0-20260613233743-8ba36ccb83fb
@@ -119,7 +119,3 @@ require (
 //          github.com/danielpaulus/go-ios=github.com/marcelocantos/go-ios@<sha>
 //        GOWORK=off GOPROXY=direct go mod tidy
 replace github.com/danielpaulus/go-ios => github.com/marcelocantos/go-ios v1.0.214-0.20261114225106-9ba99e489efd
-
-// 🎯T93.2: pigeon master is unreleased; this local checkout stands in
-// until a pigeon release replaces it with a version.
-replace github.com/marcelocantos/pigeon => /Volumes/Storage/worktrees/pigeon-t93.2

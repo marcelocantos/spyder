@@ -1,7 +1,6 @@
-pigeon abb97f5 (master, 2026-12-04; c/include + c/src): adds the C client's
-LAN upgrade (pigeon 🎯T94). spyder's Go side still builds against cf78762; the
-commits between change only the relay's TCP tunnel and the C client, so the
-two sides speak the same protocol. To update: copy
-c/include/pigeon/*.h and c/src/*.{c,h} from a clean pigeon checkout, record the
-commit here, and bump the libsodium / quictls / ngtcp2 submodules under
-player/vendor/github.com/ to the SHAs that pigeon revision pins.
+pigeon v0.36.0 (1e12e3a; c/include + c/src), the same release spyder's Go side
+requires in go.mod. The C client's files are byte-identical to that tag's c/
+tree (checked 2026-12-08: 33 files). To update: copy c/include/pigeon/*.h and
+c/src/*.{c,h} from the pigeon release spyder's go.mod names, record the
+version here, and bump the libsodium / quictls / ngtcp2 submodules under
+player/vendor/github.com/ to the SHAs that pigeon release pins.
