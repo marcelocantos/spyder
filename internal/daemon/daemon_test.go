@@ -13,11 +13,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/listenaddr"
 	"github.com/marcelocantos/spyder/internal/paths"
+	"github.com/marcelocantos/spyder/internal/runs"
 )
 
 // mcpTestServer wraps daemon.Build's mux in an httptest.Server; the
@@ -27,13 +29,18 @@ import (
 func mcpTestServer(t *testing.T) (base string, teardown func()) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
+	var background sync.WaitGroup
 	handler, _, _, logCapMgr, appChanMgr := Build(Config{
-		Version: "test",
+		Version:    "test",
+		Background: &background,
 	})
+	// Cleanups run before the temporary HOME is removed: nothing Build
+	// started may still be writing into it then (🎯T261).
 	t.Cleanup(func() {
 		if appChanMgr != nil {
 			appChanMgr.Close()
 		}
+		background.Wait()
 	})
 	ts := httptest.NewServer(handler)
 	return ts.URL, func() {
@@ -41,6 +48,7 @@ func mcpTestServer(t *testing.T) (base string, teardown func()) {
 		if logCapMgr != nil {
 			logCapMgr.Close()
 		}
+		background.Wait()
 	}
 }
 
@@ -77,7 +85,9 @@ func postJSON(t *testing.T, url, session string, body any) (map[string]any, stri
 
 func TestBuild_DoesNotAttachAgentSupervisor(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	_, _, h, _, _ := Build(Config{Version: "test"})
+	var background sync.WaitGroup
+	_, _, h, _, _ := Build(Config{Version: "test", Background: &background})
+	t.Cleanup(background.Wait)
 	if h.AgentSupervisor() != nil {
 		t.Fatal("Build must not attach XCTest supervision; only serve opts in")
 	}
@@ -106,6 +116,44 @@ func TestRun_PersistsListenAddr(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("listen-addr not persisted at %s", path)
+}
+
+// Build's background tasks write under HOME (the runs retention pass
+// creates the archive directory and its lock). With Config.Background,
+// Wait returns only once they have finished, so a test can remove HOME
+// without racing them (🎯T261).
+func TestBuild_BackgroundWaitCoversTheRunsRetentionPass(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	started := make(chan struct{})
+	release := make(chan struct{})
+	old := retentionPass
+	retentionPass = func(*runs.Store, *runs.Archiver, runs.Policy) {
+		close(started)
+		<-release
+	}
+	t.Cleanup(func() { retentionPass = old })
+
+	var background sync.WaitGroup
+	_, _, _, logs, channels := Build(Config{Version: "test", Background: &background})
+	t.Cleanup(func() {
+		logs.Close()
+		channels.Close()
+		background.Wait()
+	})
+	<-started
+	waited := make(chan struct{})
+	go func() { background.Wait(); close(waited) }()
+	select {
+	case <-waited:
+		t.Fatal("Wait returned while the retention pass was still running")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-waited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Wait did not return after the retention pass finished")
+	}
 }
 
 func TestBuild_InitializeRoundtrip(t *testing.T) {

@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -79,6 +80,27 @@ type Config struct {
 	// PigeonStateDir overrides where the pigeon identity and bindings
 	// live (default paths.PigeonDir()).
 	PigeonStateDir string
+
+	// Background, when set, counts each background task Build starts that
+	// can write under HOME (the runs retention pass, pool adoption, the
+	// stale devicectl sweep). Build adds to it before returning and each
+	// task calls Done when finished, so a caller that wants to tear its
+	// HOME down (a test's temporary directory) can Wait first (🎯T261).
+	// Run leaves it nil: the daemon's HOME is not torn down.
+	Background *sync.WaitGroup
+}
+
+// background runs fn on its own goroutine, counted in cfg.Background.
+func (cfg Config) background(fn func()) {
+	if cfg.Background != nil {
+		cfg.Background.Add(1)
+	}
+	go func() {
+		if cfg.Background != nil {
+			defer cfg.Background.Done()
+		}
+		fn()
+	}()
 }
 
 // agentTickInterval is how often the production daemon health-checks
@@ -391,15 +413,15 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 	} else {
 		// Retention archives (never deletes) closed runs; it can take
 		// minutes on a large backlog, so it runs off the startup path.
-		go pruneRunsOnStartup(runsStore, runsArchiver, runsPolicy)
+		cfg.background(func() { retentionPass(runsStore, runsArchiver, runsPolicy) })
 	}
 	// Device listings no longer use temp directories; clear the ones
 	// earlier daemons left behind (🎯T169).
-	go func() {
+	cfg.background(func() {
 		if n := device.RemoveStaleDevicectlTempDirs("", 10*time.Minute); n > 0 {
 			slog.Info("removed stale devicectl temp dirs", "count", n)
 		}
-	}()
+	})
 
 	blsStore, err := baselines.New(paths.BaselinesBase())
 	if err != nil {
@@ -484,12 +506,12 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 	// demand-driven — sims are only created in response to Acquire, so
 	// there's no Reconcile/pre-mint step at startup.
 	if poolInst != nil {
-		go func() {
+		cfg.background(func() {
 			if err := poolInst.Adopt(context.Background()); err != nil {
 				slog.Error("pool: adopt failed; proceeding with empty inventory", "error", err)
 			}
 			slog.Info("pool: adoption complete")
-		}()
+		})
 	}
 
 	for _, tool := range spydermcp.Definitions() {
@@ -664,6 +686,10 @@ func exePathReal() (string, error) {
 	}
 	return resolved, nil
 }
+
+// retentionPass is pruneRunsOnStartup; tests replace it to hold the pass
+// open.
+var retentionPass = pruneRunsOnStartup
 
 // pruneRunsOnStartup runs one retention pass: closed runs past the
 // age/size bounds are archived (🎯T166) and removed only once their

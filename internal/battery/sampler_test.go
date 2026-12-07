@@ -41,7 +41,7 @@ func TestSampler_TickPersistsConnectedDevices(t *testing.T) {
 			}
 		},
 	})
-	if err := s.Tick(); err != nil {
+	if err := s.Tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	got, err := st.Query(Query{})
@@ -75,7 +75,7 @@ func TestSampler_TickContinuesAfterOneFailure(t *testing.T) {
 			return device.State{BatteryLevel: &level}, nil
 		},
 	})
-	if err := s.Tick(); err != nil {
+	if err := s.Tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	got, err := st.Query(Query{})
@@ -114,5 +114,48 @@ func TestSampler_RunStopsOnCancel(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run did not return after cancel")
+	}
+}
+
+// A tick whose device read is still blocked when ctx is cancelled must
+// write nothing once the read returns (🎯T261): its owner's directory may
+// be gone by then.
+func TestSampler_TickWritesNothingAfterCancel(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	level := 50
+	ctx, cancel := context.WithCancel(context.Background())
+	inRead := make(chan struct{})
+	release := make(chan struct{})
+	var afterTicks int
+	s := NewSampler(SamplerArgs{
+		Store: st,
+		List: func() ([]device.Info, error) {
+			return []device.Info{{UUID: "a", Platform: "ios"}}, nil
+		},
+		State: func(string) (device.State, error) {
+			close(inRead)
+			<-release
+			return device.State{BatteryLevel: &level}, nil
+		},
+		AfterTick: func(time.Time, []Sample) { afterTicks++ },
+	})
+	done := make(chan error, 1)
+	go func() { done <- s.Tick(ctx) }()
+	<-inRead
+	cancel()
+	close(release)
+	if err := <-done; err == nil {
+		t.Error("Tick returned nil after its context was cancelled mid-read")
+	}
+	got, err := st.Query(Query{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 || afterTicks != 0 {
+		t.Fatalf("cancelled tick wrote %d samples and ran AfterTick %d times", len(got), afterTicks)
 	}
 }
