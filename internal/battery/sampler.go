@@ -63,16 +63,31 @@ func NewSampler(args SamplerArgs) *Sampler {
 }
 
 // Tick lists connected devices, appends Collect results, and prunes.
-func (s *Sampler) Tick() error {
+// Device reads cannot be interrupted, but once ctx is cancelled Tick
+// starts no further read and writes nothing: a tick still blocked on a
+// device when the daemon shuts down must not create files in the
+// directory after its owner has gone (🎯T261).
+func (s *Sampler) Tick(ctx context.Context) error {
 	if s == nil || s.store == nil || s.list == nil || s.state == nil {
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	now := s.now()
 	infos, err := s.list()
 	if err != nil {
 		return err
 	}
-	samples := Collect(now, infos, s.state)
+	samples := Collect(now, infos, func(id string) (device.State, error) {
+		if err := ctx.Err(); err != nil {
+			return device.State{}, err
+		}
+		return s.state(id)
+	})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	for _, sm := range samples {
 		if err := s.store.Append(sm); err != nil {
 			slog.Warn("battery: append failed", "device", sm.DeviceID, "error", err)
@@ -92,7 +107,7 @@ func (s *Sampler) Run(ctx context.Context) {
 	if s == nil {
 		return
 	}
-	if err := s.Tick(); err != nil {
+	if err := s.Tick(ctx); err != nil && ctx.Err() == nil {
 		slog.Warn("battery: initial tick failed", "error", err)
 	}
 	t := time.NewTicker(s.interval)
@@ -102,7 +117,7 @@ func (s *Sampler) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if err := s.Tick(); err != nil {
+			if err := s.Tick(ctx); err != nil && ctx.Err() == nil {
 				slog.Warn("battery: tick failed", "error", err)
 			}
 		}

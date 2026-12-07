@@ -160,7 +160,7 @@ func (h *Handler) sampleBatteriesOnce() {
 		List:      h.listMobileDevices,
 		State:     h.stateForBattery,
 		AfterTick: h.afterBatteryTick,
-	}).Tick()
+	}).Tick(context.Background())
 }
 
 func (h *Handler) listMobileDevices() ([]device.Info, error) {
