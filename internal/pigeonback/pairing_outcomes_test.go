@@ -21,8 +21,9 @@ import (
 
 // startToCode begins a manual pairing and runs the player's side as far as
 // the confirmation code, leaving the ceremony awaiting spyder's decision.
-// The player's ceremony is returned so a test decides whether it answers.
-func (h *harness) startToCode(t *testing.T) (PairingInfo, *pairing.Ceremony) {
+// The player's ceremony is returned so a test decides whether it answers,
+// with the code the player shows, which accepting takes (🎯T286).
+func (h *harness) startToCode(t *testing.T) (PairingInfo, *pairing.Ceremony, string) {
 	t.Helper()
 	// The player's ceremony lives as long as ctx, so ctx ends with the test.
 	ctx, cancel := context.WithCancel(context.Background())
@@ -37,13 +38,23 @@ func (h *harness) startToCode(t *testing.T) (PairingInfo, *pairing.Ceremony) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cer.Close() })
-	if _, err := cer.Code(ctx); err != nil {
+	code, err := cer.Code(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.backend.PairingStatus(ctx, info.ID, PairWaitingForPlayer, 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	return info, cer
+	return info, cer, code
+}
+
+// decide gives the operator's verdict: the player's code to accept, or a
+// reject.
+func (h *harness) decide(id, code string, accept bool) (PairingInfo, error) {
+	if accept {
+		return h.backend.ConfirmPairing(id, code)
+	}
+	return h.backend.RejectPairing(id)
 }
 
 // After spyder rejects, the player is told, which can take several seconds
@@ -52,9 +63,9 @@ func (h *harness) startToCode(t *testing.T) (PairingInfo, *pairing.Ceremony) {
 // being swallowed.
 func TestRejectIsReportedAtOnceAndIsFinal(t *testing.T) {
 	h := newHarness(t)
-	info, _ := h.startToCode(t) // the player never answers, so pigeon's Reject lingers
+	info, _, code := h.startToCode(t) // the player never answers, so pigeon's Reject lingers
 
-	if _, err := h.backend.ConfirmPairing(info.ID, false); err != nil {
+	if _, err := h.backend.RejectPairing(info.ID); err != nil {
 		t.Fatal(err)
 	}
 	st, err := h.backend.PairingStatus(context.Background(), info.ID, "", 0)
@@ -69,7 +80,7 @@ func TestRejectIsReportedAtOnceAndIsFinal(t *testing.T) {
 	// second decision must be refused even then.
 	time.Sleep(300 * time.Millisecond)
 	for _, accept := range []bool{true, false} {
-		if _, err := h.backend.ConfirmPairing(info.ID, accept); err == nil {
+		if _, err := h.decide(info.ID, code, accept); err == nil {
 			t.Fatalf("a second decision (accept=%v) after a reject was accepted", accept)
 		}
 	}
@@ -86,14 +97,14 @@ func TestRejectIsReportedAtOnceAndIsFinal(t *testing.T) {
 // and the pairing completes.
 func TestAcceptIsFinal(t *testing.T) {
 	h := newHarness(t)
-	info, cer := h.startToCode(t)
+	info, cer, code := h.startToCode(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	if _, err := h.backend.ConfirmPairing(info.ID, true); err != nil {
+	if _, err := h.backend.ConfirmPairing(info.ID, code); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.backend.ConfirmPairing(info.ID, false); err == nil {
+	if _, err := h.backend.RejectPairing(info.ID); err == nil {
 		t.Fatal("a reject after an accept was taken")
 	}
 	if _, err := cer.Confirm(ctx); err != nil {

@@ -42,7 +42,10 @@ func cliSourceVerbs(t *testing.T) (byCommand map[string]map[string]bool, all map
 		}
 	}
 	// The verb argument position of each daemon-call helper.
-	verbArg := map[string]int{"postTool": 1, "dispatchAndExit": 1, "fanOutPhysical": 2}
+	verbArg := map[string]int{
+		"postTool": 1, "postToolHeader": 1, "dispatchAndExit": 1, "fanOutPhysical": 2,
+		"pairCall": 1, "pairCallHeader": 1,
+	}
 	all = map[string]bool{}
 	var reach func(name string, seen map[string]bool, out map[string]bool)
 	reach = func(name string, seen map[string]bool, out map[string]bool) {

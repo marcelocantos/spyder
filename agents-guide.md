@@ -2398,6 +2398,40 @@ non-default daemon (e.g. `http://127.0.0.1:13030` during development).
 Reservation state is shared between transports: an agent holding a
 lock via MCP blocks a shell script hitting REST and vice versa.
 
+### Who may call the daemon (🎯T286)
+
+Every request on the listener (REST, `/mcp`, the dashboard, the browser
+player and the stream relay) passes two checks before it reaches a
+handler. A refused request gets HTTP 403 with the reason.
+
+- **Host** must name this machine: an IP address, `localhost` or a
+  `*.localhost` name, this Mac's host name (with or without `.local`),
+  the host in `--addr`/`SPYDER_ADDR`, or a name listed in
+  `SPYDER_ALLOWED_HOSTS` (comma-separated; for example a Tailscale name
+  that a ge server uses). This stops DNS rebinding, where a web page
+  points its own domain at 127.0.0.1 and sends that domain in Host.
+  Devices reach the daemon by an IP address (Wi-Fi) or 127.0.0.1 (adb
+  reverse, usbmux), so they pass.
+- **Origin**, when a browser sends one, must be the daemon's own origin
+  (same host and port as Host). The dashboard and the `/player/` page
+  are served by the daemon and pass. A page on any other site that posts
+  to `http://127.0.0.1:3030/...` is refused. The CLI, MCP clients and
+  native players send no Origin.
+
+Binding a player through pigeon needs a human who holds the player:
+
+- `pair_status` does not reveal a manual pairing's 6-digit code. The
+  operator reads the code off the player and passes it to `pair_confirm`
+  (`{pairing_id, code}`); `spyder pair` asks for it. A wrong code is
+  refused, and the third wrong code rejects the pairing. `accept=false`
+  rejects without a code. Pairing ids are 128 random bits.
+- `pair_player auto_confirm=true` skips the code. The daemon accepts it
+  only from a caller that sends the credential in `~/.spyder/local-auth`
+  (created by the daemon, mode 0600, kept across restarts) in the
+  `X-Spyder-Local-Auth` header. `spyder pair --auto-confirm` does this,
+  and sends it only to a daemon on loopback. MCP clients and plain REST
+  callers get an error that says why; they pair manually.
+
 ### Universal flags
 
 Every device-tool subcommand auto-registers three flags. The defaults

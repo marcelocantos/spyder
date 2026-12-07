@@ -183,10 +183,12 @@ func (h *harness) pair(t *testing.T, auto bool) (*player, PairingInfo) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if st.State != PairCode || st.Code != playerCode {
+		// spyder keeps a manual pairing's code to itself: the operator
+		// must read it off the player (🎯T286).
+		if st.State != PairCode || st.Code != "" {
 			t.Fatalf("spyder status %+v, player code %s", st, playerCode)
 		}
-		if _, err := h.backend.ConfirmPairing(info.ID, true); err != nil {
+		if _, err := h.backend.ConfirmPairing(info.ID, playerCode); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -204,8 +206,8 @@ func (h *harness) pair(t *testing.T, auto bool) (*player, PairingInfo) {
 			t.Fatalf("pairing ended %+v", st)
 		}
 	}
-	if st.Code != playerCode {
-		t.Fatalf("codes differ: spyder %s player %s", st.Code, playerCode)
+	if wantCode := map[bool]string{true: playerCode, false: ""}[auto]; st.Code != wantCode {
+		t.Fatalf("status code %q, want %q (player shows %s)", st.Code, wantCode, playerCode)
 	}
 	return &player{id: pid, rec: rec}, st
 }
@@ -295,7 +297,7 @@ func TestPairingRejectStoresNothing(t *testing.T) {
 	if _, err := h.backend.PairingStatus(ctx, info.ID, PairWaitingForPlayer, 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.backend.ConfirmPairing(info.ID, false); err != nil {
+	if _, err := h.backend.RejectPairing(info.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := cer.Confirm(ctx); !errors.Is(err, pairing.ErrRejected) {

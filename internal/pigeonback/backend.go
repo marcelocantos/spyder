@@ -89,7 +89,6 @@ type Backend struct {
 	sessions   map[string]map[*pigeon.Session]struct{} // live sessions by peer
 	pairer     *pairing.Pairer
 	ceremonies map[string]*ceremony
-	cerSeq     uint64
 	// afterLookup, when set, runs after a successful lookup and before the
 	// session is accepted: a test seam for revoking in that window.
 	afterLookup func(peer string)

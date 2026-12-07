@@ -6,6 +6,9 @@ package pigeonback
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -35,6 +38,18 @@ const confirmGrace = 2 * time.Minute
 // retainFinished is how long a finished ceremony stays queryable.
 const retainFinished = 10 * time.Minute
 
+// pairingIDBytes is the randomness in a pairing id. The id is the handle
+// for pair_status and pair_confirm, so it must not be guessable (🎯T286).
+const pairingIDBytes = 16
+
+// CodeAttemptsLeft ends ConfirmPairing's error for a wrong code that may
+// be tried again; `spyder pair` asks for the code again only then.
+const CodeAttemptsLeft = "attempt(s) left"
+
+// maxCodeAttempts is how many wrong codes ConfirmPairing takes before it
+// rejects the pairing, so the 6-digit code cannot be searched.
+const maxCodeAttempts = 3
+
 // MaxActiveCeremonies caps pairing ceremonies that have not ended. Each one
 // holds a relay instance and a parked listen, and the verbs that start one
 // are open to any local caller, so the count must not grow without bound.
@@ -49,7 +64,14 @@ var ErrDisabled = errors.New("pigeon is disabled (no relay configured; set SPYDE
 // ErrUnknownPairing is returned for an unknown or forgotten pairing id.
 var ErrUnknownPairing = errors.New("unknown pairing id")
 
-// PairingInfo is a ceremony's externally visible state.
+// ErrWrongCode is returned when the code given to ConfirmPairing is not the
+// one the player shows.
+var ErrWrongCode = errors.New("the code does not match the player's")
+
+// PairingInfo is a ceremony's externally visible state. Code is filled in
+// only for an auto-confirming ceremony: for a manual one the operator must
+// read the code off the player and give it to ConfirmPairing (🎯T286), so
+// nothing that can reach the daemon may learn it from spyder.
 type PairingInfo struct {
 	ID          string    `json:"pairing_id"`
 	State       string    `json:"state"`
@@ -76,7 +98,9 @@ type ceremony struct {
 	changed  chan struct{}
 	decision chan bool
 	finished time.Time
-	decided  bool // a pair_confirm verdict was taken; guarded by Backend.mu
+	decided  bool   // a pair_confirm verdict was taken; guarded by Backend.mu
+	code     string // the confirmation code, once the handshake is done; guarded by Backend.mu
+	attempts int    // wrong codes given to ConfirmPairing; guarded by Backend.mu
 }
 
 // setState updates a ceremony and wakes status waiters. Callers hold b.mu.
@@ -148,13 +172,17 @@ func (b *Backend) BeginPairing(ctx context.Context, args BeginPairingArgs) (Pair
 		}
 		slog.Warn("pigeon: pairing registration attempt failed; retrying", "error", err)
 	}
+	var idBytes [pairingIDBytes]byte
+	if _, err := rand.Read(idBytes[:]); err != nil {
+		_ = cer.Close()
+		return PairingInfo{}, fmt.Errorf("pigeon pairing id: %w", err)
+	}
+	id := "p-" + hex.EncodeToString(idBytes[:])
 	expires := tokenExpiry(cer.Token, b.cfg.TokenTTL)
 	var qrText bytes.Buffer
 	qr.Print(&qrText, cer.Token)
 
 	b.mu.Lock()
-	b.cerSeq++
-	id := fmt.Sprintf("p%d-%d", time.Now().Unix(), b.cerSeq)
 	c := &ceremony{
 		info: PairingInfo{
 			ID: id, State: PairWaitingForPlayer, Token: cer.Token, QR: qrText.String(),
@@ -257,8 +285,17 @@ func (b *Backend) runCeremony(c *ceremony, cer *pairing.Ceremony) {
 		}
 		return
 	}
-	set(func(i *PairingInfo) { i.State = PairCode; i.Code = code; i.Token, i.QR = "", "" })
-	slog.Info("pigeon: pairing code ready", "pairing_id", c.info.ID, "code", code, "auto_confirm", auto)
+	set(func(i *PairingInfo) {
+		c.code = code // set runs under b.mu
+		i.State = PairCode
+		i.Token, i.QR = "", ""
+		if auto {
+			i.Code = code
+		}
+	})
+	// The code is not logged: for a manual pairing it is the operator's
+	// proof that they hold the player.
+	slog.Info("pigeon: pairing code ready", "pairing_id", c.info.ID, "auto_confirm", auto)
 
 	ctx, cancel := context.WithDeadline(b.ctx, deadline.Add(confirmGrace))
 	defer cancel()
@@ -324,28 +361,73 @@ func (b *Backend) PairingStatus(ctx context.Context, id, after string, wait time
 	}
 }
 
-// ConfirmPairing records the operator's verdict on the code ("the code on
-// the player matches"). Valid only in the code state of a ceremony that is
-// not auto-confirming.
-func (b *Backend) ConfirmPairing(id string, accept bool) (PairingInfo, error) {
+// ConfirmPairing accepts a pairing when code is the 6-digit code the player
+// shows, which the operator reads off the player (🎯T286). Valid only in the
+// code state of a ceremony that is not auto-confirming. A wrong code returns
+// ErrWrongCode; after maxCodeAttempts wrong codes the pairing is rejected.
+func (b *Backend) ConfirmPairing(id, code string) (PairingInfo, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	c, err := b.awaitingDecisionLocked(id)
+	if err != nil {
+		return c.info, err
+	}
+	code = normalizeCode(code)
+	if code == "" {
+		return c.info, errors.New("code is required: type the 6-digit code the player shows")
+	}
+	if subtle.ConstantTimeCompare([]byte(code), []byte(c.code)) != 1 {
+		c.attempts++
+		if left := maxCodeAttempts - c.attempts; left > 0 {
+			return c.info, fmt.Errorf("%w (%d %s)", ErrWrongCode, left, CodeAttemptsLeft)
+		}
+		b.decideLocked(c, false)
+		slog.Warn("pigeon: pairing rejected after wrong codes", "pairing_id", id, "attempts", c.attempts)
+		return c.info, fmt.Errorf("%w; %d wrong codes, so the pairing is rejected", ErrWrongCode, c.attempts)
+	}
+	b.decideLocked(c, true)
+	return c.info, nil
+}
+
+// RejectPairing refuses a pairing that awaits a decision (the operator does
+// not recognise the player, or its code differs).
+func (b *Backend) RejectPairing(id string) (PairingInfo, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	c, err := b.awaitingDecisionLocked(id)
+	if err != nil {
+		return c.info, err
+	}
+	b.decideLocked(c, false)
+	return c.info, nil
+}
+
+// awaitingDecisionLocked returns the ceremony for id if it waits for the
+// operator's single decision. On error the returned ceremony is never nil,
+// so callers can report its info.
+func (b *Backend) awaitingDecisionLocked(id string) (*ceremony, error) {
 	c := b.ceremonies[id]
 	if c == nil {
-		return PairingInfo{}, ErrUnknownPairing
+		return &ceremony{}, ErrUnknownPairing
 	}
 	if c.info.AutoConfirm {
-		return c.info, errors.New("pairing auto-confirms; no decision needed")
+		return c, errors.New("pairing auto-confirms; no decision needed")
 	}
 	if c.info.State != PairCode {
-		return c.info, fmt.Errorf("pairing is %s, not awaiting a decision", c.info.State)
+		return c, fmt.Errorf("pairing is %s, not awaiting a decision", c.info.State)
 	}
 	if c.decided {
-		return c.info, errors.New("decision already given")
+		return c, errors.New("decision already given")
 	}
+	return c, nil
+}
+
+// decideLocked takes the one decision a ceremony gets (awaitingDecisionLocked
+// checked it is the first) and reports it at once; the ceremony goroutine
+// acts on it.
+func (b *Backend) decideLocked(c *ceremony, accept bool) {
 	c.decided = true
 	c.decision <- accept // buffered; only one decision is ever taken
-	// Report the verdict at once; the ceremony goroutine acts on it.
 	if accept {
 		c.setLocked(func(i *PairingInfo) { i.State = PairConfirming })
 	} else {
@@ -355,7 +437,20 @@ func (b *Backend) ConfirmPairing(id string, accept bool) (PairingInfo, error) {
 			i.Error = "rejected on spyder"
 		})
 	}
-	return c.info, nil
+}
+
+// normalizeCode drops the spaces and dashes a person may type inside a
+// code ("123 456", "123-456").
+func normalizeCode(code string) string {
+	var out []byte
+	for i := 0; i < len(code); i++ {
+		switch ch := code[i]; ch {
+		case ' ', '\t', '-':
+		default:
+			out = append(out, ch)
+		}
+	}
+	return string(out)
 }
 
 // gcCeremoniesLocked forgets ceremonies finished long ago.

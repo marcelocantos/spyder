@@ -33,10 +33,12 @@ import (
 	"github.com/marcelocantos/spyder/internal/dashboard"
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/goios"
+	"github.com/marcelocantos/spyder/internal/hostguard"
 	"github.com/marcelocantos/spyder/internal/hostwifi"
 	"github.com/marcelocantos/spyder/internal/inventory"
 	"github.com/marcelocantos/spyder/internal/iostunnel"
 	"github.com/marcelocantos/spyder/internal/listenaddr"
+	"github.com/marcelocantos/spyder/internal/localauth"
 	"github.com/marcelocantos/spyder/internal/logcapture"
 	spydermcp "github.com/marcelocantos/spyder/internal/mcp"
 	"github.com/marcelocantos/spyder/internal/memguard"
@@ -568,7 +570,17 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 			handler.SetPigeon(pb)
 		}
 	}
-	return mux, resvStore, handler, logCapMgr, appChanMgr
+	// 🎯T286: a caller that shows the local-auth credential (the CLI) is
+	// trusted for pair_player auto_confirm; every request must name this
+	// machine in Host and, from a browser, come from the daemon's own
+	// origin.
+	cred, err := localauth.Ensure(localauth.Path())
+	if err != nil {
+		slog.Warn("local auth credential unavailable; pair_player auto_confirm will be refused",
+			"path", localauth.Path(), "error", err)
+	}
+	guarded := hostguard.New(hostguard.ConfigFromEnv(cfg.Addr)).Wrap(localauth.Middleware(cred, mux))
+	return guarded, resvStore, handler, logCapMgr, appChanMgr
 }
 
 // buildPigeon creates the pigeon backend (🎯T93.2), or returns why its state
