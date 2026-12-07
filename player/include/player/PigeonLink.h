@@ -35,6 +35,7 @@ public:
         std::string caFile;             // trust this relay certificate (PEM)
         bool insecureSkipVerify = false; // development relays only
         std::string relayOverride;      // "host:port": dial here, not the binding's relay
+        bool lan = true;                // false: stay on the relay (no LAN upgrade)
     };
 
     struct Server {
@@ -77,6 +78,13 @@ public:
     // system prompt is still showing. lanUpgradeReady: the permission has
     // been granted since, so a reconnect would take the LAN path. Both poll
     // the permission at most twice a second.
+    //
+    // iOS has no query for its Local Network permission, and while its
+    // prompt is unanswered the LAN dial inside pigeon_connect blocks
+    // (🎯T270). connect therefore gives the LAN attempt a deadline: past it
+    // the attempt is abandoned and the session opens on the relay alone.
+    // lanAwaitsPermission then holds until the abandoned dial returns, and
+    // lanUpgradeReady turns true if it returns on the LAN path.
     bool lanAwaitsPermission() const;
     bool lanUpgradeReady() const;
     // The latest catalogue and a counter bumped on every update.

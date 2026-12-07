@@ -1,6 +1,7 @@
 // Copyright 2026 Marcelo Cantos
 // SPDX-License-Identifier: Apache-2.0
 
+#include <player/DeadlineCall.h>
 #include <player/LocalNetwork.h>
 #include <player/PigeonLink.h>
 #include <player/SecretStore.h>
@@ -35,6 +36,14 @@ constexpr const char* kCatalogStream = "catalog";
 // long the direct dial and challenge may take before staying on the relay.
 constexpr int kLanWaitMs = 1500;
 constexpr int kLanTimeoutMs = 3000;
+// The deadline on a connect that tries the LAN path: the LAN wait and dial
+// plus room for the relay handshake (tens of ms over USB, about a second via
+// the public relay). On iOS an unanswered Local Network prompt blocks the LAN
+// dial with no timeout (🎯T270); past this the attempt is abandoned and the
+// session opens on the relay alone. A relay handshake slower than the slack
+// costs one extra relay connect, and the abandoned attempt's own result
+// still counts when it arrives.
+constexpr auto kLanConnectDeadline = std::chrono::milliseconds(kLanWaitMs + kLanTimeoutMs + 3500);
 // How often a relay session held back from the LAN path by the local-network
 // permission re-reads that permission (a JNI call on Android).
 constexpr auto kLanPermissionPoll = std::chrono::milliseconds(500);
@@ -295,6 +304,13 @@ struct PigeonLink::Impl {
     // was missing at connect (Android 17+); lanAccess caches the permission
     // as last polled.
     std::atomic<bool> lanHeldForPermission{false};
+    // 🎯T270: a connect whose LAN attempt outlived kLanConnectDeadline is
+    // still blocked (lanDialStuck); the live session went to the relay alone
+    // because of it (lanHeldForStuckDial); the blocked attempt has since
+    // returned on the LAN path (lanDialReachedLan).
+    std::atomic<bool> lanDialStuck{false};
+    std::atomic<bool> lanHeldForStuckDial{false};
+    std::atomic<bool> lanDialReachedLan{false};
     mutable std::mutex lanMu;
     mutable localnet::Access lanAccess = localnet::Access::Granted;
     mutable std::chrono::steady_clock::time_point lanPolledAt{};
@@ -530,41 +546,123 @@ bool PigeonLink::pair(const std::string& tokenText,
     return true;
 }
 
+namespace {
+
+// What one pigeon_connect needs, owned, so an abandoned call (🎯T270) can
+// outlive PigeonLink::connect's frame.
+struct ConnectJob {
+    std::string host, port;
+    pigeon_keypair identity{};
+    pigeon_pairing_record rec{};
+    pigeon_tls_config tls{};
+    int lanWaitMs = 0;
+    ~ConnectJob() {
+        pigeon_secure_zero(&identity, sizeof(identity));
+        pigeon_pairing_record_wipe(&rec);
+    }
+};
+
+struct ConnectResult {
+    int rv = -1;
+    pigeon_connection* conn = nullptr;
+};
+
+ConnectResult runConnect(const ConnectJob& job) {
+    pigeon_connect_args ca{};
+    ca.relay_host = job.host.c_str();
+    ca.relay_port = job.port.c_str();
+    ca.identity = &job.identity;
+    ca.record = &job.rec;
+    ca.tls = job.tls;
+    ca.lan_wait_ms = job.lanWaitMs;
+    ca.lan_timeout_ms = kLanTimeoutMs;
+    ConnectResult r;
+    r.rv = pigeon_connect(&ca, &r.conn);
+    if (r.rv != 0) r.conn = nullptr;
+    return r;
+}
+
+void closeConnection(pigeon_connection* conn) {
+    if (!conn) return;
+    pigeon_session_close(pigeon_connect_session(conn));
+    pigeon_connect_close(conn);
+}
+
+} // namespace
+
 bool PigeonLink::connect(std::string* error) {
     disconnect();
-    pigeon_pairing_record rec{};
+    auto job = std::make_shared<ConnectJob>();
     {
         std::lock_guard<std::mutex> lk(i_->mu);
         if (!i_->haveRecord) {
             if (error) *error = "not bound";
             return false;
         }
-        rec = i_->record;
+        job->rec = i_->record;
+        job->identity = i_->identity;
     }
-    std::string host, port;
-    if (!i_->dialAddr(rec.relay_url, host, port)) {
-        pigeon_pairing_record_wipe(&rec);
-        if (error) *error = std::string("bad relay URL ") + rec.relay_url;
+    if (!i_->dialAddr(job->rec.relay_url, job->host, job->port)) {
+        if (error) *error = std::string("bad relay URL ") + job->rec.relay_url;
         return false;
     }
+    job->tls = i_->tls();
     i_->state = State::Connecting;
-    SPDLOG_INFO("pigeon: connecting to spyder {} via {}:{}", rec.peer_instance_id, host, port);
+    SPDLOG_INFO("pigeon: connecting to spyder {} via {}:{}", job->rec.peer_instance_id, job->host,
+                job->port);
 
-    pigeon_connect_args ca{};
-    ca.relay_host = host.c_str();
-    ca.relay_port = port.c_str();
-    ca.identity = &i_->identity;
-    ca.record = &rec;
-    ca.tls = i_->tls();
     // Without the local-network permission the LAN dial cannot send (EPERM,
     // "send failed"), so skip it and stay on the relay; the picker
-    // reconnects for the LAN path once the permission is granted.
+    // reconnects for the LAN path once the permission is granted. The same
+    // holds while an earlier LAN attempt is still blocked (🎯T270).
     const localnet::Access lan = localnet::access();
-    ca.lan_wait_ms = lan == localnet::Access::Granted ? kLanWaitMs : 0;
-    ca.lan_timeout_ms = kLanTimeoutMs;
-    pigeon_connection* conn = nullptr;
-    const int rv = pigeon_connect(&ca, &conn);
-    pigeon_pairing_record_wipe(&rec);
+    const bool lanDialStuck = i_->lanDialStuck;
+    const bool tryLan = i_->cfg.lan && lan == localnet::Access::Granted && !lanDialStuck;
+    job->lanWaitMs = tryLan ? kLanWaitMs : 0;
+
+    ConnectResult res;
+    bool heldForStuckDial = lanDialStuck && i_->cfg.lan;
+    if (tryLan) {
+        // Marked stuck before the call: once abandoned, the attempt may
+        // return (and clear these) before callWithDeadline does.
+        i_->lanDialReachedLan = false;
+        i_->lanDialStuck = true;
+        auto impl = i_;
+        auto r = callWithDeadline<ConnectResult>(
+            [job] { return runConnect(*job); }, kLanConnectDeadline,
+            [impl, job](ConnectResult late) {
+                // The abandoned attempt returned: the prompt was answered
+                // (or the dial failed). Its session is surplus; close it.
+                const bool onLan = late.conn && pigeon_connect_using_lan(late.conn);
+                SPDLOG_INFO("pigeon: the abandoned LAN attempt returned ({}; {}); closing it",
+                            late.conn ? pigeon_connect_lan_status(late.conn) : "no session",
+                            onLan ? "the LAN path works now" : "no LAN path");
+                closeConnection(late.conn);
+                impl->lanDialReachedLan = onLan;
+                impl->lanDialStuck = false;
+            });
+        if (r) {
+            i_->lanDialStuck = false;
+            res = *r;
+        } else {
+            heldForStuckDial = true;
+            SPDLOG_WARN("pigeon: connect with the LAN path did not finish in {} ms (an unanswered "
+                        "iOS Local Network prompt blocks the LAN dial); connecting over the "
+                        "relay alone",
+                        kLanConnectDeadline.count());
+            auto relayOnly = std::make_shared<ConnectJob>();
+            relayOnly->host = job->host;
+            relayOnly->port = job->port;
+            relayOnly->identity = job->identity;
+            relayOnly->rec = job->rec;
+            relayOnly->tls = job->tls;
+            res = runConnect(*relayOnly);
+        }
+    } else {
+        res = runConnect(*job);
+    }
+    const int rv = res.rv;
+    pigeon_connection* conn = res.conn;
     if (rv != 0) {
         i_->state = State::Disconnected;
         if (error) *error = std::string("connect: ") + errName(rv);
@@ -590,9 +688,15 @@ bool PigeonLink::connect(std::string* error) {
         i_->lanAccess = lan;
         i_->lanPolledAt = std::chrono::steady_clock::now();
     }
-    i_->lanHeldForPermission = lan != localnet::Access::Granted;
+    i_->lanHeldForPermission = i_->cfg.lan && lan != localnet::Access::Granted;
+    i_->lanHeldForStuckDial = heldForStuckDial;
     i_->state = State::Connected;
-    if (lan == localnet::Access::Granted) {
+    if (!i_->cfg.lan) {
+        SPDLOG_INFO("pigeon: session up; catalog stream open; path relay: LAN path off");
+    } else if (heldForStuckDial) {
+        SPDLOG_INFO("pigeon: session up; catalog stream open; path relay: a LAN attempt is "
+                    "blocked (local-network prompt unanswered?)");
+    } else if (lan == localnet::Access::Granted) {
         SPDLOG_INFO("pigeon: session up; catalog stream open; path {}",
                     pigeon_connect_lan_status(conn));
     } else {
@@ -636,18 +740,21 @@ void PigeonLink::disconnect() {
     if (i_->state == State::Connected || i_->state == State::Connecting)
         i_->state = State::Disconnected;
     i_->lanHeldForPermission = false;
+    i_->lanHeldForStuckDial = false;
 }
 
 PigeonLink::State PigeonLink::state() const { return i_->state; }
 
 bool PigeonLink::lanAwaitsPermission() const {
-    return i_->state == State::Connected && i_->lanHeldForPermission &&
-           i_->polledLanAccess() == localnet::Access::Pending;
+    if (i_->state != State::Connected) return false;
+    if (i_->lanHeldForStuckDial && i_->lanDialStuck) return true;
+    return i_->lanHeldForPermission && i_->polledLanAccess() == localnet::Access::Pending;
 }
 
 bool PigeonLink::lanUpgradeReady() const {
-    return i_->state == State::Connected && i_->lanHeldForPermission &&
-           i_->polledLanAccess() == localnet::Access::Granted;
+    if (i_->state != State::Connected) return false;
+    if (i_->lanHeldForStuckDial && !i_->lanDialStuck && i_->lanDialReachedLan) return true;
+    return i_->lanHeldForPermission && i_->polledLanAccess() == localnet::Access::Granted;
 }
 
 std::vector<PigeonLink::Server> PigeonLink::catalog(uint64_t* generation) const {

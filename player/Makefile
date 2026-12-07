@@ -158,7 +158,7 @@ MM_OBJ  = $(patsubst $(PLAYER_ROOT)/%.mm,$(BUILD_DIR)/%.o,$(MM_SRC))
 C_OBJ   = $(patsubst $(PLAYER_ROOT)/%.c,$(BUILD_DIR)/%.o,$(C_SRC))
 OBJS    = $(CXX_OBJ) $(MM_OBJ) $(C_OBJ) $(PIGEON_OBJ)
 
-.PHONY: all player clean check-wire check-blobstore check-perf check-motion web check-wire-web
+.PHONY: all player clean check-wire check-blobstore check-perf check-motion check-deadline-call web check-wire-web
 
 all: player
 
@@ -290,6 +290,13 @@ check-motion: tools/check-motion.cpp src/MotionStream.cpp src/MotionStream.h \
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(DEFS) tools/check-motion.cpp src/MotionStream.cpp \
 	    src/Attitude_stub.cpp -o $(BUILD_DIR)/check-motion
 	$(BUILD_DIR)/check-motion
+
+# 🎯T270 bounded wait on a call that may never return (PigeonLink's LAN
+# dial while the iOS Local Network prompt is unanswered). Pure logic.
+check-deadline-call: tools/check-deadline-call.cpp include/player/DeadlineCall.h
+	@mkdir -p $(BUILD_DIR)
+	$(CXX) -std=c++20 -O2 -Iinclude tools/check-deadline-call.cpp -o $(BUILD_DIR)/check-deadline-call
+	$(BUILD_DIR)/check-deadline-call
 
 # Blob codec + durable cache oracle (ge 🎯T204.9 / 🎯T128.5).
 check-blobstore: tools/check-blobstore.cpp src/BlobStore.cpp src/CmdStream.cpp \
