@@ -2745,9 +2745,13 @@ loopback bind is deliberate — external exposure is opt-in via
 `--addr` and should only be used on trusted networks.
 
 Bind precedence: `--addr`, then `SPYDER_ADDR`, then the last successful
-bind stored in `~/.spyder/listen-addr`, then loopback. A supervisor
-restart that forgets `SPYDER_ADDR` still comes back on the previous
-address (🎯T103). A loopback bind while iOS/Android devices are in
+**loopback** bind stored in `~/.spyder/listen-addr`, then loopback. Only
+a loopback bind is remembered (🎯T290): a non-loopback address in that
+file (from an older release, or edited in by hand) is ignored with a
+note on stderr and replaced on the next start, so a bare `spyder serve`
+never listens beyond this machine. A LAN bind (`--addr :3030`,
+`SPYDER_ADDR=:3030`) lasts for that run only; a supervisor that wants it
+must set `SPYDER_ADDR` every time. A loopback bind while iOS/Android devices are in
 inventory logs a warning — LAN glasses cannot reach 127.0.0.1.
 
 ### LaunchAgent

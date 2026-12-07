@@ -412,3 +412,44 @@ func TestBuild_DamagedPigeonBindingsAreReported(t *testing.T) {
 		}
 	}
 }
+
+// A relay CA that cannot be loaded must surface through the pigeon verbs as
+// that cause, not as "pigeon is disabled (no relay configured)" (🎯T290).
+func TestBuild_UnloadablePigeonRelayCAIsReported(t *testing.T) {
+	dir := t.TempDir()
+	notPEM := filepath.Join(dir, "not-a-cert.pem")
+	if err := os.WriteFile(notPEM, []byte("this is not a certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, ca := range map[string]string{
+		"missing file": filepath.Join(dir, "absent.pem"),
+		"not PEM":      notPEM,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			_, _, handler, logCapMgr, appChanMgr := Build(Config{
+				Version: "test", PigeonRelay: "https://relay.invalid", PigeonRelayCA: ca,
+				PigeonStateDir: t.TempDir(),
+			})
+			t.Cleanup(func() {
+				if appChanMgr != nil {
+					appChanMgr.Close()
+				}
+				if logCapMgr != nil {
+					logCapMgr.Close()
+				}
+			})
+			for verb := range map[string]bool{"pairings": true, "pair_player": true} {
+				res, err := handler.Dispatch(context.Background(), verb, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, _ := json.Marshal(res)
+				body := string(data)
+				if strings.Contains(body, "no relay configured") || !strings.Contains(body, "relay CA") || !strings.Contains(body, filepath.Base(ca)) {
+					t.Errorf("%s with an unloadable relay CA: %s", verb, body)
+				}
+			}
+		})
+	}
+}

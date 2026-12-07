@@ -583,10 +583,10 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 	return guarded, resvStore, handler, logCapMgr, appChanMgr
 }
 
-// buildPigeon creates the pigeon backend (🎯T93.2), or returns why its state
-// cannot be loaded (a damaged bindings.json, an unreadable identity). A
-// disabled relay still yields a backend so stored bindings can be listed and
-// revoked.
+// buildPigeon creates the pigeon backend (🎯T93.2), or returns why it cannot
+// be built (a damaged bindings.json, an unreadable identity, a relay CA that
+// cannot be loaded). An empty relay still yields a backend so stored bindings
+// can be listed and revoked.
 func buildPigeon(cfg Config, relay *streamrelay.Relay) (*pigeonback.Backend, error) {
 	dir := cfg.PigeonStateDir
 	if dir == "" {
@@ -594,14 +594,20 @@ func buildPigeon(cfg Config, relay *streamrelay.Relay) (*pigeonback.Backend, err
 	}
 	pcfg := pigeonback.Config{StreamRelay: relay, StateDir: dir, RelayURL: cfg.PigeonRelay, LAN: true}
 	if cfg.PigeonRelay != "" && cfg.PigeonRelayCA != "" {
+		// A relay CA that cannot be trusted is a fault the operator must see
+		// (🎯T290): silently dropping the relay would make the pigeon verbs
+		// claim "no relay configured" while one is.
 		pem, err := os.ReadFile(cfg.PigeonRelayCA)
-		pool := x509.NewCertPool()
-		if err != nil || !pool.AppendCertsFromPEM(pem) {
-			slog.Error("pigeon: cannot load relay CA; pigeon disabled", "path", cfg.PigeonRelayCA, "error", err)
-			pcfg.RelayURL = ""
-		} else {
-			pcfg.TLS = &tls.Config{RootCAs: pool}
+		if err != nil {
+			slog.Error("pigeon: cannot load relay CA; pigeon unavailable", "path", cfg.PigeonRelayCA, "error", err)
+			return nil, fmt.Errorf("pigeon is unavailable: the relay CA %s cannot be loaded: %w", cfg.PigeonRelayCA, err)
 		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			slog.Error("pigeon: relay CA holds no PEM certificate; pigeon unavailable", "path", cfg.PigeonRelayCA)
+			return nil, fmt.Errorf("pigeon is unavailable: the relay CA %s cannot be loaded: no PEM certificate found in it", cfg.PigeonRelayCA)
+		}
+		pcfg.TLS = &tls.Config{RootCAs: pool}
 	}
 	pb, err := pigeonback.New(pcfg)
 	if err != nil {

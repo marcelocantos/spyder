@@ -1,8 +1,10 @@
 // Copyright 2026 Marcelo Cantos
 // SPDX-License-Identifier: Apache-2.0
 
-// Package listenaddr persists the daemon's HTTP bind and classifies
-// loopback-only addresses (🎯T103).
+// Package listenaddr persists the daemon's loopback HTTP bind and
+// classifies loopback-only addresses (🎯T103, 🎯T290). Only a loopback bind
+// is remembered: exposing the daemon beyond loopback must be asked for in
+// each run (--addr or SPYDER_ADDR).
 package listenaddr
 
 import (
@@ -13,8 +15,9 @@ import (
 )
 
 // Resolve picks the serve bind. --addr (explicit) wins, then SPYDER_ADDR
-// (env), then the last successful bind (persisted), then fallback
-// (the loopback default).
+// (env), then the last successful loopback bind (persisted), then fallback
+// (the loopback default). A persisted non-loopback address (left by an
+// older release or edited in by hand) is ignored (🎯T290).
 func Resolve(explicit, env, persisted, fallback string) string {
 	if explicit != "" {
 		return explicit
@@ -22,7 +25,7 @@ func Resolve(explicit, env, persisted, fallback string) string {
 	if env != "" {
 		return env
 	}
-	if persisted != "" {
+	if persisted != "" && IsLoopback(persisted) {
 		return persisted
 	}
 	return fallback
@@ -37,9 +40,10 @@ func Load(path string) string {
 	return strings.TrimSpace(string(b))
 }
 
-// Save writes addr to path, creating parent directories as needed.
+// Save writes addr to path, creating parent directories as needed. A
+// non-loopback addr is not remembered and the file is left alone (🎯T290).
 func Save(path, addr string) error {
-	if path == "" || addr == "" {
+	if path == "" || addr == "" || !IsLoopback(addr) {
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

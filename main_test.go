@@ -6,6 +6,8 @@ package main
 import (
 	"context"
 	"net"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -25,7 +27,10 @@ func TestParseServeAddr(t *testing.T) {
 		explicit             bool
 	}{
 		{"default", nil, "", "", defaultAddr, false},
-		{"persisted", nil, "", ":3030", ":3030", false},
+		{"persisted", nil, "", "127.0.0.1:3131", "127.0.0.1:3131", false},
+		// 🎯T290: a remembered bind beyond loopback is not reused.
+		{"persisted all-interfaces", nil, "", ":3134", defaultAddr, false},
+		{"persisted LAN", nil, "", "192.168.1.10:3030", defaultAddr, false},
 		// 🎯T151: SPYDER_ADDR is a caller override too — serving a tree
 		// build on another port via env must not look like a plain
 		// restart that should re-persist the resolved bind.
@@ -45,13 +50,41 @@ func TestParseServeAddr(t *testing.T) {
 	}
 }
 
+// 🎯T290: a stale non-loopback ~/.spyder/listen-addr is neither reused by a
+// bare serve nor re-saved: the loopback bind that replaces it is what the
+// file ends up holding.
+func TestServeIgnoresRememberedNonLoopbackAddr(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path := paths.ListenAddrPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(":3134\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	addr, explicit, err := parseServeAddr(nil, "", listenaddr.Load(path))
+	if err != nil || explicit || addr != defaultAddr {
+		t.Fatalf("bare serve: addr=%q explicit=%v err=%v; want %q", addr, explicit, err, defaultAddr)
+	}
+	if !listenaddr.IsLoopback(addr) {
+		t.Fatalf("bare serve resolved to %q, which is not loopback", addr)
+	}
+	// What daemon.Run does after a successful non-explicit bind.
+	if err := listenaddr.Save(path, addr); err != nil {
+		t.Fatal(err)
+	}
+	if got := listenaddr.Load(path); got != defaultAddr {
+		t.Fatalf("remembered address is %q; want the loopback bind %q", got, defaultAddr)
+	}
+}
+
 // Regression for 🎯T151: a test-port --addr must not steal the
 // supervisor's persisted address. Run only on a local ephemeral port and
 // redirect HOME, never touch the actual daemon or ~/.spyder.
 func TestServeExplicitAddrLeavesRememberedAddr(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	path := paths.ListenAddrPath()
-	if err := listenaddr.Save(path, ":3030"); err != nil {
+	if err := listenaddr.Save(path, "127.0.0.1:3030"); err != nil {
 		t.Fatal(err)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -94,12 +127,12 @@ func TestServeExplicitAddrLeavesRememberedAddr(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("test server did not stop")
 	}
-	if got := listenaddr.Load(path); got != ":3030" {
+	if got := listenaddr.Load(path); got != "127.0.0.1:3030" {
 		t.Fatalf("--addr replaced supervisor remembered address with %q", got)
 	}
 	got, override, err := parseServeAddr(nil, "", listenaddr.Load(path))
-	if err != nil || override || got != ":3030" {
-		t.Fatalf("no-flag restart: addr=%q explicit=%v err=%v; want :3030", got, override, err)
+	if err != nil || override || got != "127.0.0.1:3030" {
+		t.Fatalf("no-flag restart: addr=%q explicit=%v err=%v; want 127.0.0.1:3030", got, override, err)
 	}
 }
 
@@ -112,7 +145,7 @@ func TestServeExplicitAddrLeavesRememberedAddr(t *testing.T) {
 func TestServeEnvAddrLeavesRememberedAddr(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	path := paths.ListenAddrPath()
-	if err := listenaddr.Save(path, ":3030"); err != nil {
+	if err := listenaddr.Save(path, "127.0.0.1:3030"); err != nil {
 		t.Fatal(err)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -155,7 +188,7 @@ func TestServeEnvAddrLeavesRememberedAddr(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("test server did not stop")
 	}
-	if got := listenaddr.Load(path); got != ":3030" {
+	if got := listenaddr.Load(path); got != "127.0.0.1:3030" {
 		t.Fatalf("SPYDER_ADDR replaced supervisor remembered address with %q", got)
 	}
 }
