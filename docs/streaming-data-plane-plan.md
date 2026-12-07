@@ -1,8 +1,8 @@
 # T92.2 dev streaming data plane — implementation plan
 
-Status: the relay is a byte pipe. It does not inspect message magic, and it counts opaque frames and bytes (`TestRelay_PipesCommandStreamMagic`). Command-stream (SP2S) is the default rung: the player advertises it, and the server selects it when the capability record, sokol backend, and shader format all match (ge `selectTransportFromCaps`). H.264 (SP2V) remains when that record is missing, H.264 is forced, or the formats do not match. Pigeon is a separate paired path. The HTTP listener stays on loopback (`127.0.0.1:3030`) unless `SPYDER_ADDR` or `--addr` says otherwise.
+Status: the relay is a byte pipe. It does not inspect message magic, and it counts opaque frames and bytes (`TestRelay_PipesCommandStreamMagic`). Command-stream (SP2S) is the default rung: the player advertises it, and the server selects it when the capability record, sokol backend, and shader format all match (ge `selectTransportFromCaps`). H.264 (SP2V) remains when that record is missing, H.264 is forced, or the formats do not match. Pigeon is a separate paired path. The HTTP listener stays on loopback (`127.0.0.1:3030`) unless `--addr`, `SPYDER_ADDR`, or an address remembered in `~/.spyder/listen-addr` says otherwise.
 
-The loopback HTTP and WebSocket relay has no authentication. A future production stream is a separate design.
+The HTTP and WebSocket relay has no authentication, and neither do `/mcp` and `/api/v1/` on the same listener: any client that can reach the bind address can use them, on loopback and on a LAN bind alike. While `launch_player` holds an `adb reverse` or usbmux forward, the attached device reaches that listener too. Pigeon players are the exception: they authenticate with their pairing record. Pairing itself is started and confirmed through verbs on this listener. A future production stream is a separate design.
 
 ## Architecture (what plugs where)
 
@@ -186,8 +186,9 @@ sets `PreferLAN` moves to a direct QUIC path.
 it as a terminal QR code and as text. Once the player's handshake
 completes, both sides show pigeon's 6-digit code and the operator answers
 y/N. `spyder pair --auto-confirm` (`pair_player auto_confirm=true`)
-accepts the code without a human. Use it only when spyder delivered the
-token itself to a device it controls, for example over USB.
+accepts the code without a human. Nothing checks the caller or how the
+token travels, so use it only when the token goes straight to a device
+you control, for example over USB.
 `spyder pairings` lists the bindings with their live session counts, and
 `spyder pairings --revoke <peer_id>` (`pairing_revoke`) unbinds a player
 and ends its sessions.
