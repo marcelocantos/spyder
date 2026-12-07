@@ -14,10 +14,13 @@ import (
 
 type fakeIOSForwarder struct {
 	localPort  int
+	gotLocal   int
+	gotDevice  int
 	unfwdCalls int
 }
 
 func (f *fakeIOSForwarder) ForwardTCP(id string, localPort, devicePort int) (device.PortForward, error) {
+	f.gotLocal, f.gotDevice = localPort, devicePort
 	return device.PortForward{
 		Serial:     id,
 		LocalPort:  f.localPort,
@@ -107,6 +110,9 @@ func TestSetupPlayerRelayForward_IOSUsbmuxSpliceAndCleanup(t *testing.T) {
 	}
 	if addr != "usbmux:3039" {
 		t.Fatalf("addr = %q, want usbmux:3039", addr)
+	}
+	if fwd.gotLocal != 0 || fwd.gotDevice != 3039 {
+		t.Fatalf("ForwardTCP(%d, %d), want local port 0 and device port 3039", fwd.gotLocal, fwd.gotDevice)
 	}
 	if cleanup == nil {
 		t.Fatal("expected non-nil cleanup for iOS usbmux splice")
