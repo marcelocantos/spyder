@@ -130,17 +130,23 @@ func TestStateCapture_RoundTrip(t *testing.T) {
 		t.Fatal("capture ID empty")
 	}
 
-	// Wait long enough to accumulate at least 3 samples.
-	time.Sleep(150 * time.Millisecond)
-
-	r, err := s.GetStateCapture(cap.ID)
-	if err != nil {
-		t.Fatalf("GetStateCapture: %v", err)
+	// Get drains, so accumulate across Gets until at least 3 samples have
+	// arrived. The deadline is generous: a loaded machine delivers ticks
+	// late, and lateness is not what this test checks.
+	var got []StateCaptureSample
+	deadline := time.Now().Add(30 * time.Second)
+	for len(got) < 3 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+		r, err := s.GetStateCapture(cap.ID)
+		if err != nil {
+			t.Fatalf("GetStateCapture: %v", err)
+		}
+		got = append(got, r.Samples...)
 	}
-	if len(r.Samples) < 3 {
-		t.Errorf("Samples = %d; want ≥3", len(r.Samples))
+	if len(got) < 3 {
+		t.Fatalf("Samples = %d; want ≥3", len(got))
 	}
-	for i, sample := range r.Samples {
+	for i, sample := range got {
 		if sample.Timestamp.IsZero() {
 			t.Errorf("Samples[%d].Timestamp zero", i)
 		}
@@ -149,13 +155,19 @@ func TestStateCapture_RoundTrip(t *testing.T) {
 		}
 	}
 
-	// Get drains: second Get sees only new arrivals.
-	time.Sleep(100 * time.Millisecond)
-	r2, err := s.GetStateCapture(cap.ID)
-	if err != nil {
-		t.Fatalf("second GetStateCapture: %v", err)
+	// Get drains: a later Get sees only new arrivals, and the capture is
+	// still running, so some arrive.
+	var more int
+	deadline = time.Now().Add(30 * time.Second)
+	for more == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+		r2, err := s.GetStateCapture(cap.ID)
+		if err != nil {
+			t.Fatalf("second GetStateCapture: %v", err)
+		}
+		more += len(r2.Samples)
 	}
-	if len(r2.Samples) == 0 {
+	if more == 0 {
 		t.Error("second Get returned 0 samples; capture should still be running")
 	}
 

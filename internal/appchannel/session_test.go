@@ -288,19 +288,34 @@ func TestCallWaitsWhileProgressBeats(t *testing.T) {
 	app := newFakeApp(t, fmt.Sprintf("127.0.0.1:%d", l.Port), []string{"slow"})
 	defer app.close()
 
+	// The idle budget is far above the beat interval so that a loaded
+	// machine delaying a beat by a second still leaves headroom; the work
+	// outlasts the budget, which is what the test is about. The handler
+	// finishes when the beat loop has spanned workSpan, measured by the
+	// loop itself rather than by a handler-side sleep, so "total work
+	// longer than the idle budget" holds however the scheduler behaves.
+	const (
+		idleBudget   = 1500 * time.Millisecond
+		beatInterval = 20 * time.Millisecond
+		workSpan     = 2 * idleBudget
+	)
 	started := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseWork := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseWork()
 	app.on("slow", func(_ []byte) (any, error) {
 		close(started)
-		time.Sleep(400 * time.Millisecond)
+		<-release
 		return map[string]string{"ok": "1"}, nil
 	})
 	s := waitForSession(t, l)
 
-	// Idle budget shorter than total work; progress pushes every 50ms.
 	stopBeats := make(chan struct{})
 	go func() {
 		<-started
-		ticker := time.NewTicker(50 * time.Millisecond)
+		begun := time.Now()
+		ticker := time.NewTicker(beatInterval)
 		defer ticker.Stop()
 		for {
 			select {
@@ -312,14 +327,21 @@ func TestCallWaitsWhileProgressBeats(t *testing.T) {
 					MainQueue:   1,
 					MsSincePump: 10,
 				})
+				if time.Since(begun) >= workSpan {
+					releaseWork()
+				}
 			}
 		}
 	}()
 	defer close(stopBeats)
 
-	res, err := s.Call(context.Background(), "slow", nil, 120*time.Millisecond)
+	begun := time.Now()
+	res, err := s.Call(context.Background(), "slow", nil, idleBudget)
 	if err != nil {
 		t.Fatalf("Call should succeed while progress beats arrive: %v", err)
+	}
+	if elapsed := time.Since(begun); elapsed <= idleBudget {
+		t.Fatalf("Call took %s; the test needs work longer than the %s idle budget", elapsed, idleBudget)
 	}
 	if len(res) == 0 {
 		t.Fatal("empty result")
