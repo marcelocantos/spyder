@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -357,10 +358,19 @@ cleanup:
 }
 
 func TestCommandOutputKeepsIdleRunAlive(t *testing.T) {
+	// The idle budget is far above the emit interval so a loaded machine
+	// can delay an emit by hundreds of ms; the command keeps emitting for
+	// longer than the budget, which is what makes this a test of output
+	// resetting the idle clock. The loop measures that span itself.
+	const (
+		idleBudget   = time.Second
+		emitInterval = 25 * time.Millisecond
+	)
 	hub := NewHub(HubArgs{Shell: func(_ context.Context, req StepRequest) ExecResult {
 		if req.Step.ID == "main" {
-			for i := 0; i < 8; i++ {
-				time.Sleep(40 * time.Millisecond)
+			begun := time.Now()
+			for time.Since(begun) < idleBudget+idleBudget/2 {
+				time.Sleep(emitInterval)
 				req.Emit("working")
 			}
 		}
@@ -368,7 +378,7 @@ func TestCommandOutputKeepsIdleRunAlive(t *testing.T) {
 	}})
 	res := runWF(t, hub, `
 name: active-command
-idle_timeout_sec: 0.2
+idle_timeout_sec: 1
 steps:
   - id: main
     type: shell
@@ -474,22 +484,36 @@ steps:
 }
 
 func TestIndependentLeavesRunInParallel(t *testing.T) {
-	started := time.Now()
-	res := runWF(t, nil, `
+	// A rendezvous instead of a stopwatch: each leaf announces itself and
+	// then waits for the other to have started. A serial engine never
+	// starts the second leaf while the first waits, so it fails at the
+	// bound; a parallel engine passes however slowly the machine runs.
+	const rendezvousBound = 60 * time.Second
+	var started sync.WaitGroup
+	started.Add(2)
+	both := make(chan struct{})
+	go func() { started.Wait(); close(both) }()
+	hub := NewHub(HubArgs{Shell: func(_ context.Context, req StepRequest) ExecResult {
+		started.Done()
+		select {
+		case <-both:
+			return ExecResult{}
+		case <-time.After(rendezvousBound):
+			return ExecResult{Code: 1, Output: "the other leaf never started: leaves ran serially"}
+		}
+	}})
+	res := runWF(t, hub, `
 name: sample
 steps:
   - id: a
     type: shell
-    argv: ["/bin/sleep", "0.4"]
+    argv: ["/bin/true"]
   - id: b
     type: shell
-    argv: ["/bin/sleep", "0.4"]
+    argv: ["/bin/true"]
 `, "", nil)
 	if res.ExitCode != 0 || res.Status != StatusPassed {
 		t.Fatalf("status=%s code=%d reason=%s", res.Status, res.ExitCode, res.FailedReason)
-	}
-	if elapsed := time.Since(started); elapsed >= 700*time.Millisecond {
-		t.Fatalf("independent leaves took %s; want parallel (<700ms)", elapsed)
 	}
 }
 
@@ -717,8 +741,26 @@ steps:
 }
 
 func TestHumanGateLockAcrossTwoGraphs(t *testing.T) {
-	hub := NewHub(HubArgs{})
+	// graph-b's command step blocks until the test releases it, so "B is
+	// working while A holds the human lock" is a state the test holds open,
+	// not a window it races against a sleep.
+	workEntered := make(chan struct{})
+	releaseWork := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseWork) }) }
+	t.Cleanup(release)
+	hub := NewHub(HubArgs{Shell: func(ctx context.Context, req StepRequest) ExecResult {
+		if req.Step.ID == "work" {
+			close(workEntered)
+			select {
+			case <-releaseWork:
+			case <-ctx.Done():
+			}
+		}
+		return ExecResult{}
+	}})
 	cwd := t.TempDir()
+	const eventBound = 60 * time.Second
 
 	wfA := loadWF(t, `
 name: graph-a
@@ -735,7 +777,7 @@ name: graph-b
 steps:
   - id: work
     type: shell
-    argv: ["/bin/sleep", "0.35"]
+    argv: ["/bin/true"]
   - id: gate-b
     type: human_gate
     requires: ["work"]
@@ -754,47 +796,42 @@ steps:
 		t.Fatal(err)
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
-	sawAGate := false
-	sawBWork := false
-	for time.Now().Before(deadline) {
-		snap := hub.Snapshot()
-		var aGate, bGate bool
-		var bWork string
-		for _, v := range snap.Runs {
-			if v.RunID == runA.ID {
-				for _, s := range v.Steps {
-					if s.ID == "gate-a" && (s.Status == StepWaiting || s.Status == StepRunning) {
-						aGate = true
-					}
-				}
-			}
-			if v.RunID == runB.ID {
-				for _, s := range v.Steps {
-					if s.ID == "work" && (s.Status == StepRunning || s.Status == StepOK) {
-						bWork = s.Status
-					}
-					if s.ID == "gate-b" && s.Status == StepWaiting {
-						bGate = true
-					}
-				}
-			}
-		}
-		if aGate && bWork != "" {
-			sawAGate = true
-			sawBWork = true
-			if bGate {
-				t.Fatal("graph-b human_gate started while graph-a still holds the lock")
-			}
-			if holder, ok := hub.pool.holding(resourceKeyHuman); !ok || holder != runA.ID {
-				t.Fatalf("human_gate holder = %q ok=%v; want run A %s", holder, ok, runA.ID)
-			}
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
+	// A's gate is answerable once the run has registered it as in flight;
+	// the step status flips to running slightly earlier.
+	if !waitFor(eventBound, func() bool {
+		g := runA.view().Gate
+		return g != nil && g.StepID == "gate-a"
+	}) {
+		t.Fatal("timed out waiting for graph-a's human_gate to be in flight")
 	}
-	if !sawAGate || !sawBWork {
-		t.Fatal("timed out waiting for A gate + B command step")
+	select {
+	case <-workEntered:
+	case <-time.After(eventBound):
+		t.Fatal("timed out waiting for graph-b's command step to start")
+	}
+	if holder, ok := hub.pool.holding(resourceKeyHuman); !ok || holder != runA.ID {
+		t.Fatalf("human_gate holder = %q ok=%v; want run A %s", holder, ok, runA.ID)
+	}
+	// Let B's command step finish, then check its gate still waits on A's
+	// lock. A gate that wrongly started would do so right after the step.
+	release()
+	if !waitFor(eventBound, func() bool {
+		for _, v := range hub.Snapshot().Runs {
+			if v.RunID != runB.ID {
+				continue
+			}
+			for _, st := range v.Steps {
+				if st.ID == "work" && st.Status == StepOK {
+					return true
+				}
+			}
+		}
+		return false
+	}) {
+		t.Fatal("graph-b's command step did not finish")
+	}
+	if g := runB.view().Gate; g != nil {
+		t.Fatalf("graph-b human_gate %s started while graph-a still holds the lock", g.StepID)
 	}
 
 	if err := hub.Answer(runA.ID, "gate-a", Answer{ChoiceID: "pass"}); err != nil {
@@ -805,12 +842,11 @@ steps:
 		t.Fatalf("A: %s %s", resA.Status, resA.FailedReason)
 	}
 
-	deadline = time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if g := runB.view().Gate; g != nil && g.StepID == "gate-b" {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
+	if !waitFor(eventBound, func() bool {
+		g := runB.view().Gate
+		return g != nil && g.StepID == "gate-b"
+	}) {
+		t.Fatal("graph-b's human_gate never started after graph-a released the lock")
 	}
 	if err := hub.Answer(runB.ID, "gate-b", Answer{ChoiceID: "pass"}); err != nil {
 		t.Fatalf("answer B: %v", err)
@@ -921,4 +957,17 @@ func assertShotURI(t *testing.T, uri string, seed []byte) {
 	if !bytes.Equal(raw, seed) {
 		t.Fatalf("screenshot bytes (%d) do not match the PNG the shell wrote (%d)", len(raw), len(seed))
 	}
+}
+
+// waitFor polls cond until it holds or d passes; d is an upper bound on an
+// event, not an expected duration.
+func waitFor(d time.Duration, cond func() bool) bool {
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return true
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return cond()
 }
