@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/marcelocantos/pigeon/cwire"
 	"github.com/marcelocantos/pigeon/pairing"
 	"github.com/marcelocantos/pigeon/qr"
 )
@@ -33,6 +34,14 @@ const confirmGrace = 2 * time.Minute
 
 // retainFinished is how long a finished ceremony stays queryable.
 const retainFinished = 10 * time.Minute
+
+// MaxActiveCeremonies caps pairing ceremonies that have not ended. Each one
+// holds a relay instance and a parked listen, and the verbs that start one
+// are open to any local caller, so the count must not grow without bound.
+const MaxActiveCeremonies = 8
+
+// ErrTooManyPairings is returned by BeginPairing at MaxActiveCeremonies.
+var ErrTooManyPairings = fmt.Errorf("too many pairings in progress (limit %d); finish or wait out the open ones", MaxActiveCeremonies)
 
 // ErrDisabled is returned when no pigeon relay is configured.
 var ErrDisabled = errors.New("pigeon is disabled (no relay configured; set SPYDER_PIGEON_RELAY or --pigeon-relay)")
@@ -67,6 +76,7 @@ type ceremony struct {
 	changed  chan struct{}
 	decision chan bool
 	finished time.Time
+	decided  bool // a pair_confirm verdict was taken; guarded by Backend.mu
 }
 
 // setState updates a ceremony and wakes status waiters. Callers hold b.mu.
@@ -100,6 +110,27 @@ func (b *Backend) BeginPairing(ctx context.Context, args BeginPairingArgs) (Pair
 	if !b.Enabled() {
 		return PairingInfo{}, ErrDisabled
 	}
+	// Reserve a slot before the relay registration so concurrent callers
+	// cannot all pass the check.
+	b.mu.Lock()
+	b.gcCeremoniesLocked()
+	if b.activeCeremoniesLocked()+b.beginning >= MaxActiveCeremonies {
+		b.mu.Unlock()
+		return PairingInfo{}, ErrTooManyPairings
+	}
+	b.beginning++
+	b.mu.Unlock()
+	reserved := true
+	release := func() {
+		if reserved {
+			reserved = false
+			b.mu.Lock()
+			b.beginning--
+			b.mu.Unlock()
+		}
+	}
+	defer release()
+
 	p, err := b.ensurePairer()
 	if err != nil {
 		return PairingInfo{}, err
@@ -117,32 +148,59 @@ func (b *Backend) BeginPairing(ctx context.Context, args BeginPairingArgs) (Pair
 		}
 		slog.Warn("pigeon: pairing registration attempt failed; retrying", "error", err)
 	}
-	ttl := b.cfg.TokenTTL
-	if ttl <= 0 {
-		ttl = pairing.DefaultTokenTTL
-	}
+	expires := tokenExpiry(cer.Token, b.cfg.TokenTTL)
 	var qrText bytes.Buffer
 	qr.Print(&qrText, cer.Token)
 
 	b.mu.Lock()
-	b.gcCeremoniesLocked()
 	b.cerSeq++
 	id := fmt.Sprintf("p%d-%d", time.Now().Unix(), b.cerSeq)
 	c := &ceremony{
 		info: PairingInfo{
 			ID: id, State: PairWaitingForPlayer, Token: cer.Token, QR: qrText.String(),
-			ExpiresAt: time.Now().Add(ttl), AutoConfirm: args.AutoConfirm, InstanceID: b.instanceID,
+			ExpiresAt: expires, AutoConfirm: args.AutoConfirm, InstanceID: b.instanceID,
 		},
 		changed:  make(chan struct{}),
 		decision: make(chan bool, 1),
 	}
 	b.ceremonies[id] = c
+	b.beginning-- // the ceremony itself now counts
+	reserved = false
 	info := c.info
 	b.mu.Unlock()
 
 	slog.Info("pigeon: pairing started", "pairing_id", id, "auto_confirm", args.AutoConfirm, "expires_at", info.ExpiresAt)
 	go b.runCeremony(c, cer)
 	return info, nil
+}
+
+// tokenExpiry is the expiry the token carries (whole seconds, as encoded in
+// the token), which is what the player checks. If the token cannot be
+// decoded, it falls back to the configured lifetime from now.
+func tokenExpiry(text string, ttl time.Duration) time.Time {
+	if t, err := cwire.DecodePairingToken(text); err == nil {
+		defer t.Free()
+		if exp := t.Expiry(); !exp.IsZero() {
+			return exp
+		}
+	} else {
+		slog.Warn("pigeon: cannot read the pairing token's expiry; using the configured lifetime", "error", err)
+	}
+	if ttl <= 0 {
+		ttl = pairing.DefaultTokenTTL
+	}
+	return time.Now().Add(ttl)
+}
+
+// activeCeremoniesLocked counts ceremonies that have not ended.
+func (b *Backend) activeCeremoniesLocked() int {
+	n := 0
+	for _, c := range b.ceremonies {
+		if !terminal(c.info.State) {
+			n++
+		}
+	}
+	return n
 }
 
 func (b *Backend) ensurePairer() (*pairing.Pairer, error) {
@@ -168,9 +226,13 @@ func (b *Backend) runCeremony(c *ceremony, cer *pairing.Ceremony) {
 	auto := c.info.AutoConfirm
 	b.mu.Unlock()
 
+	// A ceremony that has ended (ConfirmPairing records a rejection the
+	// moment it is given) is never moved again.
 	set := func(mutate func(*PairingInfo)) {
 		b.mu.Lock()
-		c.setLocked(mutate)
+		if !terminal(c.info.State) {
+			c.setLocked(mutate)
+		}
 		b.mu.Unlock()
 	}
 	fail := func(state string, err error) {
@@ -210,8 +272,10 @@ func (b *Backend) runCeremony(c *ceremony, cer *pairing.Ceremony) {
 		}
 	}
 	if !accept {
-		_ = cer.Reject(ctx)
+		// ConfirmPairing already reported the rejection; Reject only tells
+		// the player and can linger for several seconds.
 		fail(PairRejected, errors.New("rejected on spyder"))
+		_ = cer.Reject(ctx)
 		return
 	}
 	set(func(i *PairingInfo) { i.State = PairConfirming })
@@ -276,10 +340,20 @@ func (b *Backend) ConfirmPairing(id string, accept bool) (PairingInfo, error) {
 	if c.info.State != PairCode {
 		return c.info, fmt.Errorf("pairing is %s, not awaiting a decision", c.info.State)
 	}
-	select {
-	case c.decision <- accept:
-	default:
+	if c.decided {
 		return c.info, errors.New("decision already given")
+	}
+	c.decided = true
+	c.decision <- accept // buffered; only one decision is ever taken
+	// Report the verdict at once; the ceremony goroutine acts on it.
+	if accept {
+		c.setLocked(func(i *PairingInfo) { i.State = PairConfirming })
+	} else {
+		c.setLocked(func(i *PairingInfo) {
+			i.State = PairRejected
+			i.Token, i.QR = "", ""
+			i.Error = "rejected on spyder"
+		})
 	}
 	return c.info, nil
 }

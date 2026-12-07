@@ -562,17 +562,20 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 	if handler != nil {
 		handler.SetStreamRelay(relay, spydermcpParseListenPort(cfg.Addr))
 		// 🎯T93.2: players bound over pigeon reach the same relay.
-		if pb := buildPigeon(cfg, relay); pb != nil {
+		if pb, err := buildPigeon(cfg, relay); err != nil {
+			handler.SetPigeonUnavailable(err)
+		} else {
 			handler.SetPigeon(pb)
 		}
 	}
 	return mux, resvStore, handler, logCapMgr, appChanMgr
 }
 
-// buildPigeon creates the pigeon backend (🎯T93.2), or nil when its state
-// cannot be loaded. A disabled relay still yields a backend so stored
-// bindings can be listed and revoked.
-func buildPigeon(cfg Config, relay *streamrelay.Relay) *pigeonback.Backend {
+// buildPigeon creates the pigeon backend (🎯T93.2), or returns why its state
+// cannot be loaded (a damaged bindings.json, an unreadable identity). A
+// disabled relay still yields a backend so stored bindings can be listed and
+// revoked.
+func buildPigeon(cfg Config, relay *streamrelay.Relay) (*pigeonback.Backend, error) {
 	dir := cfg.PigeonStateDir
 	if dir == "" {
 		dir = paths.PigeonDir()
@@ -591,9 +594,9 @@ func buildPigeon(cfg Config, relay *streamrelay.Relay) *pigeonback.Backend {
 	pb, err := pigeonback.New(pcfg)
 	if err != nil {
 		slog.Error("pigeon: backend unavailable", "state_dir", dir, "error", err)
-		return nil
+		return nil, fmt.Errorf("pigeon is unavailable: its state in %s cannot be loaded: %w", dir, err)
 	}
-	return pb
+	return pb, nil
 }
 
 // spydermcpParseListenPort is a tiny local helper so daemon does not import

@@ -30,6 +30,25 @@ func (h *Handler) SetPigeon(b *pigeonback.Backend) {
 	h.mu.Unlock()
 }
 
+// SetPigeonUnavailable records why the daemon has no pigeon backend although
+// one was wanted (its state could not be loaded), so the pigeon verbs say so
+// instead of claiming pigeon is disabled by configuration (🎯T287).
+func (h *Handler) SetPigeonUnavailable(err error) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.pigeonErr = err
+	h.mu.Unlock()
+}
+
+// pigeonUnavailable is the reason the backend failed to start, or nil.
+func (h *Handler) pigeonUnavailable() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.pigeonErr
+}
+
 // Pigeon returns the daemon's pigeon backend, or nil.
 func (h *Handler) Pigeon() *pigeonback.Backend {
 	if h == nil {
@@ -43,6 +62,9 @@ func (h *Handler) Pigeon() *pigeonback.Backend {
 func (h *Handler) pigeonOrErr() (*pigeonback.Backend, error) {
 	b := h.Pigeon()
 	if b == nil {
+		if err := h.pigeonUnavailable(); err != nil {
+			return nil, err
+		}
 		return nil, pigeonback.ErrDisabled
 	}
 	return b, nil
@@ -146,7 +168,11 @@ type pairingsBinding struct {
 func (h *Handler) handlePairings(map[string]any) (*mcpgo.CallToolResult, error) {
 	b := h.Pigeon()
 	if b == nil {
-		return toolJSON(map[string]any{"enabled": false, "bindings": []any{}})
+		out := map[string]any{"enabled": false, "bindings": []any{}}
+		if err := h.pigeonUnavailable(); err != nil {
+			out["error"] = err.Error()
+		}
+		return toolJSON(out)
 	}
 	st := b.Status()
 	out := struct {
@@ -160,9 +186,9 @@ func (h *Handler) handlePairings(map[string]any) (*mcpgo.CallToolResult, error) 
 }
 
 func (h *Handler) handlePairingRevoke(args map[string]any) (*mcpgo.CallToolResult, error) {
-	b := h.Pigeon()
-	if b == nil {
-		return toolErr("%v", pigeonback.ErrDisabled)
+	b, err := h.pigeonOrErr()
+	if err != nil {
+		return toolErr("%v", err)
 	}
 	peer, err := requireString(args, "peer_id")
 	if err != nil {

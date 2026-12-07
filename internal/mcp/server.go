@@ -100,6 +100,7 @@ type Handler struct {
 	poolMgr           PoolManager              // optional hook for 🎯T24 pool management
 	health            *health.Supervisor       // live health model + subprocess supervisor (🎯T90)
 	pigeon            *pigeonback.Backend      // pigeon player binding (🎯T93.2); nil = disabled
+	pigeonErr         error                    // why pigeon is nil when it could not start (🎯T287)
 
 	// networkByDevice maps a normalised device reference to the most
 	// recently applied network profile for that device. Cleared when
