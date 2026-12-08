@@ -36,6 +36,11 @@
 	<true/>
 	<key>ExitTimeOut</key>
 	<integer>10</integer>
+	<!-- Interactive: without it launchd throttles timers for this job and every
+	     process it starts, so a stream server's 16 ms frame sleep returned
+	     50–130 ms late (ge 🎯T226). -->
+	<key>ProcessType</key>
+	<string>Interactive</string>
 	<key>SoftResourceLimits</key>
 	<dict>
 		<key>NumberOfFiles</key>
