@@ -1,13 +1,13 @@
 {
   "schema_version": 2,
-  "generated_at": "2026-12-07T15:01:27Z",
-  "head_sha": "88e89428d1e7970a212b8cb1e1953b74eb3ae016",
+  "generated_at": "2026-12-08T07:58:39Z",
+  "head_sha": "e0c0ebca54881741966808ec92b7b634f4ff8657",
   "host": "colossus",
   "suites": [
     {
       "name": "go-unit",
-      "cmd": "env -u SPYDER_LIVE_UDID -u SPYDER_LIVE_UDIDS -u SPYDER_LIVE_BUNDLE_ID -u SPYDER_LIVE_WEDGE -u SPYDER_LIVE_ANDROID_SERIAL -u SPYDER_LIVE_WIFI_RECONNECT -u SPYDER_LIVE_APPRAISE_DEVICE go test -json -timeout 2m  ./... github.com/danielpaulus/go-ios/ios/installationproxy",
-      "duration_s": 7,
+      "cmd": "env -u SPYDER_LIVE_UDID -u SPYDER_LIVE_UDIDS -u SPYDER_LIVE_BUNDLE_ID -u SPYDER_LIVE_WEDGE -u SPYDER_LIVE_ANDROID_SERIAL -u SPYDER_LIVE_WIFI_RECONNECT -u SPYDER_LIVE_APPRAISE_DEVICE -u SPYDER_LIVE_FOLD_SERIAL -u SPYDER_LIVE_DUO_UDID -u SPYDER_LIVE_AVD_IMAGE go test -json -timeout 2m  ./... github.com/danielpaulus/go-ios/ios/installationproxy",
+      "duration_s": 113,
       "status": "pass"
     },
     {
@@ -19,37 +19,36 @@
     {
       "name": "pigeon-relay",
       "cmd": "make -s pigeon-relay-test",
-      "duration_s": 3,
+      "duration_s": 55,
       "status": "pass"
     },
     {
       "name": "govulncheck",
       "cmd": "GOWORK=off govulncheck ./...",
-      "duration_s": 2,
+      "duration_s": 19,
       "status": "pass"
     },
     {
       "name": "player-wire",
       "cmd": "make check-wire && ./scripts/check-wire-ge-test.sh",
-      "duration_s": 16,
+      "duration_s": 53,
       "status": "pass"
     },
     {
       "name": "live",
-      "cmd": "go test -timeout 2m  -run '_Live$' ./internal/device/...",
-      "duration_s": 49,
-      "status": "fail"
+      "status": "skipped",
+      "reason": "set SPYDER_LIVE_UDID=<udid> to run; requires a paired device"
     },
     {
       "name": "live-sim",
       "cmd": "go test -timeout 2m  -count=1 -run '_Live$' ./internal/simlease/",
-      "duration_s": 24,
+      "duration_s": 48,
       "status": "pass"
     },
     {
       "name": "live-lan",
       "cmd": "go test -json -p 1 -timeout 2m  -count=1 -run '_Live$' -skip '^TestReconnectAndroid_Live$' ./internal/lanprobe/ ./internal/streamstats/ ./internal/logcatbuf/",
-      "duration_s": 14,
+      "duration_s": 76,
       "status": "pass"
     },
     {
@@ -61,7 +60,25 @@
       "name": "live-appraise",
       "status": "skipped",
       "reason": "set SPYDER_LIVE_APPRAISE_DEVICE=<android alias> to run; needs a device and a Claude login"
+    },
+    {
+      "name": "live-fold",
+      "cmd": "go test -timeout 2m  -count=1 -run '^TestFoldCycle_Live$' ./internal/mcp/",
+      "duration_s": 77,
+      "status": "pass"
+    },
+    {
+      "name": "live-avd",
+      "cmd": "go test -timeout 2m  -count=1 -run '^TestFoldableAVDCreateBoot_Live$' ./internal/simemu/",
+      "duration_s": 21,
+      "status": "pass"
+    },
+    {
+      "name": "live-duo",
+      "cmd": "go test -timeout 2m  -count=1 -run '^TestDuoDisplays_Live$' ./internal/mcp/",
+      "duration_s": 10,
+      "status": "pass"
     }
   ],
-  "overall": "fail"
+  "overall": "partial"
 }
