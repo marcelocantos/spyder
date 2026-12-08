@@ -162,6 +162,13 @@ func (a *AndroidAdapter) State(id string) (State, error) {
 		state.ForegroundApp = fg
 	}
 
+	// A foldable reports its posture and displays (🎯T296). Devices
+	// without the device_state service, or with no fold states, add
+	// nothing.
+	if pst, err := a.Posture(context.Background(), id); err == nil && pst.Foldable {
+		state.Posture = &pst
+	}
+
 	state.Notes = append(state.Notes, "thermal state not yet wired on Android")
 
 	a.mu.Lock()
@@ -330,7 +337,10 @@ func (a *AndroidAdapter) LaunchApp(id, bundleID string, env map[string]string) e
 	}
 	var args []string
 	if len(env) == 0 {
-		args = []string{"-s", id, "shell", "monkey", "-p", bundleID, "-c", "android.intent.category.LAUNCHER", "1"}
+		// --pct-syskeys 0: monkey aborts (exit 251, "SYS_KEYS has no
+		// physical keys") on a device without hardware keys, such as a
+		// foldable emulator, unless system-key events are switched off.
+		args = []string{"-s", id, "shell", "monkey", "-p", bundleID, "-c", "android.intent.category.LAUNCHER", "--pct-syskeys", "0", "1"}
 	} else {
 		comp, err := androidLauncherComponent(id, bundleID)
 		if err != nil {
@@ -1186,7 +1196,8 @@ func reapLogcat(cmd *exec.Cmd) {
 }
 
 // Screenshot captures a PNG via `adb shell screencap -p`. The subcommand
-// writes the PNG to stdout, which we return unchanged.
+// writes the PNG to stdout, which we return unchanged; on a device with
+// several displays it captures the active display by id.
 func (a *AndroidAdapter) Screenshot(id string) ([]byte, error) {
 	return a.ScreenshotContext(context.Background(), id)
 }
@@ -1198,16 +1209,8 @@ func (a *AndroidAdapter) ScreenshotContext(ctx context.Context, id string) ([]by
 	if _, err := exec.LookPath("adb"); err != nil {
 		return nil, fmt.Errorf("adb not found in PATH: %w", err)
 	}
-	out, stderr, err := androidAdb(ctx, "-s", id, "shell", "screencap", "-p")
-	combined := string(stderr) + " " + string(out[:min(len(out), 512)])
-	if isAndroidDeviceNotConnected(combined) {
-		return nil, fmt.Errorf("device not connected: %s", id)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("adb screencap: %v\n%s", err, truncate(string(stderr), 200))
-	}
-	if len(out) == 0 {
-		return nil, errors.New("adb screencap returned empty output")
-	}
-	return out, nil
+	// A device with several displays (a foldable) captures the active
+	// one; see ScreenshotDisplay (🎯T296).
+	res, err := a.ScreenshotDisplay(ctx, id, "")
+	return res.PNG, err
 }

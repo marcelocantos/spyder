@@ -105,16 +105,8 @@ func (a *SimulatorAdapter) State(id string) (State, error) {
 }
 
 func (a *SimulatorAdapter) Screenshot(id string) ([]byte, error) {
-	tmp, err := os.CreateTemp("", "spyder-simshot-*.png")
-	if err != nil {
-		return nil, fmt.Errorf("simctl screenshot: create temp: %w", err)
-	}
-	tmp.Close()
-	defer os.Remove(tmp.Name())
-	if _, err := simctlQuick("io", id, "screenshot", tmp.Name()); err != nil {
-		return nil, err
-	}
-	return os.ReadFile(tmp.Name())
+	res, err := a.ScreenshotDisplay(context.Background(), id, "")
+	return res.PNG, err
 }
 
 // simApp is one entry of `simctl listapps`, converted to JSON.

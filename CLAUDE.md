@@ -242,6 +242,18 @@ repo root is the attestation:
   8. `live-appraise` — the static-gate appraisal tests under
      `./internal/mcp/`, gated on `SPYDER_LIVE_APPRAISE_DEVICE`. It
      needs that device and a Claude login.
+  9. `live-fold` — `TestFoldCycle_Live` in `./internal/mcp/`, gated on
+     `SPYDER_LIVE_FOLD_SERIAL` (a foldable Android emulator). It folds,
+     half-opens and unfolds the emulator, screenshots each display and
+     runs the bundled `fold_cycle` script.
+  10. `live-avd` — `TestFoldableAVDCreateBoot_Live` in
+      `./internal/simemu/`, gated on `SPYDER_LIVE_AVD_IMAGE` (an
+      installed system image package). With the daemon's PATH, which
+      has no Android SDK directories, it creates a foldable AVD, boots
+      it, shuts it down and deletes it.
+  11. `live-duo` — `TestDuoDisplays_Live` in `./internal/mcp/`, gated
+      on `SPYDER_LIVE_DUO_UDID` (a booted iPhone Duo simulator). It
+      screenshots both screens and checks that posture fails closed.
 - A skipped suite yields `overall: partial`. A failed suite yields
   `overall: fail`. `overall: pass` means every suite passed.
 - `make pre-release` runs `scripts/check-test-report-fresh.sh`. The

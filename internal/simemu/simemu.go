@@ -279,9 +279,9 @@ func AVDCreate(name, systemImage, deviceProfile string) error {
 // emulator serial (e.g. "emulator-5554") by waiting for the device to
 // appear in `adb devices`.
 func AVDBoot(name string) (string, error) {
-	emulatorPath, err := exec.LookPath("emulator")
+	emulatorPath, err := sdkTool("emulator")
 	if err != nil {
-		return "", fmt.Errorf("emulator not found in PATH: %w", err)
+		return "", err
 	}
 	// Start the emulator detached.
 	cmd := exec.Command(emulatorPath, "-avd", name, "-no-window", "-no-audio")
@@ -319,11 +319,15 @@ func AVDDelete(name string) error {
 // combined error (stderr included) on failure.
 func runCapture(name string, args ...string) ([]byte, error) {
 	started := time.Now()
-	cmd := exec.Command(name, args...)
+	path, err := sdkTool(name)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(path, args...)
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &writerAdapter{&stdout}
 	cmd.Stderr = &writerAdapter{&stderr}
-	err := cmd.Run()
+	err = cmd.Run()
 
 	elapsedMs := time.Since(started).Milliseconds()
 	if err != nil {

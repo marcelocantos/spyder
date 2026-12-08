@@ -59,7 +59,7 @@ func init() {
 		{"resolve", "spyder resolve (<name>|--on PREDICATE) [--json]", runResolve},
 		{"device-state", "spyder device-state <device> [--json]", runDeviceState},
 		{"battery-history", "spyder battery-history [--since -24h] [--until now] [--device ALIAS] [--bucket-s N] [--sample] [--json]", runBatteryHistory},
-		{"screenshot", "spyder screenshot <device> [--output FILE] [--as OWNER]", runScreenshot},
+		{"screenshot", "spyder screenshot <device> [--output FILE] [--display ID] [--as OWNER]", runScreenshot},
 		{"list-apps", "spyder list-apps <device> [--json]", runListApps},
 		{"dev-policy", "spyder dev-policy <show|set FILE|clear> [--bundle-id ID] [--as OWNER]", runDevPolicy},
 		{"launch-app", "spyder launch-app <device> <bundle-id> [--as OWNER]", runLaunchApp},
@@ -75,6 +75,7 @@ func init() {
 		{"reservations", "spyder reservations [--json]", runReservations},
 		{"runs", "spyder runs <list|show|artefacts> [args...]", runRuns},
 		{"rotate", "spyder rotate <device> --to <orientation> [--as OWNER]", runRotate},
+		{"posture", "spyder posture <device> [folded|unfolded|half_open] [--as OWNER] [--json]  (no state: report it)", runPosture},
 		{"crashes", "spyder crashes <device> [--since RFC3339|-15m|-1h|launch] [--bundle-id ID | --process NAME] [--as OWNER] [--json]", runCrashes},
 		{"diff", "spyder diff <suite>/<case> <screenshot> [<manifest>] [--variant V] [--tolerance F] [--json]", runDiff},
 		{"baseline", "spyder baseline update <suite>/<case> <screenshot> [<manifest>] [--variant V]", runBaseline},
@@ -844,7 +845,7 @@ func runBatteryHistory(args []string) {
 }
 
 func runScreenshot(args []string) {
-	pf, ctx, cancel := setupCommand("screenshot", args, []string{"--output", "--as"}, nil, clitimeout.DefaultScreenshot)
+	pf, ctx, cancel := setupCommand("screenshot", args, []string{"--output", "--display", "--as"}, nil, clitimeout.DefaultScreenshot)
 	defer cancel()
 	requirePositional("screenshot", pf, 1)
 	dev := pf.positional[0]
@@ -852,6 +853,9 @@ func runScreenshot(args []string) {
 	// host than the daemon), so it needs the image bytes, not the
 	// daemon-side path the tool returns by default (🎯T114).
 	a := map[string]any{"device": dev, "inline": true}
+	if d := pf.flags["--display"]; d != "" {
+		a["display"] = d
+	}
 	if o := pf.flags["--as"]; o != "" {
 		a["owner"] = o
 	} else {
@@ -1348,6 +1352,24 @@ func runRotate(args []string) {
 		a["owner"] = deriveOwner("")
 	}
 	dispatchAndExit(ctx, "rotate", a, false, !verbose(pf))
+}
+
+func runPosture(args []string) {
+	pf, ctx, cancel := setupCommand("posture", args, []string{"--as"}, []string{"--json"}, clitimeout.DefaultLaunch)
+	defer cancel()
+	if n := len(pf.positional); n < 1 || n > 2 {
+		cliexit.Errorf(cliexit.ExitUsage, "posture: expected <device> [state], got %d positional arg(s)\n%s", n, lookupCLI("posture").usage)
+	}
+	a := map[string]any{"device": pf.positional[0]}
+	if len(pf.positional) > 1 {
+		a["state"] = pf.positional[1]
+		if o := pf.flags["--as"]; o != "" {
+			a["owner"] = o
+		} else {
+			a["owner"] = deriveOwner("")
+		}
+	}
+	dispatchAndExit(ctx, "posture", a, pf.bools["--json"], false)
 }
 
 func runCrashes(args []string) {

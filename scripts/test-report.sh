@@ -157,6 +157,30 @@ else
   run_suite_skipped live-appraise "set SPYDER_LIVE_APPRAISE_DEVICE=<android alias> to run; needs a device and a Claude login"
 fi
 
+# ── Tier 3: foldables and two-screen simulators (🎯T296) ─────────────────────
+# live-fold folds, half-opens and unfolds a foldable Android emulator
+# (SPYDER_LIVE_FOLD_SERIAL, an AVD from pixel_fold / pixel_9_pro_fold /
+# pixel_10_pro_fold), screenshots each display and runs the bundled
+# fold_cycle script. live-duo screenshots both screens of a booted iPhone Duo
+# simulator (SPYDER_LIVE_DUO_UDID) and checks that posture fails closed there.
+if [[ -n "${SPYDER_LIVE_FOLD_SERIAL:-}" ]]; then
+  run_suite live-fold "go test $DEFAULT_TIMEOUT $GO_TEST_FLAGS -count=1 -run '^TestFoldCycle_Live$' ./internal/mcp/"
+else
+  run_suite_skipped live-fold "set SPYDER_LIVE_FOLD_SERIAL=<foldable emulator serial> to run"
+fi
+# live-avd creates a foldable AVD and boots it with the daemon's PATH, which
+# has no Android SDK directories (🎯T282), then shuts it down and deletes it.
+if [[ -n "${SPYDER_LIVE_AVD_IMAGE:-}" ]]; then
+  run_suite live-avd "go test $DEFAULT_TIMEOUT $GO_TEST_FLAGS -count=1 -run '^TestFoldableAVDCreateBoot_Live$' ./internal/simemu/"
+else
+  run_suite_skipped live-avd "set SPYDER_LIVE_AVD_IMAGE=<installed system image package> to run"
+fi
+if [[ -n "${SPYDER_LIVE_DUO_UDID:-}" ]]; then
+  run_suite live-duo "go test $DEFAULT_TIMEOUT $GO_TEST_FLAGS -count=1 -run '^TestDuoDisplays_Live$' ./internal/mcp/"
+else
+  run_suite_skipped live-duo "set SPYDER_LIVE_DUO_UDID=<booted iPhone Duo simulator> to run"
+fi
+
 # ── Compose overall ──────────────────────────────────────────────────────────
 # pass   = every suite passed
 # partial = at least one suite skipped, none failed

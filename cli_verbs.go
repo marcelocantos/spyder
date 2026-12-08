@@ -382,6 +382,7 @@ var cliVerbOf = map[string]string{
 	"list-scripts":    "list_scripts",
 	"net":             "network",
 	"perf-fps":        "perf_fps",
+	"posture":         "posture",
 	"release":         "release",
 	"renew":           "renew",
 	"reservations":    "reservations",

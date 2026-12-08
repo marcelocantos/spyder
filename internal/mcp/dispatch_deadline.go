@@ -84,7 +84,7 @@ var toolDeadlineByName = func() map[string]func() time.Duration {
 		"app_channel_list", "app_channel_diagnose", "agent_status")
 	add(func() time.Duration { return DeadlineDeviceOp },
 		"screenshot", "launch_app", "terminate_app", "uninstall_app",
-		"rotate", "network", "record_start", "record_stop",
+		"rotate", "posture", "network", "record_start", "record_stop",
 		"port_forward_start", "port_forward_stop", "input_tap", "input_swipe",
 		"input_key", "notification_shade", "notification_tap_first",
 		"input_text", "ui_tree", "ui_tap", "screen_secure",

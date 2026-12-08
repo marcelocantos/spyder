@@ -556,14 +556,19 @@ func (h *Handler) handleScreenshotContext(ctx context.Context, args map[string]a
 	if err != nil {
 		return toolErr("%v", err)
 	}
-	png, err := device.ScreenshotContext(ctx, adapter, id)
+	shot, err := device.ScreenshotDisplayContext(ctx, adapter, id, optString(args, "display"))
 	if err != nil {
 		return toolErr("screenshot on %s: %v", dev, err)
 	}
+	png := shot.PNG
 	h.archiveArtefact(dev, owner, "screenshot", "image/png", ".png", png)
 	if inline, _ := args["inline"].(bool); inline {
+		label := fmt.Sprintf("screenshot of %s (%d bytes)", dev, len(png))
+		if shot.Display != "" {
+			label = fmt.Sprintf("screenshot of %s display %s (%d bytes)", dev, shot.Display, len(png))
+		}
 		return mcpgo.NewToolResultImage(
-			fmt.Sprintf("screenshot of %s (%d bytes)", dev, len(png)),
+			label,
 			base64.StdEncoding.EncodeToString(png),
 			"image/png",
 		), nil
@@ -581,13 +586,20 @@ func (h *Handler) handleScreenshotContext(ctx context.Context, args map[string]a
 		return toolErr("saving screenshot: %v", err)
 	}
 	width, height := pngDimensions(png)
-	return toolJSON(map[string]any{
+	out := map[string]any{
 		"device": dev,
 		"path":   abs,
 		"width":  width,
 		"height": height,
 		"bytes":  len(png),
-	})
+	}
+	if shot.Display != "" {
+		out["display"] = shot.Display
+	}
+	if len(shot.Displays) > 0 {
+		out["displays"] = shot.Displays
+	}
+	return toolJSON(out)
 }
 
 // defaultScreenshotPath returns a timestamped file path under the

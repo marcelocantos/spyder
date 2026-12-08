@@ -491,6 +491,18 @@ variants.
              params={"device": "Jevons", "path": "/path/to/YourWorld.app"})
   ```
 
+- **`fold_cycle`** — fold and unfold a foldable with an app running
+  (🎯T296): deploy `path` (or launch an installed `bundle_id`), then for
+  each of `postures` (default unfolded, folded, unfolded) set the posture,
+  screenshot the active display and check the app is still running. A
+  new pid counts as `recreated`; an app that is gone fails the run.
+  Needs a foldable Android emulator.
+
+  ```starlark
+  run_script(path="fold_cycle",
+             params={"device": "emulator-5554", "path": "/path/to/app.apk"})
+  ```
+
 - **`yw_mode_smoke`** — start a fresh game mode, optionally frame the
   camera, read the `game` slice, capture an app screenshot. Discovery
   first: it checks `app_methods(scope="app")` for `start_mode` /
@@ -623,11 +635,12 @@ Arguments below are shown in keyword-call form. A `?` suffix means optional.
 | `verify_detail(run_id, step_id?)` | One step's evidence: records, model appraisal (verdict, report, model), and every reviewed image as a data URI. Without `step_id`, the run's latest screenshot. | Images are served only from inside the run bundle. |
 | `verify_answer(run_id, gate_id, choice_id, comment?)` | Answer the in-flight `human_gate`. | Same path the dashboard gate buttons use. |
 | `verify_abort(run_id, reason?)` | Abort a verification run. | |
-| `screenshot(device, owner?, path?, inline?)` | PNG of the current screen. Default: saved under `~/.spyder/screenshots/` (or `path`), returning `{path, width, height, bytes}`; `inline=True` returns the image inline instead (🎯T114). | iOS uses go-ios's DVT `ScreenshotService`. iOS-17+ needs the bundled tunnel; iOS ≤16 uses lockdown directly and needs the Developer Disk Image mounted (`ios image auto <udid>` or open the device in Xcode once). Android uses `adb shell screencap`. Read-only; not gated by reservations — any session may screenshot any device. Pass `owner` to archive the PNG into the active run. |
+| `screenshot(device, owner?, path?, inline?, display?)` | PNG of the current screen. Default: saved under `~/.spyder/screenshots/` (or `path`), returning `{path, width, height, bytes}`; `inline=True` returns the image inline instead (🎯T114). On a device with several screens (a foldable, the iPhone Duo simulator) it captures the active screen (Android) or the primary one (simulator), adds `display` and `displays`, and `display="<id>"` picks another (🎯T296). | iOS uses go-ios's DVT `ScreenshotService`. iOS-17+ needs the bundled tunnel; iOS ≤16 uses lockdown directly and needs the Developer Disk Image mounted (`ios image auto <udid>` or open the device in Xcode once). Android uses `adb shell screencap`. Read-only; not gated by reservations — any session may screenshot any device. Pass `owner` to archive the PNG into the active run. |
 | `list_apps(device)` | Installed third-party apps. iOS returns bundle ID + name + version; Android returns bundle ID only. | |
 | `launch_app(device, bundle_id, env?)` | Foreground an arbitrary app by bundle id. Returns `{device, bundle_id, session_id?, channel_port?}` — the session fields appear when the app completes the app-channel handshake within the post-launch wait (🎯T119), so you don't need a follow-up `app_channel_list`. Optional `env` dict injects environment variables into the launched process — see "Launching with env" below. | iOS-17+ uses go-ios's `appservice.LaunchApp` (CoreDevice/RemoteXPC, needs tunnel); iOS ≤16 uses `instruments.ProcessControl` (DTX-over-lockdown, no tunnel, needs DDI mounted). Path selection automatic per device. Android uses `adb monkey -c LAUNCHER` (no env) or `am start --es KEY VALUE` (with env). |
 | `terminate_app(device, bundle_id)` | Stop an app by bundle id. | iOS: resolve PID via DVT, then kill. Android: `adb am force-stop`. |
 | `rotate(device, orientation)` | Rotate an iOS simulator or Android emulator to a named orientation. Physical iOS/Android devices return a clear error. | Orientations: `portrait`, `landscape-left`, `landscape-right`, `portrait-upside-down`. iOS uses `xcrun simctl io <udid> rotate`; Android uses `adb emu rotate` (driven N times to reach the target). |
+| `posture(device, state?, owner?)` | Report or change a foldable's posture (🎯T296). Without `state` it returns `{posture, device_state, foldable, width, height, displays}`: `posture` is `folded`, `half_open`, `unfolded` or `rear_display`, and `width`/`height` are the active display's. With `state` (`folded`, `unfolded`, `half_open`) it folds a foldable Android emulator and returns once the device state and displays have settled. | Android reads the `device_state` service and `dumpsys display`; an emulator is folded through its console (`adb emu fold`, `unfold`, `posture 2`). A physical foldable fails closed but reports its posture (also on `device_state` as `posture`). The iOS Simulator, the iPhone Duo included, has no fold control, so setting a posture there fails closed; capture each Duo screen with `screenshot(display=…)`. Make a foldable emulator with `emu_create(device_profile="pixel_fold")` (or `pixel_9_pro_fold`, `pixel_10_pro_fold`). Changing posture is reservation-gated like `rotate`. |
 | `perf_fps(device, package\|bundle_id, window_sec?, owner?)` | **Capability:** FPS over N seconds. **Android:** gfxinfo. **iOS:** fails closed → `app_perf_get` / `app_metrics_*`. | Never shell out to adb. CLI: `spyder perf-fps`. |
 | `port_forward_start(device, device_port, local_port?, owner?)` | **Capability:** host↔device TCP. **Android:** adb forward. **iOS:** go-ios usbmux (iproxy-class). `local_port=0` ephemeral. | CLI: `spyder port-forward <d> start --device-port P`. Never iproxy/adb by hand. |
 | `port_forward_stop(device, local_port, owner?)` | Remove a forward by host local port. | CLI: `spyder port-forward <d> stop --local-port P`. |

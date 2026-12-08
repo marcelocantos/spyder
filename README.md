@@ -105,7 +105,7 @@ has signatures.
 |---|---|
 | Device | `devices`, `resolve`, `device_state`, `battery_history`, `screenshot`, `list_apps`, `launch_app`, `terminate_app`, `install_app`, `uninstall_app`, `deploy_app`, `launch_player`, `stream_stats`, `is_running` |
 | Reservations / runs | `reserve`, `release`, `renew`, `reservations`, `reservation_status`, `runs_list`, `runs_show` |
-| Observe | `rotate`, `crashes`, `logs`, `log_capture_start`, `log_capture_get`, `log_capture_stop`, `log_capture_list` |
+| Observe | `rotate`, `posture`, `crashes`, `logs`, `log_capture_start`, `log_capture_get`, `log_capture_stop`, `log_capture_list` |
 | Sim leases | `sim_acquire`, `sim_release`, `sim_renew`, `sim_leases` — spyder alone boots and shuts down simulators; expired leases are reaped |
 | Sim inventory | `sim_inventory`, `sim_prune`, `sim_prune_runtimes`, `sim_claim`, `sim_unclaim` — who owns each simulator, AVD and runtime, its size and last use; dry-run-first cleanup of unowned ones |
 | Pigeon players | `pair_player`, `pair_status`, `pair_confirm`, `pairings`, `pairing_revoke` — a player bound once over pigeon plays any stream server on this daemon (🎯T93.2; [docs/streaming-data-plane-plan.md](docs/streaming-data-plane-plan.md)) |
@@ -191,6 +191,8 @@ spyder reserve iPad --ttl 600 --note "UI sweep"
 spyder reservations --json
 spyder release iPad
 spyder rotate C6F6FA50-30B5-4E4C-B7A1-8E0F5D1E1FA8 --to landscape-left
+spyder posture emulator-5554 folded                       # fold a foldable emulator; no state: report it
+spyder screenshot <duo-sim-udid> --display 3              # one screen of a two-screen device
 spyder log iPad --bundle-id com.example.app --since -2m   # filter by bundle id
 spyder log iPad --bundle-id com.example.app --since launch # everything since the last launch_app
 spyder log iPad --process MyApp --since -2m               # filter by executable name

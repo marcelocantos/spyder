@@ -122,6 +122,9 @@ type State struct {
 	// Logcat is what spyder did to an Android device's logcat buffers on
 	// its current boot (🎯T284).
 	Logcat *logcatbuf.Status `json:"logcat_buffer,omitempty"`
+	// Posture is a foldable's fold state and displays (🎯T296); absent on
+	// devices that do not fold.
+	Posture *PostureStatus `json:"posture,omitempty"`
 }
 
 // AppInfo summarises an installed third-party application.

@@ -203,7 +203,7 @@ emit(c)
 
 Policy (🎯T116): reservations gate device-state-mutating verbs ONLY
 (launch_app, terminate_app, install_app, uninstall_app, deploy_app,
-launch_player, rotate, network, perf_fps, port_forward_*, input_tap,
+launch_player, rotate, posture (setting it), network, perf_fps, port_forward_*, input_tap,
 input_swipe, input_key, input_text, ui_tap). Observational verbs
 (screenshot, record_*, logs, ui_tree, screen_secure, state
 reads) always succeed regardless of who holds the device. app_exec
@@ -271,6 +271,11 @@ record_start(device="iPad", owner="me")
 
 # rotate a sim/emu before capturing
 rotate(device="<sim-udid>", orientation="landscape-left")
+
+# fold a foldable emulator, then capture the outer screen (🎯T296);
+# posture(device=...) with no state reports it, displays included
+p = posture(device="emulator-5554", state="folded", owner="me")
+screenshot(device="emulator-5554", owner="me")   # the active display
 
 # what bandwidth does the stream need? (relay Mbit/s p50/p90/max,
 # bytes per frame; device adds the player's presented/shed fps, transit)
