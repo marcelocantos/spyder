@@ -242,6 +242,8 @@ func Run(ctx context.Context, cfg Config) error {
 		// 🎯T188: release expired simulator leases, including any left
 		// from before this restart.
 		go mcpHandler.RunSimLeaseReaper(ctx)
+		// 🎯T308: halt emulators and simulators nobody is using.
+		go mcpHandler.StartIdleHalt(ctx)
 		go mcpHandler.StartDevelopmentPolicy(ctx)
 		// 🎯T99.3: ProgressWatchdog on entity "spyder" (timeout = device-op
 		// deadline) + rate-limited self-restart after grace; dumps before exit.

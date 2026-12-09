@@ -110,6 +110,7 @@ has signatures.
 | Sim inventory | `sim_inventory`, `sim_prune`, `sim_prune_runtimes`, `sim_claim`, `sim_unclaim` — who owns each simulator, AVD and runtime, its size and last use; dry-run-first cleanup of unowned ones |
 | Pigeon players | `pair_player`, `pair_status`, `pair_confirm`, `pairings`, `pairing_revoke` — a player bound once over pigeon plays any stream server on this daemon (🎯T93.2; [docs/streaming-data-plane-plan.md](docs/streaming-data-plane-plan.md)) |
 | LAN / Wi-Fi | `lan_check`, `wifi_reconnect` — `lan_check` probes USB-attached Android devices and is not reservation-gated. `wifi_reconnect` toggles that device's Wi-Fi, is reservation-gated, and refuses iOS |
+| Idle halt | `idle_halt` — emulators and simulators nobody has used for 20 minutes are halted (🎯T308); status, keep-alives, recent halts |
 | Sim / emu | `sim_list`, `sim_create`, `sim_boot`, `sim_shutdown`, `sim_delete`, `emu_list`, `emu_create`, `emu_boot`, `emu_shutdown`, `emu_delete` |
 | Visual / record / net | `baseline_update`, `diff`, `baselines_list`, `record_start`, `record_stop`, `network` |
 | OS control | `perf_fps`, `port_forward_start`, `port_forward_stop`, `port_forward_list`, `input_tap`, `input_swipe`, `input_key`, `input_text`, `ui_tree`, `ui_tap`, `screen_secure`, `device_setting`, `system_alert`, `system_alert_tap` |
@@ -123,7 +124,7 @@ event in the catalogue fires. That catalogue, in `internal/notify/events.go`,
 is `device.connected`, `device.disconnected`, `app.connected`,
 `app.disconnected`, `reservation.acquired`, `reservation.renewed`,
 `reservation.released`, `reservation.expired`, `health.changed`,
-`power.changed`, `power.health`, `lan.reachability`, `power.stepped_in`,
+`power.changed`, `power.health`, `lan.reachability`, `power.stepped_in`, `vdev.halted`,
 `adb.server_restarted`, `verify.started`, `verify.completed`,
 `verify.waiting`, and `custom.*` for a named topic a script publishes.
 Subscriptions take exact-match filters and family wildcards
@@ -191,6 +192,8 @@ spyder reserve iPad --ttl 600 --note "UI sweep"
 spyder reservations --json
 spyder release iPad
 spyder rotate C6F6FA50-30B5-4E4C-B7A1-8E0F5D1E1FA8 --to landscape-left
+spyder idle-halt                                          # running emulators/simulators: load, last use, verdict
+spyder idle-halt keep emulator-5554 --for 2h              # keep one up while nobody drives it
 spyder posture emulator-5554 folded                       # fold a foldable emulator; no state: report it
 spyder screenshot <duo-sim-udid> --display 3              # one screen of a two-screen device
 spyder log iPad --bundle-id com.example.app --since -2m   # filter by bundle id

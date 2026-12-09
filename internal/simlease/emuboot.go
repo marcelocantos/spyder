@@ -15,10 +15,11 @@ import (
 
 // Emulator boot records (🎯T307) put an Android emulator started by
 // emu_boot in the lease book, so `sim_leases` shows who started it.
-// They are descriptive only: a boot record has no TTL, the reaper skips
-// it, and nothing here ever stops an emulator. emu_shutdown removes the
-// record, and a record whose emulator is gone is dropped when the book
-// is next listed.
+// They are descriptive only: a boot record has no TTL and the lease
+// reaper skips it. Stopping an idle emulator is the idle-halt watcher's
+// job (internal/vdevidle, 🎯T308), which reads the record to say who
+// started the emulator it halts. emu_shutdown removes the record, and a
+// record whose emulator is gone is dropped when the book is next listed.
 
 // bootRecordGrace is how long a record whose pid is unknown may go
 // without its emulator showing before it is dropped; the emulator takes a
@@ -89,6 +90,43 @@ func (m *Manager) ForgetEmulator(avd string) {
 	if changed {
 		m.mustPersistLocked()
 	}
+}
+
+// BootRecord returns the boot record for avd, if any.
+func (m *Manager) BootRecord(avd string) (Lease, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, l := range m.leases {
+		if l.Descriptive && l.AVD == avd {
+			return *l, true
+		}
+	}
+	return Lease{}, false
+}
+
+// ActiveLease returns the simulator lease (not a boot record) on udid,
+// if any.
+func (m *Manager) ActiveLease(udid string) (Lease, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, l := range m.leases {
+		if !l.Descriptive && strings.EqualFold(l.UDID, udid) {
+			return *l, true
+		}
+	}
+	return Lease{}, false
+}
+
+// ProvenanceOf returns what spyder remembers about a simulator (by UDID)
+// or AVD (by name).
+func (m *Manager) ProvenanceOf(id string) (Provenance, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, ok := m.prov[provKey(id)]
+	if !ok {
+		return Provenance{}, false
+	}
+	return *p, true
 }
 
 // pidAlive reports whether a process with pid exists.

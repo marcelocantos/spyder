@@ -1734,7 +1734,8 @@ func (h *Handler) handleEmuBoot(args map[string]any) (*mcpgo.CallToolResult, err
 
 // handleEmuBootContext starts the emulator and, when simulator leases
 // are configured, records who started it (🎯T307). The record is
-// descriptive: nothing stops the emulator because of it.
+// descriptive; the idle-halt watcher (🎯T308) reads it to say who
+// started an emulator it halts.
 func (h *Handler) handleEmuBootContext(ctx context.Context, args map[string]any) (*mcpgo.CallToolResult, error) {
 	name, err := requireString(args, "name")
 	if err != nil {

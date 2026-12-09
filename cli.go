@@ -76,6 +76,7 @@ func init() {
 		{"reservations", "spyder reservations [--json]", runReservations},
 		{"runs", "spyder runs <list|show|artefacts> [args...]", runRuns},
 		{"rotate", "spyder rotate <device> --to <orientation> [--as OWNER]", runRotate},
+		{"idle-halt", "spyder idle-halt [status | keep <device> [--for 2h] [--reason TEXT] | unkeep <device>] [--json]  (🎯T308: idle emulators and simulators)", runIdleHalt},
 		{"posture", "spyder posture <device> [folded|unfolded|half_open] [--as OWNER] [--json]  (no state: report it)", runPosture},
 		{"crashes", "spyder crashes <device> [--since RFC3339|-15m|-1h|launch] [--bundle-id ID | --process NAME] [--as OWNER] [--json]", runCrashes},
 		{"diff", "spyder diff <suite>/<case> <screenshot> [<manifest>] [--variant V] [--tolerance F] [--json]", runDiff},
@@ -1371,6 +1372,29 @@ func runPosture(args []string) {
 		}
 	}
 	dispatchAndExit(ctx, "posture", a, pf.bools["--json"], false)
+}
+
+func runIdleHalt(args []string) {
+	pf, ctx, cancel := setupCommand("idle-halt", args, []string{"--for", "--reason", "--as"}, []string{"--json"}, clitimeout.DefaultRead)
+	defer cancel()
+	a := map[string]any{}
+	switch {
+	case len(pf.positional) == 0 || (len(pf.positional) == 1 && pf.positional[0] == "status"):
+	case len(pf.positional) == 2 && (pf.positional[0] == "keep" || pf.positional[0] == "unkeep"):
+		a["action"], a["device"] = pf.positional[0], pf.positional[1]
+		if pf.positional[0] == "keep" {
+			if v := pf.flags["--for"]; v != "" {
+				a["for"] = v
+			}
+			if v := pf.flags["--reason"]; v != "" {
+				a["reason"] = v
+			}
+			a["owner"] = deriveOwner(pf.flags["--as"])
+		}
+	default:
+		cliexit.Errorf(cliexit.ExitUsage, "idle-halt: expected status, keep <device> or unkeep <device>\n%s", lookupCLI("idle-halt").usage)
+	}
+	dispatchAndExit(ctx, "idle_halt", a, true, false)
 }
 
 func runCrashes(args []string) {

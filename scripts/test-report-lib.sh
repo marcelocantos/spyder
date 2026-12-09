@@ -78,7 +78,7 @@ apply_classification() {
 
 emit_go_unit() {
   local cmd tmp started duration result
-  cmd="env -u SPYDER_LIVE_UDID -u SPYDER_LIVE_UDIDS -u SPYDER_LIVE_BUNDLE_ID -u SPYDER_LIVE_WEDGE -u SPYDER_LIVE_ANDROID_SERIAL -u SPYDER_LIVE_WIFI_RECONNECT -u SPYDER_LIVE_APPRAISE_DEVICE -u SPYDER_LIVE_FOLD_SERIAL -u SPYDER_LIVE_DUO_UDID -u SPYDER_LIVE_AVD_IMAGE go test -json $DEFAULT_TIMEOUT $GO_TEST_FLAGS ./... github.com/danielpaulus/go-ios/ios/installationproxy"
+  cmd="env -u SPYDER_LIVE_UDID -u SPYDER_LIVE_UDIDS -u SPYDER_LIVE_BUNDLE_ID -u SPYDER_LIVE_WEDGE -u SPYDER_LIVE_ANDROID_SERIAL -u SPYDER_LIVE_WIFI_RECONNECT -u SPYDER_LIVE_APPRAISE_DEVICE -u SPYDER_LIVE_FOLD_SERIAL -u SPYDER_LIVE_DUO_UDID -u SPYDER_LIVE_AVD_IMAGE -u SPYDER_LIVE_IDLE_AVD -u SPYDER_LIVE_IDLE_SIM_TYPE -u SPYDER_LIVE_IDLE_SIM_RUNTIME go test -json $DEFAULT_TIMEOUT $GO_TEST_FLAGS ./... github.com/danielpaulus/go-ios/ios/installationproxy"
   tmp=$(mktemp)
   echo "── test-report: running go-unit ──"
   started=$(date +%s)

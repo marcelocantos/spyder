@@ -383,6 +383,7 @@ var cliVerbOf = map[string]string{
 	"net":             "network",
 	"perf-fps":        "perf_fps",
 	"posture":         "posture",
+	"idle-halt":       "idle_halt",
 	"release":         "release",
 	"renew":           "renew",
 	"reservations":    "reservations",

@@ -85,6 +85,7 @@ func (h *Handler) deviceIDForRef(ref string) string {
 // It marks the named device as in use and refuses app launches on a
 // device held for recharge.
 func (h *Handler) beforeVerb(name string, args map[string]any) *mcpgo.CallToolResult {
+	h.noteVdevUse(name, args)
 	dev := deviceArg(args)
 	if dev == "" {
 		return nil

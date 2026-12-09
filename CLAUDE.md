@@ -263,6 +263,13 @@ repo root is the attestation:
   13. `live-duo` — `TestDuoDisplays_Live` in `./internal/mcp/`, gated
       on `SPYDER_LIVE_DUO_UDID` (a booted iPhone Duo simulator). It
       screenshots both screens and checks that posture fails closed.
+  14. `live-idle` — `TestIdleHalt_Live` in `./internal/mcp/`, gated on
+      `SPYDER_LIVE_IDLE_AVD` (an AVD that is not running) and
+      `SPYDER_LIVE_IDLE_SIM_TYPE` (a simctl device type; optional
+      `SPYDER_LIVE_IDLE_SIM_RUNTIME`). It boots the emulator and two
+      throwaway simulators, leaves them idle, and checks that the idle-halt
+      watcher (🎯T308) halts the emulator and one simulator and leaves the
+      simulator with a keep-alive booted. Run it outside the lab pool.
 - A skipped suite yields `overall: partial`. A failed suite yields
   `overall: fail`. `overall: pass` means every suite passed.
 - `make pre-release` runs `scripts/check-test-report-fresh.sh`. The

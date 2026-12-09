@@ -41,6 +41,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/selector"
 	"github.com/marcelocantos/spyder/internal/simlease"
 	"github.com/marcelocantos/spyder/internal/usbspeed"
+	"github.com/marcelocantos/spyder/internal/vdevidle"
 	"github.com/marcelocantos/spyder/internal/verify"
 )
 
@@ -124,6 +125,10 @@ type Handler struct {
 	// launched is the idle policy's record of apps spyder launched
 	// (🎯T194.2). In memory unless the daemon sets a path.
 	launched *launchRegistry
+	// vdevUse is the last verb naming each device, and idleHalt the
+	// watcher that halts idle emulators and simulators (🎯T308).
+	vdevUse  vdevUse
+	idleHalt *vdevidle.Watcher
 	// artifacts is the build each app was last installed from (🎯T234).
 	artifacts artifactRecord
 
@@ -994,6 +999,7 @@ func (h *Handler) toolHandlers() map[string]toolFunc {
 		"runs_show":          h.handleRunsShow,
 		"rotate":             h.handleRotate,
 		"posture":            h.handlePosture,
+		"idle_halt":          h.handleIdleHalt,
 		"crashes":            h.handleCrashes,
 		// --- simulator tools ---
 		"sim_list":     h.handleSimList,
@@ -1507,6 +1513,15 @@ func allBaseDefinitions() []mcpgo.Tool {
 			mcpgo.WithString("owner",
 				mcpgo.Description("Reservation owner to authenticate as (optional; required to change posture if the device is reserved)"),
 			),
+		),
+
+		mcpgo.NewTool("idle_halt",
+			mcpgo.WithDescription("Idle halt (🎯T308): spyder halts an emulator or simulator that nobody has used for 20 minutes (10 under host CPU or memory pressure; SPYDER_IDLE_HALT_AFTER overrides) while it still uses 0.05 cores or 512 MB. Use is a verb naming it, a reservation, a simulator lease, emu_boot, a cv job holding the lab pool, another process naming it (xcodebuild, adb -s, flutter run), or Simulator, Xcode, Android Studio or the emulator window frontmost while the keyboard or mouse is in use. A running app is not use. Template-pool devices and keep-alives are exempt. Each halt is logged, published as vdev.halted with who started the device, and appended to ~/.spyder/idle-halts.jsonl. action=status (default) lists each running emulator and simulator with CPU, memory, last use, idle time and verdict, the keep-alives and recent halts; action=keep sets a keep-alive on device (for=2h, default forever); action=unkeep drops it."),
+			mcpgo.WithString("action", mcpgo.Description("status (default), keep or unkeep")),
+			mcpgo.WithString("device", mcpgo.Description("For keep/unkeep: emulator serial, AVD name, simulator UDID or simulator name")),
+			mcpgo.WithString("for", mcpgo.Description("For keep: how long (Go duration such as 2h) or forever (default)")),
+			mcpgo.WithString("reason", mcpgo.Description("For keep: why, shown in status")),
+			mcpgo.WithString("owner", mcpgo.Description("For keep: who set it")),
 		),
 
 		// ---- Android OS control (🎯T111) — no direct adb for callers ------

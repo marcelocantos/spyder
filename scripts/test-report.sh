@@ -181,6 +181,17 @@ else
   run_suite_skipped live-duo "set SPYDER_LIVE_DUO_UDID=<booted iPhone Duo simulator> to run"
 fi
 
+# ── Tier 3: idle halt (🎯T308) ───────────────────────────────────────────────
+# live-idle boots an emulator (SPYDER_LIVE_IDLE_AVD, an AVD that is not
+# running) and two throwaway simulators (SPYDER_LIVE_IDLE_SIM_TYPE, optional
+# SPYDER_LIVE_IDLE_SIM_RUNTIME), leaves them idle, and checks that the watcher
+# halts the emulator and one simulator while a keep-alive keeps the other up.
+if [[ -n "${SPYDER_LIVE_IDLE_AVD:-}" && -n "${SPYDER_LIVE_IDLE_SIM_TYPE:-}" ]]; then
+  run_suite live-idle "go test -timeout 15m $GO_TEST_FLAGS -count=1 -run '^TestIdleHalt_Live$' ./internal/mcp/"
+else
+  run_suite_skipped live-idle "set SPYDER_LIVE_IDLE_AVD=<avd> and SPYDER_LIVE_IDLE_SIM_TYPE=<device type> to run"
+fi
+
 # ── Compose overall ──────────────────────────────────────────────────────────
 # pass   = every suite passed
 # partial = at least one suite skipped, none failed

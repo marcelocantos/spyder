@@ -682,7 +682,7 @@ Arguments below are shown in keyword-call form. A `?` suffix means optional.
 | `sim_prune(unowned=True, idle_days=7, dry_run=True, owner?)` | List, or with `dry_run=False` and `owner` delete, unowned shut-down simulators and AVDs idle more than `idle_days`. | Never touches booted, leased, claimed or pool devices. Deletions logged to `~/.spyder/sim-prune.jsonl`. |
 | `sim_prune_runtimes(dry_run=True, owner?, include_newest=False)` | List or delete iOS runtimes and Android system images nothing uses. | Keeps the newest image per platform unless `include_newest`. |
 | `sim_claim(id, owner, project?, note?)` / `sim_unclaim(id, owner)` | Mark a hand-made simulator or AVD as someone's, so it is never reused or pruned. | |
-| `sim_leases()` | Leases (each with `requester` {pid, t3_thread_id, name} and, for Android emulators, `avd`/`pid`; omitted when unknown), plus booted simulators with no lease (`unleased_booted`, with `uptime_s`). | Unleased simulators are reported, never shut down. |
+| `sim_leases()` | Leases (each with `requester` {pid, t3_thread_id, name} and, for Android emulators, `avd`/`pid`; omitted when unknown), plus booted simulators with no lease (`unleased_booted`, with `uptime_s`). | The lease reaper leaves unleased simulators alone; idle halt shuts down idle ones. |
 | `sim_list(state?)` | List all iOS simulators (UDID, name, state, runtime). Booted sims appear in `devices`. | `state` filter: `Booted`, `Shutdown`, etc. |
 | `sim_create(name, device_type_id, runtime_id)` | Create a new iOS simulator; returns its UDID. | IDs from `xcrun simctl list devicetypes/runtimes --json`. |
 | `sim_boot(udid)` | Boot an iOS simulator by UDID. | Sim appears in `devices` once booted. |
@@ -690,7 +690,8 @@ Arguments below are shown in keyword-call form. A `?` suffix means optional.
 | `sim_delete(udid)` | Delete an iOS simulator by UDID (must be shut down first). | Irreversible. |
 | `emu_list()` | List all Android Virtual Devices (name, path, target, ABI). Booted emus appear in `devices`. | Read-only. |
 | `emu_create(name, system_image, device_profile)` | Create a new Android AVD. | System image must be pre-installed. |
-| `emu_boot(name, owner?, project?)` | Start an Android emulator (headless). Appears in `devices` once fully booted (~30–90 s). | Returns once the process is launched. Records a descriptive row in `sim_leases` (avd, pid, requester); it never causes a shutdown. `emu_shutdown` removes it. |
+| `emu_boot(name, owner?, project?)` | Start an Android emulator (headless). Appears in `devices` once fully booted (~30–90 s). | Returns once the process is launched. Records a descriptive row in `sim_leases` (avd, pid, requester). The emulator is halted after 20 idle minutes (see "Idle halt"); `idle_halt(action="keep")` prevents that. `emu_shutdown` removes the row. |
+| `idle_halt(action?, device?, for?, reason?, owner?)` | Idle halt status (🎯T308): each running emulator and simulator with CPU, memory, last use, idle time and verdict, keep-alives and recent halts. `action="keep"` sets a keep-alive on `device` (`for` a duration, default forever); `action="unkeep"` drops it. | See "Idle halt". |
 | `emu_shutdown(serial)` | Shut down an Android emulator by serial (e.g. `emulator-5554`). | Sends `adb emu kill`. |
 | `emu_delete(name)` | Delete an AVD by name. | Irreversible. |
 | `pool_list()` | Current pool state for all templates (available/running/reserved counts per template). | Read-only. Pool must be configured via `~/.spyder/pool.yaml`. |
@@ -1481,8 +1482,10 @@ spyder sim leases --json
   `booted`, `requester` as above, and `pid`, the emulator's qemu process
   (the launcher's pid until qemu shows). It is `descriptive: true`: it has
   no TTL (`ttl_s` 0, zero `expires_at`), the reaper skips it, and
-  `sim_renew`/`sim_release` refuse it. **Spyder never stops an emulator
-  because of it.** `emu_shutdown` removes the record, and a record whose
+  `sim_renew`/`sim_release` refuse it. The lease reaper never stops an
+  emulator because of it; the idle-halt watcher (below) stops one nobody
+  is using and names this record's requester when it does.
+  `emu_shutdown` removes the record, and a record whose
   emulator process has gone is dropped the next time `sim_leases` runs.
 
   ```json
@@ -1490,9 +1493,10 @@ spyder sim leases --json
    "owner": "agent", "action": "booted", "descriptive": true,
    "requester": {"pid": 4242, "t3_thread_id": "thread-xyz", "name": "claude"}}
   ```
-- **Unleased simulators are never touched.** `sim_leases()` lists booted
-  simulators spyder does not lease, with how long each has been up, so
-  strays can be found. Shutting them down is the owner's call.
+- **Unleased simulators.** `sim_leases()` lists booted simulators spyder
+  does not lease, with how long each has been up. The lease reaper does
+  not touch them; the idle-halt watcher (see "Idle halt") shuts down one
+  nobody is using.
 - **Using a leased UDID**: a leased or booted simulator's UDID routes to
   spyder's simctl adapter, so `devices`, `ensure_session`, `launch_app`,
   `is_running`, `install_app` (simulator `.app` builds, not `.ipa`),
@@ -2022,6 +2026,48 @@ It never sends sleep, power or lock input.
 - **Events.** `power.changed` (trend state), `power.health`
   (`power_health` changes), `power.stepped_in` (what was stopped and why)
   and `adb.server_restarted`.
+
+### Idle halt (🎯T308)
+
+spyder halts Android emulators and iOS simulators that nobody is using
+but that still use the host. Once a minute it finds every running
+emulator (a `qemu-system` process started with `-avd`) and simulator (a
+`launchd_sim` process), however it was started, and measures its process
+tree's CPU and resident memory.
+
+- **Use.** Any of these counts: a verb naming the device (`device`,
+  `serial` or `udid` argument; `emu_*`/`sim_*` `name`), a reservation on
+  it, `emu_boot`, a cv job holding the `lab` pool, another process whose
+  command line names its serial, UDID or AVD (`xcodebuild -destination
+  id=…`, `adb -s emulator-5554 …`, `flutter run -d …`), and the owner
+  looking at it: Simulator or Xcode (simulators), Android Studio or an
+  emulator window (emulators) frontmost while the keyboard or mouse was
+  used in the last 5 minutes. An app running on the device is not use: a
+  headless emulator running a game nobody drives is idle.
+- **Halt.** A device with no use for 20 minutes (10 while loadmon reports
+  host CPU or memory at 85% or more) that still uses 0.05 cores or 512 MB
+  is halted: `adb emu kill` (SIGTERM to qemu if that fails) for an
+  emulator, `simctl shutdown` for a simulator. A failed halt is retried
+  after another idle period.
+- **Exempt.** A simulator under a `sim_acquire` lease (its expiry ends
+  it), template-pool devices (`spyder-pool-*`, which the pool's linger
+  timer manages), and keep-alives: `idle_halt(action="keep",
+  device=…, for="2h", reason=…)` (default forever), dropped with
+  `action="unkeep"`. CLI: `spyder idle-halt keep <device> [--for 2h]`.
+  Keep-alives live in `~/.spyder/idle-keep.json`.
+- **Record.** Each halt is logged, published as `vdev.halted` (kind,
+  reason, idle time, last use, CPU, memory, host pressure and who started
+  the device, from its `emu_boot` record or simulator lease history), and
+  appended to `~/.spyder/idle-halts.jsonl`.
+- **Status.** `idle_halt()` (CLI `spyder idle-halt`) lists each running
+  emulator and simulator with `cpu_cores`, `rss_mb`, `last_use`,
+  `last_use_by`, `idle_for` and `verdict` (`in_use`, `idle` with
+  `halt_after`, `light`, `exempt: …`, `halt_failed`), plus keep-alives
+  and recent halts.
+- **Daemon settings.** `SPYDER_IDLE_HALT=off` records but never halts;
+  `SPYDER_IDLE_HALT_AFTER=45m` changes the idle limit;
+  `SPYDER_LOADMON_URL` points at loadmon (default
+  `http://127.0.0.1:18746`).
 
 **adb server.** spyder watches the host adb server and restarts it when
 it goes away. Unity kills it when an editor or batch build exits. The

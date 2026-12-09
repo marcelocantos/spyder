@@ -10,8 +10,9 @@
 // A lease expires unless renewed (explicitly or by device activity);
 // the reaper releases expired leases the same way. Lease records live
 // in a JSON file so the reaper picks up where it left off after a
-// daemon restart. Booted simulators with no lease are reported but
-// never touched: the owner boots simulators by hand too.
+// daemon restart. The lease book never touches a booted simulator it
+// holds no lease for; the idle-halt watcher (internal/vdevidle, 🎯T308)
+// shuts down one that nobody is using.
 package simlease
 
 import (
@@ -90,8 +91,8 @@ type Lease struct {
 	ExpiresAt  time.Time `json:"expires_at"`
 	// Descriptive marks an emulator boot record (🎯T307): it says who
 	// started an AVD and holds nothing. It has no TTL, never expires, and
-	// is never reaped, renewed or released. Spyder will not shut an
-	// emulator down on its account.
+	// is never reaped, renewed or released. The idle-halt watcher
+	// (🎯T308), not the lease book, stops an emulator nobody uses.
 	Descriptive bool `json:"descriptive,omitempty"`
 	// Pending is true while Acquire is still creating or booting. A
 	// pending lease found on disk at startup is from a daemon that died
