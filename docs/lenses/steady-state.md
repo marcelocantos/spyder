@@ -4,8 +4,9 @@ Date: 2026-12-09. Lens: steady-state, version 1. Product kind: daemon
 (HTTP MCP, REST, dashboard, and a supervised iOS tunnel). The lens
 applies: the installed process runs all day.
 
-Mode: analysis and measurement only. No product code changed. No
-targets filed. Intake files them from the proposals below.
+Mode: analysis and measurement only. No product code changed. Intake
+checked the claims against this commit and filed the targets. See
+Filed.
 
 ## Baseline
 
@@ -238,16 +239,26 @@ The battery sampler lists again once a minute
 (`internal/battery/battery.go:20`, `internal/mcp/battery.go:166`).
 `devicesTTL` of 1.5 seconds applies to the HTTP `devices` handler
 only (`internal/mcp/tools.go:258`). The dashboard's 5-second refresh
-calls `app_channel_list`, not `devices` (`internal/dashboard/index.html:1851`).
+calls `app_channel_list`, not `devices`
+(`internal/dashboard/index.html:421`, interval at `:1851`).
+
+The per-device lists do not join the tick's census. `TickAgents`
+waits for its `List` to finish, then calls `Tick` one device at a
+time, and `tethered` is the first thing `Probe` does. Each
+`IOS.List` therefore starts after the previous census has closed
+its singleflight (`internal/device/ios.go:601`). `List`'s own
+comment says a caller that arrives after a census finished starts
+a fresh one. The supervisor's probe is `AutomationHost.Probe`
+(`internal/mcp/agent_control.go:37`).
 
 Measured: 201 censuses in 1,844 seconds, 392 per hour, 6.5 per minute.
 A 30-second tick that lists once, plus one extra list per attached
 phone inside `Probe`, plus the battery list, is 7 lists a minute for
-two phones: 420 an hour before singleflight. 392 is that schedule
-with the overlap collapsed. One phone would be about 180 an hour and
-does not fit; three phones would be about 540 and would need a much
-larger collapse. The device count is that inference. Inventory was
-not read.
+two phones: 420 an hour. Those per-device lists are not eligible for
+singleflight. The 28-an-hour gap down to 392 is overlap between
+loops, or the two-phone inference being approximate. One phone would
+be about 180 an hour and does not fit; three phones would be about
+540. The device count is that inference. Inventory was not read.
 
 `Probe` also runs `xcrun devicectl device info lockState` per device
 per tick (`internal/device/ios_agent.go:464`). That exec logs nothing,
@@ -310,7 +321,8 @@ plus an in-process usbmux list (`internal/wedge/monitor.go:28`,
 `internal/wedge/parity.go:33`). Host Wi-Fi, also every 30 seconds,
 calls `wedge.IsWedged` again and runs `networksetup` with
 `exec.Command` and no timeout (`internal/hostwifi/monitor.go:18`,
-`:45`, `internal/hostwifi/status.go:30`). The poll saw 18 `ioreg`
+`UsbWedged` at `:45` and `IsWedged` at `:46`,
+`internal/hostwifi/status.go:30`, `:36`, and `:51`). The poll saw 18 `ioreg`
 and 8 `networksetup` processes, a lower bound, and did not price
 them. Usbmux cannot notify the kernel's IOUSB count, so the wedge
 poll itself is the right shape. The second `ioreg` and the missing
@@ -319,12 +331,18 @@ returns promptly. Share of the 216 CPU-seconds per hour: unmeasured.
 
 ## Proposed targets
 
-Proposed, not filed. Each one is a desired state. The ratchet is
-first; the others depend on it. `make test` (`Makefile:109`) is
-`go test ./...` plus the Darwin wire checks and is the wrong place
-for a soak. `make bullseye` (`Makefile:142`) and `make pre-release`
-(`Makefile:168`) are the slow checks this repo already has. There is
-no hosted CI.
+Each one is a desired state. The ratchet is first; the others depend
+on it. Intake filed them; the classifications below are the ones
+intake used after reading the source. Finding 2 is verified and has
+no target of its own: sharing one Android list across the battery
+tick, the LAN probe, and the logcat-buffer tick would change how
+devices are probed, and this pass named no bound for that. The
+1,400-an-hour `adb` figure stays evidence on the ratchet. It is not
+a hermetic bound. `make test` (`Makefile:109`) is
+`go test ./...` plus the Darwin wire checks and the pigeon relay
+test, and is the wrong place for a soak. `make bullseye`
+(`Makefile:142`) and `make pre-release` (`Makefile:168`) are the
+slow checks this repo already has. There is no hosted CI.
 
 ### Ratchet — soak band and a separate slope job
 
@@ -336,10 +354,12 @@ From this single window, the 10-minute own-CPU band is 31.8–33.6
 CPU-seconds per hour (median 32.4, 42 windows). One-minute own-CPU
 readings ran 27.0–37.5 (median 33.2, standard deviation 2.1). Idle
 wakeups were 0.0 on all 31 samples of `top -l 2 -s 30`. A 10-minute
-assertion that uses a single minute will false-fail; the 10-minute
-window is the tolerance. The census log line ran at 392 per hour, and
-the `adb` poll lower bound ran at 1,400 per hour. Those rates are
-part of the band only while the same devices are attached. A hermetic
+assertion that uses a single minute will false-fail. One window is
+not a tolerance: the locked band stays at least this wide until ten
+runs, including some under load, or until a quantity is shown not to
+move with load. The census log line ran at 392 per hour, and the
+`adb` poll lower bound ran at 1,400 per hour. Those rates move with
+the devices attached, so they are not hermetic bounds. A hermetic
 soak has to stub `devicectl` and `adb`, or the gate follows whatever
 this Mac has plugged in.
 
@@ -359,14 +379,19 @@ that still sees that.
 
 ### One iOS census per agent tick
 
-Mechanical. `TickAgents` already holds the list. `Probe` should take
-the tethered bit from that list instead of calling `List` again.
-Desired state: one `devicectl list` per 30-second agent tick, shared
-by every device on that tick, plus the battery tick's own list.
-User-visible device set is the census just taken. Evidence: 392
-censuses per hour against about 180 from the outer tick plus battery
-alone. The test that pins the limit is a tick with two devices and
-one `devicectl` invocation.
+Design. Owner decision required. The source does list twice: the
+tick's census, then one more per device, and those calls do not
+join. Reusing the tick's list would serve a finished census.
+`IOS.List` refuses that (`internal/device/ios.go:604`), and 🎯T170
+achieved the same refusal. `TickAgents` already holds the list.
+`Probe` would take the tethered bit from that list instead of
+calling `List` again. Desired state, if the owner wants it: one
+`devicectl list` per 30-second agent tick, shared by every device
+on that tick, plus the battery tick's own list. User-visible device
+set is the census just taken. Evidence: 392 censuses per hour
+against about 180 from the outer tick plus battery alone. The test
+that pins the limit is a tick with two devices and one `devicectl`
+invocation, and a later caller that still gets a fresh census.
 
 ### No devicectl while nothing is supervised
 
@@ -390,17 +415,23 @@ on `GetDevice`. Trade-off: a longer `cacheTTL` (`session.go:47`)
 delays that surface. The test that pins the limit is an unplug during
 the cache window and a caller that observes the drop by the bound.
 
-### One ioreg, and a deadline on networksetup
+### A deadline on networksetup
 
-Mechanical. Host Wi-Fi should use the wedge monitor's last `IsWedged`
-result instead of execing `ioreg` again, and each `networksetup` in
-`status.go` should run under a context deadline. Desired state: one
-`ioreg` per 30 seconds from the wedge monitor, and a `networksetup`
-that does not run without a deadline. Behaviour is the same when the
-command returns promptly. Share of CPU was not measured (the poll
-cannot price a sub-0.5-second exec). The test that pins the limit is
-a `networksetup` that never exits and a monitor that continues to
-tick.
+Mechanical. Each `networksetup` in `status.go` (`:30`, `:36`, `:51`)
+runs under a context deadline. When the command returns promptly,
+`ReadStatus` is unchanged. The test that pins the limit is a
+`networksetup` that never exits and a monitor that continues to
+tick. Share of CPU was not measured. This does not change how
+devices are supervised, leased, or probed.
+
+### One ioreg
+
+Design. Owner decision required. Host Wi-Fi would use the wedge
+monitor's last `IsWedged` result instead of execing `ioreg` again.
+Desired state, if the owner wants it: one `ioreg` per 30 seconds,
+from the wedge monitor. The wedge bit host Wi-Fi sees can be as old
+as one wedge poll. The wedge monitor's own poll stays. 🎯T274,
+🎯T277, and 🎯T281 stay the episode-machine targets.
 
 ### Footprint slope after warmup
 
@@ -423,7 +454,10 @@ that is not an expired or pending lease. Trade-off: reaping an
 emulator a person started outside a lease would kill their session.
 The test that pins the limit is a lease that expires and an emulator
 that is gone, and an emulator spyder did not launch that is still
-running.
+running. 🎯T190 already says an unleased running emulator is
+reported, never stopped. This does not open a second lease system.
+It asks whether a qemu this daemon spawned, and which is not on
+that book, is an exception.
 
 ## Not findings
 
@@ -487,5 +521,38 @@ finding; the paths are not copied here. `player/` was not read.
 ## Skipped
 
 No second spyder, no device tool, no adb, no simulator, no lab pool,
-by the brief for this pass. The daemon was not restarted. `bullseye.yaml`
-was not edited.
+by the brief for this pass. The daemon was not restarted. The
+measurement pass did not edit `bullseye.yaml`. Intake filed the
+targets below.
+
+## Filed
+
+Ratchet 🎯T299. Each candidate depends on it. The locked band is not
+tighter than this single window until ten runs, including some under
+load, or until a quantity is shown not to move with load. Census
+lines per hour and `adb` children per hour are not hermetic bounds.
+
+Mechanical: 🎯T303, a context deadline on every `networksetup` in
+`internal/hostwifi/status.go`.
+
+Design, each one owner decision required. Anything that changes how
+devices are supervised, leased, or probed is in this list:
+
+- 🎯T300 one iOS census per agent tick. The double list is in the
+  source. Reusing it changes what `Probe` reads, which 🎯T170
+  refused for a finished census.
+- 🎯T301 no `devicectl` for a phone with no owner and no runner.
+- 🎯T304 `cacheTTL` longer than 60 seconds only inside a bound the
+  owner picks. Handshake bytes stay. Not tagged security: spyder's
+  stream and pigeon framing are a separate queue, and this target
+  does not touch them.
+- 🎯T305 host Wi-Fi reuses the wedge monitor's last `IsWedged`, so
+  `ioreg` runs once per 30 seconds.
+- 🎯T302 footprint slope much tighter than 8.4 MB per hour, after a
+  cause is named. No patch until then.
+- 🎯T306 a daemon-launched emulator is a lease the reaper can
+  release, or it is not still a child. 🎯T190's "unleased, never
+  stopped" stands unless the owner says this qemu is an exception.
+
+Not filed: the three Android list loops (finding 2). No target
+changes the wire framing, so none is tagged security.
