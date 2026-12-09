@@ -1,13 +1,13 @@
 {
   "schema_version": 2,
-  "generated_at": "2026-12-09T10:53:39Z",
-  "head_sha": "020577b576df6dacbea49678543e655a2eae1583",
+  "generated_at": "2026-12-09T19:59:55Z",
+  "head_sha": "dd2377be953318974e97f2934c69f6eb468a2629",
   "host": "colossus",
   "suites": [
     {
       "name": "go-unit",
-      "cmd": "env -u SPYDER_LIVE_UDID -u SPYDER_LIVE_UDIDS -u SPYDER_LIVE_BUNDLE_ID -u SPYDER_LIVE_WEDGE -u SPYDER_LIVE_ANDROID_SERIAL -u SPYDER_LIVE_WIFI_RECONNECT -u SPYDER_LIVE_APPRAISE_DEVICE -u SPYDER_LIVE_FOLD_SERIAL -u SPYDER_LIVE_DUO_UDID -u SPYDER_LIVE_AVD_IMAGE go test -json -timeout 2m  ./... github.com/danielpaulus/go-ios/ios/installationproxy",
-      "duration_s": 83,
+      "cmd": "env -u SPYDER_LIVE_UDID -u SPYDER_LIVE_UDIDS -u SPYDER_LIVE_BUNDLE_ID -u SPYDER_LIVE_WEDGE -u SPYDER_LIVE_ANDROID_SERIAL -u SPYDER_LIVE_WIFI_RECONNECT -u SPYDER_LIVE_APPRAISE_DEVICE -u SPYDER_LIVE_FOLD_SERIAL -u SPYDER_LIVE_DUO_UDID -u SPYDER_LIVE_AVD_IMAGE -u SPYDER_LIVE_IDLE_AVD -u SPYDER_LIVE_IDLE_SIM_TYPE -u SPYDER_LIVE_IDLE_SIM_RUNTIME go test -json -timeout 2m  ./... github.com/danielpaulus/go-ios/ios/installationproxy",
+      "duration_s": 9,
       "status": "pass"
     },
     {
@@ -25,13 +25,13 @@
     {
       "name": "govulncheck",
       "cmd": "GOWORK=off govulncheck ./...",
-      "duration_s": 3,
+      "duration_s": 10,
       "status": "pass"
     },
     {
       "name": "player-wire",
       "cmd": "make check-wire && ./scripts/check-wire-ge-test.sh",
-      "duration_s": 16,
+      "duration_s": 20,
       "status": "pass"
     },
     {
@@ -73,6 +73,12 @@
       "name": "live-duo",
       "status": "skipped",
       "reason": "set SPYDER_LIVE_DUO_UDID=<booted iPhone Duo simulator> to run"
+    },
+    {
+      "name": "live-idle",
+      "cmd": "go test -timeout 15m  -count=1 -run '^TestIdleHalt_Live$' ./internal/mcp/",
+      "duration_s": 158,
+      "status": "pass"
     }
   ],
   "overall": "partial"
