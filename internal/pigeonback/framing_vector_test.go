@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -19,9 +20,12 @@ import (
 
 type framingCase struct {
 	name string
-	max  int
-	msg  []byte
-	frag [][]byte
+	// recvOnly cases are fed to the receiver only. The sender is not
+	// asked to produce their fragments, so they have no max line.
+	recvOnly bool
+	max      int
+	msg      []byte
+	frag     [][]byte
 }
 
 type framingVector struct {
@@ -54,7 +58,7 @@ func parseFramingVector(text string) (framingVector, error) {
 		if cur == nil {
 			return nil
 		}
-		if cur.max < 0 || cur.msg == nil || len(cur.frag) == 0 {
+		if cur.msg == nil || len(cur.frag) == 0 || (cur.max < 0) != cur.recvOnly {
 			return fmt.Errorf("case %q is incomplete", cur.name)
 		}
 		for _, prev := range v.cases {
@@ -121,17 +125,20 @@ func parseFramingVector(text string) (framingVector, error) {
 			default:
 				return framingVector{}, fmt.Errorf("%s: unknown const %q", where, name)
 			}
-		case "case":
+		case "case", "recv":
 			if err := finish(); err != nil {
 				return framingVector{}, fmt.Errorf("%s: %w", where, err)
 			}
 			if rest == "" || strings.Contains(rest, " ") {
-				return framingVector{}, fmt.Errorf("%s: case needs one name", where)
+				return framingVector{}, fmt.Errorf("%s: %s needs one name", where, key)
 			}
-			cur = &framingCase{name: rest, max: -1}
+			cur = &framingCase{name: rest, recvOnly: key == "recv", max: -1}
 		case "max":
 			if cur == nil {
 				return framingVector{}, fmt.Errorf("%s: max outside a case", where)
+			}
+			if cur.recvOnly {
+				return framingVector{}, fmt.Errorf("%s: max in a recv case", where)
 			}
 			if cur.max >= 0 {
 				return framingVector{}, fmt.Errorf("%s: duplicate max", where)
@@ -196,21 +203,23 @@ func TestFramingVector(t *testing.T) {
 		t.Fatalf("MaxWireMessage = %d, vector has %d", MaxWireMessage, v.maxMessage)
 	}
 	for _, c := range v.cases {
-		var got [][]byte
-		err := SendFragmented(func(b []byte) error {
-			got = append(got, bytes.Clone(b))
-			return nil
-		}, c.msg, c.max)
-		if err != nil {
-			t.Fatalf("case %s: send: %v", c.name, err)
-		}
-		if len(got) != len(c.frag) {
-			t.Fatalf("case %s: %d fragments, vector has %d", c.name, len(got), len(c.frag))
-		}
-		for i := range c.frag {
-			if !bytes.Equal(got[i], c.frag[i]) {
-				t.Fatalf("case %s fragment %d: framer %s, vector %s",
-					c.name, i, hex.EncodeToString(got[i]), hex.EncodeToString(c.frag[i]))
+		if !c.recvOnly {
+			var got [][]byte
+			err := SendFragmented(func(b []byte) error {
+				got = append(got, bytes.Clone(b))
+				return nil
+			}, c.msg, c.max)
+			if err != nil {
+				t.Fatalf("case %s: send: %v", c.name, err)
+			}
+			if len(got) != len(c.frag) {
+				t.Fatalf("case %s: %d fragments, vector has %d", c.name, len(got), len(c.frag))
+			}
+			for i := range c.frag {
+				if !bytes.Equal(got[i], c.frag[i]) {
+					t.Fatalf("case %s fragment %d: framer %s, vector %s",
+						c.name, i, hex.EncodeToString(got[i]), hex.EncodeToString(c.frag[i]))
+				}
 			}
 		}
 		n := 0
@@ -231,5 +240,54 @@ func TestFramingVector(t *testing.T) {
 			t.Fatalf("case %s: reassembled %s, vector message %s",
 				c.name, hex.EncodeToString(msg), hex.EncodeToString(c.msg))
 		}
+	}
+}
+
+// TestRecvFragmentedRefusals covers what the receiver refuses. No vector
+// line can carry a 16 MiB message, so the fragments are built from the
+// constants the vector pins. player/tools/check-pigeon-framing makes the
+// same checks against the C++ framer.
+func TestRecvFragmentedRefusals(t *testing.T) {
+	// feed returns a recv that hands out frags in order.
+	feed := func(frags [][]byte) func(context.Context) ([]byte, error) {
+		n := 0
+		return func(context.Context) ([]byte, error) {
+			if n >= len(frags) {
+				return nil, fmt.Errorf("framer read past the last fragment")
+			}
+			n++
+			return frags[n-1], nil
+		}
+	}
+
+	_, err := RecvFragmented(context.Background(), feed([][]byte{{0x00, 0x5a}, {}}))
+	if !errors.Is(err, ErrFraming) {
+		t.Fatalf("a fragment with no flags byte: %v, want ErrFraming", err)
+	}
+
+	// Fill to just under the cap with the largest non-final fragments.
+	full := make([]byte, 1+MaxFragmentPayload)
+	var under [][]byte
+	room := MaxWireMessage
+	for room >= MaxFragmentPayload {
+		under = append(under, full)
+		room -= MaxFragmentPayload
+	}
+
+	over := make([]byte, 1+room+1)
+	over[0] = FlagFinal
+	_, err = RecvFragmented(context.Background(), feed(append(under[:len(under):len(under)], over)))
+	if !errors.Is(err, ErrFraming) {
+		t.Fatalf("a message one byte over MaxWireMessage: %v, want ErrFraming", err)
+	}
+
+	exact := make([]byte, 1+room)
+	exact[0] = FlagFinal
+	msg, err := RecvFragmented(context.Background(), feed(append(under[:len(under):len(under)], exact)))
+	if err != nil {
+		t.Fatalf("a message of exactly MaxWireMessage: %v", err)
+	}
+	if len(msg) != MaxWireMessage {
+		t.Fatalf("the largest message reassembled to %d bytes, want %d", len(msg), MaxWireMessage)
 	}
 }

@@ -20,6 +20,9 @@ namespace {
 
 struct Case {
     std::string name;
+    // A recv case is fed to the receiver only. The sender is not asked to
+    // produce its fragments, so it has no max line.
+    bool recvOnly = false;
     int maxPayload = -1;
     bool sawMsg = false;
     std::vector<uint8_t> msg;
@@ -78,7 +81,7 @@ unsigned long long parseU(const std::string& s, const std::string& where) {
 
 void finishCase(Case& cur, Vector& v) {
     if (cur.name.empty()) return;
-    if (cur.maxPayload < 0 || !cur.sawMsg || cur.frags.empty()) {
+    if (!cur.sawMsg || cur.frags.empty() || (cur.maxPayload < 0) != cur.recvOnly) {
         fail("case " + cur.name + " is incomplete");
     }
     for (const auto& c : v.cases) {
@@ -134,12 +137,14 @@ Vector loadVector(const std::string& path) {
             } else {
                 fail(where + ": unknown const " + name);
             }
-        } else if (key == "case") {
+        } else if (key == "case" || key == "recv") {
             finishCase(cur, v);
-            if (rest.empty() || rest.find(' ') != std::string::npos) fail(where + ": case needs one name");
+            if (rest.empty() || rest.find(' ') != std::string::npos) fail(where + ": " + key + " needs one name");
             cur.name = rest;
+            cur.recvOnly = key == "recv";
         } else if (key == "max") {
             if (cur.name.empty()) fail(where + ": max outside a case");
+            if (cur.recvOnly) fail(where + ": max in a recv case");
             if (cur.maxPayload >= 0) fail(where + ": duplicate max");
             const auto val = parseU(rest, where);
             if (val > static_cast<unsigned long long>(INT32_MAX)) fail(where + ": max does not fit");
@@ -165,6 +170,50 @@ Vector loadVector(const std::string& path) {
     return v;
 }
 
+// The receiver's refusals. No vector line can carry a 16 MiB message, so
+// these are built from the constants the vector has already pinned. The Go
+// side has the same checks in TestRecvFragmentedRefusals.
+void checkRefusals() {
+    using spyder::FramePush;
+    using spyder::kMaxFragmentPayload;
+    using spyder::kMaxMessage;
+
+    const uint8_t marker[] = {0x00, 0x5a};
+    std::vector<uint8_t> acc;
+    if (spyder::pushFragment(acc, marker, sizeof marker) != FramePush::NeedMore) {
+        fail("refusals: a non-final fragment did not ask for more");
+    }
+    if (spyder::pushFragment(acc, marker, 0) != FramePush::Empty) {
+        fail("refusals: a fragment with no flags byte was not refused");
+    }
+    if (acc != std::vector<uint8_t>{0x5a}) fail("refusals: a refused empty fragment changed the message");
+
+    // Fill to just under the cap with the largest non-final fragments.
+    std::vector<uint8_t> full(1 + kMaxFragmentPayload, 0x00);
+    acc.clear();
+    while (kMaxMessage - acc.size() >= kMaxFragmentPayload) {
+        if (spyder::pushFragment(acc, full.data(), full.size()) != FramePush::NeedMore) {
+            fail("refusals: a full non-final fragment under the cap was refused");
+        }
+    }
+    const size_t room = kMaxMessage - acc.size();
+    const size_t before = acc.size();
+
+    std::vector<uint8_t> over(1 + room + 1, 0x00);
+    over[0] = spyder::kFlagFinal;
+    if (spyder::pushFragment(acc, over.data(), over.size()) != FramePush::TooLarge) {
+        fail("refusals: a message one byte over kMaxMessage was not refused");
+    }
+    if (acc.size() != before) fail("refusals: a refused oversize fragment changed the message");
+
+    std::vector<uint8_t> exact(1 + room, 0x00);
+    exact[0] = spyder::kFlagFinal;
+    if (spyder::pushFragment(acc, exact.data(), exact.size()) != FramePush::Done) {
+        fail("refusals: a message of exactly kMaxMessage was refused");
+    }
+    if (acc.size() != kMaxMessage) fail("refusals: the largest message did not reassemble whole");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -187,23 +236,25 @@ int main(int argc, char** argv) {
     }
 
     for (const auto& c : v.cases) {
-        std::vector<uint8_t> frag;
-        size_t off = 0;
-        size_t i = 0;
-        do {
-            off += spyder::writeFragment(c.msg.data(), c.msg.size(), off, c.maxPayload, frag);
-            if (i >= c.frags.size()) {
-                fail("case " + c.name + ": framer wrote an extra fragment " + hexOf(frag));
+        if (!c.recvOnly) {
+            std::vector<uint8_t> frag;
+            size_t off = 0;
+            size_t i = 0;
+            do {
+                off += spyder::writeFragment(c.msg.data(), c.msg.size(), off, c.maxPayload, frag);
+                if (i >= c.frags.size()) {
+                    fail("case " + c.name + ": framer wrote an extra fragment " + hexOf(frag));
+                }
+                if (frag != c.frags[i]) {
+                    fail("case " + c.name + " fragment " + std::to_string(i) +
+                         ": framer " + hexOf(frag) + ", vector " + hexOf(c.frags[i]));
+                }
+                ++i;
+            } while (off < c.msg.size());
+            if (i != c.frags.size()) {
+                fail("case " + c.name + ": framer wrote " + std::to_string(i) +
+                     " fragments, vector has " + std::to_string(c.frags.size()));
             }
-            if (frag != c.frags[i]) {
-                fail("case " + c.name + " fragment " + std::to_string(i) +
-                     ": framer " + hexOf(frag) + ", vector " + hexOf(c.frags[i]));
-            }
-            ++i;
-        } while (off < c.msg.size());
-        if (i != c.frags.size()) {
-            fail("case " + c.name + ": framer wrote " + std::to_string(i) +
-                 " fragments, vector has " + std::to_string(c.frags.size()));
         }
 
         std::vector<uint8_t> acc;
@@ -223,6 +274,8 @@ int main(int argc, char** argv) {
             fail("case " + c.name + ": reassembled " + hexOf(acc) + ", vector message " + hexOf(c.msg));
         }
     }
+
+    checkRefusals();
 
     std::printf("check-pigeon-framing OK (%zu cases)\n", v.cases.size());
     return 0;

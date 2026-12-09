@@ -218,40 +218,49 @@ repo root is the attestation:
   suite and writes `TEST-REPORT.json`. The suites are:
   1. `go-unit` — `go test ./...` with the `SPYDER_LIVE_*` variables
      unset, plus `github.com/danielpaulus/go-ios/ios/installationproxy`.
-  2. `pigeon-relay` — `make -s pigeon-relay-test`.
-  3. `govulncheck` — `GOWORK=off govulncheck ./...`. This suite is
+  2. `network-dom` — no command of its own. It is the outcome of
+     `TestDashboard_NetworkTabInRealBrowser`, read from the `go-unit`
+     run. When that test finds no Chrome it skips, and this suite is
+     recorded as skipped although `go-unit` passed.
+  3. `pigeon-relay` — `make -s pigeon-relay-test`.
+  4. `govulncheck` — `GOWORK=off govulncheck ./...`. This suite is
      skipped when `govulncheck` is not on `PATH`.
-  4. `player-wire` — on macOS, `make check-wire` and then
+  5. `player-wire` — on macOS, `make check-wire` and then
      `./scripts/check-wire-ge-test.sh`. `make check-wire` runs the
      player layout oracle, `make -C player check-blobstore`,
-     `make -C player check-perf`, and `scripts/check-wire-ge.sh`.
+     `make -C player check-perf`, `make -C player check-pigeon-framing`,
+     `make -C player check-sigpipe`, and `scripts/check-wire-ge.sh`.
      Other operating systems skip this suite.
-  5. `live` — `go test -run '_Live$' ./internal/device/...`, gated on
+  6. `live` — `go test -run '_Live$' ./internal/device/...`, gated on
      `SPYDER_LIVE_UDID`. It needs a paired iOS device and the bundled
      `ios tunnel start --userspace`, which spyder spawns.
-  6. `live-sim` — `go test -run '_Live$' ./internal/simlease/`, gated
+  7. `live-sim` — `go test -run '_Live$' ./internal/simlease/`, gated
      on `SPYDER_LIVE_SIM_RUNTIME` (for example `iOS 18.6`). It boots a
      throwaway simulator.
-  7. `live-lan` — `go test -run '_Live$' ./internal/lanprobe/
-     ./internal/streamstats/ ./internal/logcatbuf/`, gated on
-     `SPYDER_LIVE_ANDROID_SERIAL` (a USB-attached Android device on the
-     Mac's Wi-Fi). The Wi-Fi toggle also needs
-     `SPYDER_LIVE_WIFI_RECONNECT=1`. `SPYDER_LIVE_LOGCAT_REBOOT=1`
+  8. `live-lan` — `go test -run '_Live$' ./internal/lanprobe/
+     ./internal/streamstats/ ./internal/logcatbuf/` without
+     `TestReconnectAndroid_Live`, gated on `SPYDER_LIVE_ANDROID_SERIAL`
+     (a USB-attached Android device on the Mac's Wi-Fi). A pass needs
+     the one-way simulation to have finished. `SPYDER_LIVE_LOGCAT_REBOOT=1`
      also reboots the device so the suite can check that the logcat
      buffer is applied again after boot.
-  8. `live-appraise` — the static-gate appraisal tests under
-     `./internal/mcp/`, gated on `SPYDER_LIVE_APPRAISE_DEVICE`. It
-     needs that device and a Claude login.
-  9. `live-fold` — `TestFoldCycle_Live` in `./internal/mcp/`, gated on
-     `SPYDER_LIVE_FOLD_SERIAL` (a foldable Android emulator). It folds,
-     half-opens and unfolds the emulator, screenshots each display and
-     runs the bundled `fold_cycle` script.
-  10. `live-avd` — `TestFoldableAVDCreateBoot_Live` in
+  9. `live-lan-reconnect` — `TestReconnectAndroid_Live` in
+     `./internal/lanprobe/`, which toggles the device's Wi-Fi. It needs
+     `SPYDER_LIVE_ANDROID_SERIAL` and `SPYDER_LIVE_WIFI_RECONNECT=1`.
+     Without both, the report records it as skipped.
+  10. `live-appraise` — the static-gate appraisal tests under
+      `./internal/mcp/`, gated on `SPYDER_LIVE_APPRAISE_DEVICE`. It
+      needs that device and a Claude login.
+  11. `live-fold` — `TestFoldCycle_Live` in `./internal/mcp/`, gated on
+      `SPYDER_LIVE_FOLD_SERIAL` (a foldable Android emulator). It folds,
+      half-opens and unfolds the emulator, screenshots each display and
+      runs the bundled `fold_cycle` script.
+  12. `live-avd` — `TestFoldableAVDCreateBoot_Live` in
       `./internal/simemu/`, gated on `SPYDER_LIVE_AVD_IMAGE` (an
       installed system image package). With the daemon's PATH, which
       has no Android SDK directories, it creates a foldable AVD, boots
       it, shuts it down and deletes it.
-  11. `live-duo` — `TestDuoDisplays_Live` in `./internal/mcp/`, gated
+  13. `live-duo` — `TestDuoDisplays_Live` in `./internal/mcp/`, gated
       on `SPYDER_LIVE_DUO_UDID` (a booted iPhone Duo simulator). It
       screenshots both screens and checks that posture fails closed.
 - A skipped suite yields `overall: partial`. A failed suite yields

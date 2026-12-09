@@ -95,12 +95,16 @@ are ASCII `SP2x` and must stay identical on both sides. From the repo
 root, `make check-wire` runs that oracle, then `make -C player
 check-blobstore` (compressed blobs, the durable cache, corruption, and
 the SP2R resync on a cache miss), then `make -C player check-perf`
-(the performance-attribution oracle), and then
-`scripts/check-wire-ge.sh`. That script compares magics and
-`kProtocolVersion` against `../ge/include/ge/Protocol.h` when that
-checkout exists (`SPYDER_GE_ROOT` overrides the path). If ge is absent,
-the cross-repo step skips closed. The player-local `check-wire` target
-does not build the blob oracle or the perf oracle. Regression:
+(the performance-attribution oracle), then `make -C player
+check-pigeon-framing` (the C++ pigeon framer against
+`internal/pigeonback/testdata/pigeon-framing.txt`, the fragment vector
+the Go framing test also reads), then `make -C player check-sigpipe`
+(a refused socket write fails with `EPIPE` and does not kill the
+player), and then `scripts/check-wire-ge.sh`. That script compares
+magics and `kProtocolVersion` against `../ge/include/ge/Protocol.h`
+when that checkout exists (`SPYDER_GE_ROOT` overrides the path). If ge
+is absent, the cross-repo step skips closed. The player-local
+`check-wire` target builds none of the other oracles. Regression:
 `./scripts/check-wire-ge-test.sh`.
 
 ### Submodule object-store independence

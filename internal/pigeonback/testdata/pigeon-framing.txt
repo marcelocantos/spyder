@@ -6,6 +6,9 @@
 # max <decimal>   0 selects the framer's own max fragment payload
 # msg <hex>       even-length hex; empty is an empty message
 # frag <hex>      one fragment, flags byte first
+# recv <name>     opens a receive-only case: its frag lines are fed to the
+#                 receiver, and the sender is not asked to produce them.
+#                 It has msg and frag lines and no max line.
 # A blank line ends the open case. # starts a comment.
 
 const flag_final 1
@@ -64,3 +67,26 @@ case one-default
 max 0
 msg ab
 frag 01ab
+
+# Every payload byte differs, so a fragment cut from the wrong offset or
+# appended out of order does not reassemble.
+case distinct
+max 8
+msg 000102030405060708090a0b0c0d0e0f1011
+frag 000001020304050607
+frag 0008090a0b0c0d0e0f
+frag 011011
+
+# Bits 1..7 of the flags byte are reserved and ignored on receipt. Only
+# bit 0 ends the message.
+recv reserved-bits
+msg abcd
+frag feab
+frag ffcd
+
+# A fragment with a flags byte and no payload is legal in any position.
+recv empty-payloads
+msg ab
+frag 00
+frag 00ab
+frag 01
