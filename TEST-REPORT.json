@@ -1,13 +1,13 @@
 {
   "schema_version": 2,
-  "generated_at": "2026-12-08T07:58:39Z",
-  "head_sha": "e0c0ebca54881741966808ec92b7b634f4ff8657",
+  "generated_at": "2026-12-09T10:53:39Z",
+  "head_sha": "020577b576df6dacbea49678543e655a2eae1583",
   "host": "colossus",
   "suites": [
     {
       "name": "go-unit",
       "cmd": "env -u SPYDER_LIVE_UDID -u SPYDER_LIVE_UDIDS -u SPYDER_LIVE_BUNDLE_ID -u SPYDER_LIVE_WEDGE -u SPYDER_LIVE_ANDROID_SERIAL -u SPYDER_LIVE_WIFI_RECONNECT -u SPYDER_LIVE_APPRAISE_DEVICE -u SPYDER_LIVE_FOLD_SERIAL -u SPYDER_LIVE_DUO_UDID -u SPYDER_LIVE_AVD_IMAGE go test -json -timeout 2m  ./... github.com/danielpaulus/go-ios/ios/installationproxy",
-      "duration_s": 113,
+      "duration_s": 83,
       "status": "pass"
     },
     {
@@ -19,19 +19,19 @@
     {
       "name": "pigeon-relay",
       "cmd": "make -s pigeon-relay-test",
-      "duration_s": 55,
+      "duration_s": 6,
       "status": "pass"
     },
     {
       "name": "govulncheck",
       "cmd": "GOWORK=off govulncheck ./...",
-      "duration_s": 19,
+      "duration_s": 3,
       "status": "pass"
     },
     {
       "name": "player-wire",
       "cmd": "make check-wire && ./scripts/check-wire-ge-test.sh",
-      "duration_s": 53,
+      "duration_s": 16,
       "status": "pass"
     },
     {
@@ -41,20 +41,18 @@
     },
     {
       "name": "live-sim",
-      "cmd": "go test -timeout 2m  -count=1 -run '_Live$' ./internal/simlease/",
-      "duration_s": 48,
-      "status": "pass"
+      "status": "skipped",
+      "reason": "set SPYDER_LIVE_SIM_RUNTIME='iOS 18.6' to run; boots a throwaway simulator"
     },
     {
       "name": "live-lan",
-      "cmd": "go test -json -p 1 -timeout 2m  -count=1 -run '_Live$' -skip '^TestReconnectAndroid_Live$' ./internal/lanprobe/ ./internal/streamstats/ ./internal/logcatbuf/",
-      "duration_s": 76,
-      "status": "pass"
+      "status": "skipped",
+      "reason": "set SPYDER_LIVE_ANDROID_SERIAL=<serial> to run; needs a USB-attached Android device on the Mac's Wi-Fi"
     },
     {
       "name": "live-lan-reconnect",
       "status": "skipped",
-      "reason": "SPYDER_LIVE_WIFI_RECONNECT is not set, so the device's Wi-Fi was not toggled"
+      "reason": "set SPYDER_LIVE_ANDROID_SERIAL and SPYDER_LIVE_WIFI_RECONNECT=1 to toggle the device's Wi-Fi; it was not toggled"
     },
     {
       "name": "live-appraise",
@@ -63,21 +61,18 @@
     },
     {
       "name": "live-fold",
-      "cmd": "go test -timeout 2m  -count=1 -run '^TestFoldCycle_Live$' ./internal/mcp/",
-      "duration_s": 77,
-      "status": "pass"
+      "status": "skipped",
+      "reason": "set SPYDER_LIVE_FOLD_SERIAL=<foldable emulator serial> to run"
     },
     {
       "name": "live-avd",
-      "cmd": "go test -timeout 2m  -count=1 -run '^TestFoldableAVDCreateBoot_Live$' ./internal/simemu/",
-      "duration_s": 21,
-      "status": "pass"
+      "status": "skipped",
+      "reason": "set SPYDER_LIVE_AVD_IMAGE=<installed system image package> to run"
     },
     {
       "name": "live-duo",
-      "cmd": "go test -timeout 2m  -count=1 -run '^TestDuoDisplays_Live$' ./internal/mcp/",
-      "duration_s": 10,
-      "status": "pass"
+      "status": "skipped",
+      "reason": "set SPYDER_LIVE_DUO_UDID=<booted iPhone Duo simulator> to run"
     }
   ],
   "overall": "partial"
