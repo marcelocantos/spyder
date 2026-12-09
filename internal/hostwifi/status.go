@@ -4,10 +4,23 @@
 package hostwifi
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 )
+
+// networksetupDeadline bounds one networksetup exec on the host Wi-Fi
+// status path. The monitor ticks every 30s; a wedged networksetup must
+// return inside that tick.
+const networksetupDeadline = 5 * time.Second
+
+// networksetupCmd runs one networksetup invocation. Tests replace it.
+// The production runner kills the child when ctx is done.
+var networksetupCmd = func(ctx context.Context, args ...string) ([]byte, error) {
+	return exec.CommandContext(ctx, "networksetup", args...).CombinedOutput()
+}
 
 // Status is a point-in-time read of the macOS Wi-Fi hardware port.
 type Status struct {
@@ -27,15 +40,15 @@ func ReadStatus() (Status, error) {
 	}
 	st := Status{Device: device}
 
-	out, err := exec.Command("networksetup", "-getairportpower", device).CombinedOutput()
+	out, err := runNetworksetup("-getairportpower", device)
 	if err != nil {
-		return st, fmt.Errorf("networksetup -getairportpower %s: %w", device, err)
+		return st, err
 	}
 	st.PowerOn = strings.Contains(strings.ToLower(string(out)), "on")
 
-	out, err = exec.Command("networksetup", "-getairportnetwork", device).CombinedOutput()
+	out, err = runNetworksetup("-getairportnetwork", device)
 	if err != nil {
-		return st, fmt.Errorf("networksetup -getairportnetwork %s: %w", device, err)
+		return st, err
 	}
 	text := strings.TrimSpace(string(out))
 	const prefix = "Current Wi-Fi Network:"
@@ -48,9 +61,9 @@ func ReadStatus() (Status, error) {
 
 // wifiDevice returns the BSD device name for the Wi-Fi hardware port.
 func wifiDevice() (string, error) {
-	out, err := exec.Command("networksetup", "-listallhardwareports").CombinedOutput()
+	out, err := runNetworksetup("-listallhardwareports")
 	if err != nil {
-		return "", fmt.Errorf("networksetup -listallhardwareports: %w", err)
+		return "", err
 	}
 	lines := strings.Split(string(out), "\n")
 	for i := 0; i < len(lines); i++ {
@@ -73,4 +86,34 @@ func wifiDevice() (string, error) {
 		}
 	}
 	return "", fmt.Errorf("no Wi-Fi hardware port found")
+}
+
+// runNetworksetup runs one networksetup under networksetupDeadline.
+// The caller returns when that deadline expires even if the command
+// has not exited, so a wedge cannot hold the status path. The same
+// context kills the child when the deadline fires.
+func runNetworksetup(args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), networksetupDeadline)
+	defer cancel()
+	type result struct {
+		out []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := networksetupCmd(ctx, args...)
+		done <- result{out, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			if ctx.Err() != nil {
+				r.err = ctx.Err()
+			}
+			return r.out, fmt.Errorf("networksetup %s: %w", strings.Join(args, " "), r.err)
+		}
+		return r.out, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("networksetup %s: %w", strings.Join(args, " "), ctx.Err())
+	}
 }
