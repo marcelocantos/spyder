@@ -109,9 +109,17 @@ if [[ "$SKIP_BREW" == false ]]; then
 	daemon_service="gui/$(id -u)/${DAEMON_LABEL}"
 	if command -v launchctl >/dev/null 2>&1 && launchctl print "$daemon_service" >/dev/null 2>&1; then
 		# A restart kills every device run talking to :3030 (CLAUDE.md,
-		# "Restarts and lab runs"). Wait until no cv job holds the lab pool.
+		# "Restarts and lab runs"). Wait until no other cv job holds the lab
+		# pool. A release queued in the lab pool holds it itself
+		# (CV_JOB_ID), which must not count, or it waits forever.
 		if command -v cv >/dev/null 2>&1; then
-			while cv -pools 2>/dev/null | awk '$1 == "lab" && $3 > 0 { busy = 1 } END { exit !busy }'; do
+			while cv -pools -json 2>/dev/null | python3 -c '
+import json, os, sys
+me = os.environ.get("CV_JOB_ID", "")
+pools = json.load(sys.stdin)
+others = [h for p in pools if p["name"] == "lab" for h in p["holders"] if str(h.get("job_id")) != me]
+sys.exit(0 if others else 1)
+'; do
 				echo "release-publish: a cv lab job is running; waiting 30 s before restarting spyder …" >&2
 				sleep 30
 			done
