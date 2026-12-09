@@ -28,6 +28,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/marcelocantos/spyder/internal/requester"
 )
 
 // Action records what Acquire did to the simulator, and therefore what
@@ -66,18 +68,31 @@ const (
 
 // Lease is one caller's hold on one simulator.
 type Lease struct {
-	ID         string    `json:"id"`
-	UDID       string    `json:"udid"`
-	Name       string    `json:"name"`
-	DeviceType string    `json:"device_type"`
-	Runtime    string    `json:"runtime"`
-	Owner      string    `json:"owner"`
-	Project    string    `json:"project,omitempty"`
+	ID         string `json:"id"`
+	UDID       string `json:"udid"`
+	Name       string `json:"name"`
+	DeviceType string `json:"device_type"`
+	Runtime    string `json:"runtime"`
+	Owner      string `json:"owner"`
+	Project    string `json:"project,omitempty"`
+	// Requester is who asked for the lease (🎯T307), captured at
+	// acquisition and never changed by a renewal. Nil when unknown.
+	Requester *requester.Info `json:"requester,omitempty"`
+	// AVD is the Android virtual device the lease covers, as in
+	// `emulator -avd <name>`; empty for simulators and when unknown.
+	AVD string `json:"avd,omitempty"`
+	// PID is the emulator's qemu process; 0 when unknown.
+	PID        int       `json:"pid,omitempty"`
 	Action     Action    `json:"action"`
 	TTLSeconds int64     `json:"ttl_s"`
 	AcquiredAt time.Time `json:"acquired_at"`
 	RenewedAt  time.Time `json:"renewed_at"`
 	ExpiresAt  time.Time `json:"expires_at"`
+	// Descriptive marks an emulator boot record (🎯T307): it says who
+	// started an AVD and holds nothing. It has no TTL, never expires, and
+	// is never reaped, renewed or released. Spyder will not shut an
+	// emulator down on its account.
+	Descriptive bool `json:"descriptive,omitempty"`
 	// Pending is true while Acquire is still creating or booting. A
 	// pending lease found on disk at startup is from a daemon that died
 	// mid-acquire; the reaper undoes its recorded action.
@@ -104,7 +119,7 @@ type Unleased struct {
 
 // Status is the full lease picture.
 type Status struct {
-	Leases   []Lease    `json:"leases"`
+	Leases   []Lease    `json:"leases"` // simulator leases and emulator boot records
 	Unleased []Unleased `json:"unleased_booted"`
 	Errors   []string   `json:"errors,omitempty"`
 }
@@ -136,6 +151,8 @@ type Args struct {
 	// AuditPath, when set, receives one JSON line per device or runtime
 	// that a prune deletes.
 	AuditPath string
+	// PIDAlive reports whether a process exists. Nil checks with signal 0.
+	PIDAlive func(pid int) bool
 	// Android lists and deletes AVDs and system images. Nil leaves them
 	// out of the inventory.
 	Android AndroidHost
@@ -151,6 +168,7 @@ type Manager struct {
 	provPath  string
 	auditPath string
 	android   AndroidHost
+	alive     func(int) bool
 
 	mu              sync.Mutex
 	leases          map[string]*Lease      // by lease ID
@@ -172,6 +190,7 @@ func New(args *Args) (*Manager, error) {
 		provPath:  args.ProvenancePath,
 		auditPath: args.AuditPath,
 		android:   args.Android,
+		alive:     args.PIDAlive,
 		leases:    map[string]*Lease{},
 		inFlight:  map[string]bool{},
 		prov:      map[string]*Provenance{},
@@ -179,6 +198,9 @@ func New(args *Args) (*Manager, error) {
 	}
 	if m.now == nil {
 		m.now = time.Now
+	}
+	if m.alive == nil {
+		m.alive = pidAlive
 	}
 	if m.path != "" {
 		data, err := os.ReadFile(m.path)
@@ -259,6 +281,18 @@ type AcquireArgs struct {
 	Name string
 	// TTL is the lease length; zero means DefaultTTL.
 	TTL time.Duration
+	// Requester is who is asking (🎯T307). Nil when unknown. It is
+	// recorded on a new lease only: a renewing re-acquire keeps the
+	// original requester.
+	Requester *requester.Info
+}
+
+func copyRequester(r *requester.Info) *requester.Info {
+	if r == nil || r.IsZero() {
+		return nil
+	}
+	c := *r
+	return &c
 }
 
 func clampTTL(d time.Duration) time.Duration {
@@ -354,6 +388,7 @@ func (m *Manager) Acquire(ctx context.Context, args AcquireArgs) (Lease, error) 
 		Runtime:    runtime,
 		Owner:      args.Owner,
 		Project:    args.Project,
+		Requester:  copyRequester(args.Requester),
 		TTLSeconds: int64(ttl / time.Second),
 		AcquiredAt: now,
 		RenewedAt:  now,
@@ -524,6 +559,9 @@ func (m *Manager) findLocked(ref string) *Lease {
 var ErrNotFound = errors.New("no such simulator lease")
 
 func (m *Manager) checkOwner(l *Lease, owner string) error {
+	if l.Descriptive {
+		return fmt.Errorf("%s is an emulator boot record, not a lease: it has no ttl; stop the emulator with emu_shutdown", l.ID)
+	}
 	if owner != l.Owner {
 		return fmt.Errorf("simulator lease %s (%s) is held by %q, not %q", l.ID, l.UDID, l.Owner, owner)
 	}
@@ -650,7 +688,7 @@ func (m *Manager) Touch(udid string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, l := range m.leases {
-		if !strings.EqualFold(l.UDID, udid) || l.Pending {
+		if !strings.EqualFold(l.UDID, udid) || l.Pending || l.Descriptive {
 			continue
 		}
 		l.RenewedAt = m.now()
@@ -686,6 +724,9 @@ func (m *Manager) Reap(ctx context.Context) []Released {
 	now := m.now()
 	var due []string
 	for id, l := range m.leases {
+		if l.Descriptive {
+			continue // a boot record: nothing to undo, never expires
+		}
 		if m.inFlight[id] {
 			continue // an Acquire in this process is still creating or booting it
 		}
@@ -735,6 +776,7 @@ func (m *Manager) Run(ctx context.Context, interval time.Duration) {
 
 // Status lists leases and the booted simulators spyder does not lease.
 func (m *Manager) Status(ctx context.Context) Status {
+	m.sweepEmulatorRecords(ctx)
 	m.mu.Lock()
 	st := Status{Leases: m.sortedLocked(), Unleased: []Unleased{}}
 	leased := map[string]bool{}

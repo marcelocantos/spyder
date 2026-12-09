@@ -106,7 +106,7 @@ has signatures.
 | Device | `devices`, `resolve`, `device_state`, `battery_history`, `screenshot`, `list_apps`, `launch_app`, `terminate_app`, `install_app`, `uninstall_app`, `deploy_app`, `launch_player`, `stream_stats`, `is_running` |
 | Reservations / runs | `reserve`, `release`, `renew`, `reservations`, `reservation_status`, `runs_list`, `runs_show` |
 | Observe | `rotate`, `posture`, `crashes`, `logs`, `log_capture_start`, `log_capture_get`, `log_capture_stop`, `log_capture_list` |
-| Sim leases | `sim_acquire`, `sim_release`, `sim_renew`, `sim_leases` — spyder alone boots and shuts down simulators; expired leases are reaped |
+| Sim leases | `sim_acquire`, `sim_release`, `sim_renew`, `sim_leases` — spyder alone boots and shuts down simulators; expired leases are reaped; each lease records its `requester` {pid, t3_thread_id, name} |
 | Sim inventory | `sim_inventory`, `sim_prune`, `sim_prune_runtimes`, `sim_claim`, `sim_unclaim` — who owns each simulator, AVD and runtime, its size and last use; dry-run-first cleanup of unowned ones |
 | Pigeon players | `pair_player`, `pair_status`, `pair_confirm`, `pairings`, `pairing_revoke` — a player bound once over pigeon plays any stream server on this daemon (🎯T93.2; [docs/streaming-data-plane-plan.md](docs/streaming-data-plane-plan.md)) |
 | LAN / Wi-Fi | `lan_check`, `wifi_reconnect` — `lan_check` probes USB-attached Android devices and is not reservation-gated. `wifi_reconnect` toggles that device's Wi-Fi, is reservation-gated, and refuses iOS |

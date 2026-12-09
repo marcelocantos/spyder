@@ -279,18 +279,37 @@ func AVDCreate(name, systemImage, deviceProfile string) error {
 // emulator serial (e.g. "emulator-5554") by waiting for the device to
 // appear in `adb devices`.
 func AVDBoot(name string) (string, error) {
+	msg, _, err := AVDBootPID(name)
+	return msg, err
+}
+
+// AVDBootPID is AVDBoot that also returns the pid of the emulator
+// process it started.
+func AVDBootPID(name string) (string, int, error) {
 	emulatorPath, err := sdkTool("emulator")
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	// Start the emulator detached.
 	cmd := exec.Command(emulatorPath, "-avd", name, "-no-window", "-no-audio")
 	if err := cmd.Start(); err != nil {
-		return "", fmt.Errorf("starting emulator for %s: %w", name, err)
+		return "", 0, fmt.Errorf("starting emulator for %s: %w", name, err)
 	}
+	pid := cmd.Process.Pid
 	// Detach so the emulator outlives us.
 	go func() { _ = cmd.Wait() }()
-	return name + " (started, serial available via `adb devices` once booted)", nil
+	return name + " (started, serial available via `adb devices` once booted)", pid, nil
+}
+
+// AVDNameForSerial asks a running emulator which AVD it is
+// (`adb -s <serial> emu avd name`). It returns "" when it cannot tell.
+func AVDNameForSerial(serial string) string {
+	out, err := runCapture("adb", "-s", serial, "emu", "avd", "name")
+	if err != nil {
+		return ""
+	}
+	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	return strings.TrimSpace(line)
 }
 
 // AVDShutdown sends the `emu kill` command via adb to the given emulator serial.

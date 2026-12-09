@@ -28,10 +28,12 @@ import (
 	"github.com/marcelocantos/spyder/internal/network"
 	"github.com/marcelocantos/spyder/internal/paths"
 	"github.com/marcelocantos/spyder/internal/recording"
+	"github.com/marcelocantos/spyder/internal/requester"
 	"github.com/marcelocantos/spyder/internal/reservations"
 	"github.com/marcelocantos/spyder/internal/runs"
 	"github.com/marcelocantos/spyder/internal/selector"
 	"github.com/marcelocantos/spyder/internal/simemu"
+	"github.com/marcelocantos/spyder/internal/simlease"
 	"github.com/marcelocantos/spyder/internal/usbspeed"
 )
 
@@ -1711,14 +1713,49 @@ func (h *Handler) handleEmuCreate(args map[string]any) (*mcpgo.CallToolResult, e
 	return toolText(fmt.Sprintf("AVD %q created", name))
 }
 
+// emuFuncs are the emulator operations emu_boot and emu_shutdown use;
+// tests replace them so no emulator is ever started or stopped.
+type emuFuncs struct {
+	boot     func(name string) (string, int, error)
+	avdName  func(serial string) string
+	shutdown func(serial string) error
+}
+
+func (h *Handler) emuOps() emuFuncs {
+	if h.emu != nil {
+		return *h.emu
+	}
+	return emuFuncs{boot: simemu.AVDBootPID, avdName: simemu.AVDNameForSerial, shutdown: simemu.AVDShutdown}
+}
+
 func (h *Handler) handleEmuBoot(args map[string]any) (*mcpgo.CallToolResult, error) {
+	return h.handleEmuBootContext(context.Background(), args)
+}
+
+// handleEmuBootContext starts the emulator and, when simulator leases
+// are configured, records who started it (🎯T307). The record is
+// descriptive: nothing stops the emulator because of it.
+func (h *Handler) handleEmuBootContext(ctx context.Context, args map[string]any) (*mcpgo.CallToolResult, error) {
 	name, err := requireString(args, "name")
 	if err != nil {
 		return nil, err
 	}
-	msg, err := simemu.AVDBoot(name)
+	msg, pid, err := h.emuOps().boot(name)
 	if err != nil {
 		return toolErr("emu_boot: %v", err)
+	}
+	h.mu.Lock()
+	m := h.simLeases
+	h.mu.Unlock()
+	if m != nil {
+		owner := optString(args, "owner")
+		if owner == "" {
+			owner = "unknown"
+		}
+		m.RecordEmulatorBoot(simlease.EmulatorBoot{
+			AVD: name, PID: pid, Owner: owner, Project: optString(args, "project"),
+			Requester: requester.Resolve(ctx, h.requesterHost()),
+		})
 	}
 	return toolText(msg)
 }
@@ -1728,8 +1765,17 @@ func (h *Handler) handleEmuShutdown(args map[string]any) (*mcpgo.CallToolResult,
 	if err != nil {
 		return nil, err
 	}
-	if err := simemu.AVDShutdown(serial); err != nil {
+	// Ask the emulator which AVD it is before it goes, to drop its boot
+	// record; if that fails the record is dropped when its pid is gone.
+	avd := h.emuOps().avdName(serial)
+	if err := h.emuOps().shutdown(serial); err != nil {
 		return toolErr("emu_shutdown: %v", err)
+	}
+	h.mu.Lock()
+	m := h.simLeases
+	h.mu.Unlock()
+	if m != nil && avd != "" {
+		m.ForgetEmulator(avd)
 	}
 	return toolText(fmt.Sprintf("emulator %s shut down", serial))
 }

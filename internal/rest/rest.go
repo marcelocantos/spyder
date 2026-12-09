@@ -30,6 +30,7 @@ import (
 	"time"
 
 	spydermcp "github.com/marcelocantos/spyder/internal/mcp"
+	"github.com/marcelocantos/spyder/internal/requester"
 )
 
 // Prefix is the URL prefix under which REST endpoints live.
@@ -135,7 +136,7 @@ func (rh *restHandler) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	result, err := rh.h.Dispatch(r.Context(), tool, args)
+	result, err := rh.h.Dispatch(requester.WithRequest(r.Context(), r), tool, args)
 	if err != nil {
 		code := http.StatusBadRequest
 		if strings.HasPrefix(err.Error(), "unknown tool") {

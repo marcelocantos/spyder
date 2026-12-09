@@ -35,6 +35,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/notify"
 	"github.com/marcelocantos/spyder/internal/pigeonback"
 	"github.com/marcelocantos/spyder/internal/recording"
+	"github.com/marcelocantos/spyder/internal/requester"
 	"github.com/marcelocantos/spyder/internal/reservations"
 	"github.com/marcelocantos/spyder/internal/runs"
 	"github.com/marcelocantos/spyder/internal/selector"
@@ -80,7 +81,10 @@ type Handler struct {
 	// verbs. bootedSims lists booted simulators; SetSimLeases installs
 	// the simctl census, so handlers built in tests never exec simctl.
 	// simKnown caches it.
-	simLeases  *simlease.Manager
+	simLeases *simlease.Manager
+	// procHost finds who is behind a request (🎯T307); nil means requester.System().
+	procHost   requester.Host
+	emu        *emuFuncs // nil: the real emulator tools
 	bootedSims func(context.Context) ([]device.Info, error)
 	simKnown   simCache
 	// agentKick wakes the daemon's agent supervision loop early (🎯T191).
@@ -926,6 +930,7 @@ func (h *Handler) contextHandlers() map[string]contextToolFunc {
 		"system_alert_tap":   h.handleSystemAlertTapContext,
 		"wait_app_session":   h.handleWaitAppSessionContext,
 		"sim_acquire":        h.handleSimAcquireContext,
+		"emu_boot":           h.handleEmuBootContext,
 		"pair_status":        h.handlePairStatusContext,
 		"pair_player":        h.handlePairPlayerContext,
 		"sim_release":        h.handleSimReleaseContext,
@@ -1680,11 +1685,13 @@ func allBaseDefinitions() []mcpgo.Tool {
 		),
 
 		mcpgo.NewTool("emu_boot",
-			mcpgo.WithDescription("Start an Android emulator (AVD) in headless mode. The emulator process is detached and will appear in `adb devices` and `spyder devices` once fully booted (typically 30–90 seconds). Use emu_shutdown with the emulator serial to stop it."),
+			mcpgo.WithDescription("Start an Android emulator (AVD) in headless mode. The emulator process is detached and will appear in `adb devices` and `spyder devices` once fully booted (typically 30–90 seconds). Use emu_shutdown with the emulator serial to stop it. The boot is recorded in sim_leases (avd, pid, requester) as a descriptive row with no TTL: spyder never stops an emulator because of it."),
 			mcpgo.WithString("name",
 				mcpgo.Required(),
 				mcpgo.Description("AVD name as returned by emu_list"),
 			),
+			mcpgo.WithString("owner", mcpgo.Description("Optional: who is starting it, recorded in sim_leases")),
+			mcpgo.WithString("project", mcpgo.Description("Optional project, recorded in sim_leases")),
 		),
 
 		mcpgo.NewTool("emu_shutdown",

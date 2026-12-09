@@ -14,6 +14,7 @@ import (
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/marcelocantos/spyder/internal/device"
+	"github.com/marcelocantos/spyder/internal/requester"
 	"github.com/marcelocantos/spyder/internal/simlease"
 )
 
@@ -42,6 +43,23 @@ func (h *Handler) RunSimLeaseReaper(ctx context.Context) {
 	if m != nil {
 		m.Run(ctx, simlease.ReapInterval)
 	}
+}
+
+// requesterHost is the process view used to find who made a request.
+func (h *Handler) requesterHost() requester.Host {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.procHost == nil {
+		return requester.System()
+	}
+	return h.procHost
+}
+
+// SetRequesterHost replaces the process view (tests).
+func (h *Handler) SetRequesterHost(host requester.Host) {
+	h.mu.Lock()
+	h.procHost = host
+	h.mu.Unlock()
 }
 
 func (h *Handler) leases() (*simlease.Manager, *mcpgo.CallToolResult) {
@@ -79,6 +97,7 @@ func (h *Handler) handleSimAcquireContext(ctx context.Context, args map[string]a
 		Project:    optString(args, "project"),
 		Name:       optString(args, "name"),
 		TTL:        time.Duration(optNumber(args, "ttl_s")) * time.Second,
+		Requester:  requester.Resolve(ctx, h.requesterHost()),
 	})
 	if err != nil {
 		return toolErr("%v", err)
@@ -401,7 +420,7 @@ func simLeaseDefinitions() []mcpgo.Tool {
 			mcpgo.WithString("owner", mcpgo.Required(), mcpgo.Description("The claim's owner")),
 		),
 		mcpgo.NewTool("sim_leases",
-			mcpgo.WithDescription("List simulator leases, and booted simulators spyder holds no lease for (`unleased_booted`, with uptime_s). Unleased simulators are reported only — spyder never shuts them down. Read-only."),
+			mcpgo.WithDescription("List simulator leases, and booted simulators spyder holds no lease for (`unleased_booted`, with uptime_s). Unleased simulators are reported only — spyder never shuts them down. Each lease carries `requester` {pid, t3_thread_id, name}, the process (and its T3CODE_THREAD_ID) that asked for it, captured at acquisition; for an Android emulator it also carries `avd` and the emulator's `pid`. Every such field is omitted when unknown. Read-only."),
 		),
 	}
 }

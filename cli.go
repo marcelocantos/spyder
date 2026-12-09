@@ -27,6 +27,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/installdeadline"
 	"github.com/marcelocantos/spyder/internal/inventory"
 	"github.com/marcelocantos/spyder/internal/paths"
+	"github.com/marcelocantos/spyder/internal/requester"
 	"github.com/marcelocantos/spyder/internal/rest"
 	"github.com/marcelocantos/spyder/internal/selector"
 	"github.com/marcelocantos/spyder/internal/verify"
@@ -1461,7 +1462,23 @@ func runSimAcquire(args []string) {
 		}
 		a["ttl_s"] = n
 	}
-	dispatchAndExit(ctx, "sim_acquire", a, pf.bools["--json"], false)
+	// 🎯T307: tell the daemon who is asking. The requester is this CLI's
+	// parent (the agent's shell or the agent), not the CLI itself.
+	res, err := postToolHeader(ctx, "sim_acquire", a, requesterHeader())
+	if err != nil {
+		cliexit.Errorf(daemonExitCode(err), "spyder sim_acquire: %v", err)
+	}
+	renderResult(res, pf.bools["--json"], false)
+}
+
+// requesterHeader tells the daemon who is asking (🎯T307): this CLI's
+// parent process, not the CLI itself. Nil when nothing is known.
+func requesterHeader() http.Header {
+	who := requester.FromCLI(requester.System(), os.Getppid(), os.Getenv)
+	if who == nil {
+		return nil
+	}
+	return http.Header{requester.Header: {requester.Encode(*who)}}
 }
 
 // deriveProject is --project, else the git toplevel of the cwd, else
@@ -1675,12 +1692,22 @@ func runEmuCreate(args []string) {
 }
 
 func runEmuBoot(args []string) {
-	pf, ctx, cancel := setupCommand("emu", args, nil, nil, clitimeout.DefaultLaunch)
+	pf, ctx, cancel := setupCommand("emu", args, []string{"--as"}, nil, clitimeout.DefaultLaunch)
 	defer cancel()
 	if len(pf.positional) != 1 {
 		fatalUsage("emu", fmt.Errorf("boot: expected <avd-name>"))
 	}
-	dispatchAndExit(ctx, "emu_boot", map[string]any{"name": pf.positional[0]}, false, !verbose(pf))
+	a := map[string]any{
+		"name":    pf.positional[0],
+		"owner":   deriveOwner(pf.flags["--as"]),
+		"project": deriveProject(""),
+	}
+	// 🎯T307: the daemon records who booted it in sim_leases.
+	res, err := postToolHeader(ctx, "emu_boot", a, requesterHeader())
+	if err != nil {
+		cliexit.Errorf(daemonExitCode(err), "spyder emu_boot: %v", err)
+	}
+	renderResult(res, false, !verbose(pf))
 }
 
 func runEmuShutdown(args []string) {

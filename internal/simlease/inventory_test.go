@@ -375,12 +375,20 @@ func TestFSAndroid(t *testing.T) {
 	}
 }
 
-func TestParseRunningAVDs(t *testing.T) {
-	ps := "/Users/m/Library/Android/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64 -netdelay none -avd Pixel_9 -no-window\n" +
-		"/Users/m/Library/Android/sdk/emulator/emulator @Tablet_API35\n/usr/bin/vim -avd notme\n"
-	got := parseRunningAVDs(ps)
-	if !got["Pixel_9"] || !got["Tablet_API35"] || got["notme"] || len(got) != 2 {
-		t.Fatalf("running = %v", got)
+func TestParseRunningEmulators(t *testing.T) {
+	ps := " 501 /Users/m/Library/Android/sdk/emulator/emulator -avd Pixel_9 -no-window\n" +
+		" 502 /Users/m/Library/Android/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64 -netdelay none -avd Pixel_9 -no-window\n" +
+		" 600 /Users/m/Library/Android/sdk/emulator/emulator @Tablet_API35\n" +
+		" 700 /usr/bin/vim -avd notme\n"
+	got := parseRunningEmulators(ps)
+	want := map[string]int{"Pixel_9": 502, "Tablet_API35": 600}
+	if len(got) != len(want) || got["Pixel_9"] != 502 || got["Tablet_API35"] != 600 {
+		t.Fatalf("running = %v, want %v", got, want)
+	}
+	// The qemu process wins whichever line comes first.
+	rev := " 502 /x/qemu-system-aarch64 -avd P\n 501 /x/emulator -avd P\n"
+	if got := parseRunningEmulators(rev); got["P"] != 502 {
+		t.Fatalf("reversed = %v", got)
 	}
 }
 

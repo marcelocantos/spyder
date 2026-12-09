@@ -114,6 +114,7 @@ l = sim_acquire(device_type="iPhone 16 Pro", runtime="18.6", owner="me", ttl_s=1
 ensure_session(device=l["udid"], path="/path/to/App.app", owner="me")
 sim_release(lease_id=l["id"], owner="me")
 emit(sim_leases())   # leases + booted simulators nobody leases (uptime_s)
+                     # each lease: requester {pid, t3_thread_id, name} (who asked; fields omitted when unknown)
 
 # Wi-Fi reachability (Android, 🎯T260). Each devices row carries "lan",
 # probed every minute: state ok, one_way (the device reaches the Mac but

@@ -48,6 +48,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/playerweb"
 	"github.com/marcelocantos/spyder/internal/pool"
 	"github.com/marcelocantos/spyder/internal/poolstore"
+	"github.com/marcelocantos/spyder/internal/requester"
 	"github.com/marcelocantos/spyder/internal/reservations"
 	"github.com/marcelocantos/spyder/internal/rest"
 	"github.com/marcelocantos/spyder/internal/runs"
@@ -532,7 +533,9 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 	// "MCP error -32000: Connection closed" before transparent reconnect
 	// succeeds. mark3labs/mcp-go ships heartbeat disabled by default.
 	mux.Handle("/mcp", server.NewStreamableHTTPServer(srv,
-		server.WithHeartbeatInterval(30*time.Second)))
+		server.WithHeartbeatInterval(30*time.Second),
+		// 🎯T307: leases record the process on the other end of the connection.
+		server.WithHTTPContextFunc(requester.WithRequest)))
 	mux.Handle(rest.Prefix, rest.NewHandler(handler))
 	// 🎯T91.5 the single-page dashboard over the app-channel surface.
 	// REST for mutations; 🎯T139 Verify live feed at /ws/verify.

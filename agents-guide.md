@@ -682,7 +682,7 @@ Arguments below are shown in keyword-call form. A `?` suffix means optional.
 | `sim_prune(unowned=True, idle_days=7, dry_run=True, owner?)` | List, or with `dry_run=False` and `owner` delete, unowned shut-down simulators and AVDs idle more than `idle_days`. | Never touches booted, leased, claimed or pool devices. Deletions logged to `~/.spyder/sim-prune.jsonl`. |
 | `sim_prune_runtimes(dry_run=True, owner?, include_newest=False)` | List or delete iOS runtimes and Android system images nothing uses. | Keeps the newest image per platform unless `include_newest`. |
 | `sim_claim(id, owner, project?, note?)` / `sim_unclaim(id, owner)` | Mark a hand-made simulator or AVD as someone's, so it is never reused or pruned. | |
-| `sim_leases()` | Leases, plus booted simulators with no lease (`unleased_booted`, with `uptime_s`). | Unleased simulators are reported, never shut down. |
+| `sim_leases()` | Leases (each with `requester` {pid, t3_thread_id, name} and, for Android emulators, `avd`/`pid`; omitted when unknown), plus booted simulators with no lease (`unleased_booted`, with `uptime_s`). | Unleased simulators are reported, never shut down. |
 | `sim_list(state?)` | List all iOS simulators (UDID, name, state, runtime). Booted sims appear in `devices`. | `state` filter: `Booted`, `Shutdown`, etc. |
 | `sim_create(name, device_type_id, runtime_id)` | Create a new iOS simulator; returns its UDID. | IDs from `xcrun simctl list devicetypes/runtimes --json`. |
 | `sim_boot(udid)` | Boot an iOS simulator by UDID. | Sim appears in `devices` once booted. |
@@ -690,7 +690,7 @@ Arguments below are shown in keyword-call form. A `?` suffix means optional.
 | `sim_delete(udid)` | Delete an iOS simulator by UDID (must be shut down first). | Irreversible. |
 | `emu_list()` | List all Android Virtual Devices (name, path, target, ABI). Booted emus appear in `devices`. | Read-only. |
 | `emu_create(name, system_image, device_profile)` | Create a new Android AVD. | System image must be pre-installed. |
-| `emu_boot(name)` | Start an Android emulator (headless). Appears in `devices` once fully booted (~30–90 s). | Returns the serial once the process is launched. |
+| `emu_boot(name, owner?, project?)` | Start an Android emulator (headless). Appears in `devices` once fully booted (~30–90 s). | Returns once the process is launched. Records a descriptive row in `sim_leases` (avd, pid, requester); it never causes a shutdown. `emu_shutdown` removes it. |
 | `emu_shutdown(serial)` | Shut down an Android emulator by serial (e.g. `emulator-5554`). | Sends `adb emu kill`. |
 | `emu_delete(name)` | Delete an AVD by name. | Irreversible. |
 | `pool_list()` | Current pool state for all templates (available/running/reserved counts per template). | Read-only. Pool must be configured via `~/.spyder/pool.yaml`. |
@@ -1424,7 +1424,8 @@ itself dies. A lease lives in the daemon, so it outlives the caller.
 ```starlark
 l = sim_acquire(device_type="iPhone 16 Pro", runtime="18.6", owner="yw2-layout",
                 name="yw2-layout-16pm", ttl_s=1800)
-# l = {"id": "…", "udid": "…", "action": "created" | "booted" | "already_running", "expires_at": …}
+# l = {"id": "…", "udid": "…", "action": "created" | "booted" | "already_running", "expires_at": …,
+#      "requester": {"pid": 4242, "t3_thread_id": "…", "name": "claude"}}
 ensure_session(device=l["udid"], path="/path/to/App.app", owner="yw2-layout")
 # … work …
 sim_release(lease_id=l["id"], owner="yw2-layout")
@@ -1453,6 +1454,42 @@ spyder sim leases --json
   every 30 s and undoes them as release would. Leases are kept in
   `~/.spyder/sim-leases.json`, so reaping resumes after a daemon restart,
   and an acquire cut short by a crash is undone on the next start.
+- **Who asked** (🎯T307): a lease records its `requester` when it is
+  acquired, keeps it through every renewal, and persists it with the lease.
+  `requester` is `{pid, t3_thread_id, name}`: the requesting process, its
+  `T3CODE_THREAD_ID`, and its executable name. Through the CLI the
+  requester is the CLI's parent (the agent's shell or the agent itself, not
+  the short-lived `spyder`) and the thread id comes from the CLI's own
+  environment. Through MCP the daemon finds the process on the other end
+  of the connection and reads its environment (same user only); if several
+  processes share that connection, or the lookup fails, nothing is
+  recorded. Each field is omitted when unknown, and `requester` itself is
+  omitted when nothing is known. An Android emulator lease also carries
+  `avd` (the name given to `emulator -avd`) and `pid` (the emulator's qemu
+  process) when spyder knows them; both are omitted otherwise. Today
+  only emulator boot records (below) carry them.
+  Example lease row from `sim_leases()`:
+
+  ```json
+  {"id": "16846b703c5be779", "udid": "5E1F0A2B-…", "name": "s", "owner": "agent",
+   "action": "booted", "ttl_s": 1800,
+   "requester": {"pid": 4242, "t3_thread_id": "thread-xyz", "name": "claude"}}
+  ```
+- **Emulator boot records.** `emu_boot` (MCP, and `spyder emu boot <avd>
+  [--as OWNER]`) adds a row to the same list: `avd`, `name` (the AVD name),
+  `owner` (the optional `owner` argument, default `unknown`), `action`
+  `booted`, `requester` as above, and `pid`, the emulator's qemu process
+  (the launcher's pid until qemu shows). It is `descriptive: true`: it has
+  no TTL (`ttl_s` 0, zero `expires_at`), the reaper skips it, and
+  `sim_renew`/`sim_release` refuse it. **Spyder never stops an emulator
+  because of it.** `emu_shutdown` removes the record, and a record whose
+  emulator process has gone is dropped the next time `sim_leases` runs.
+
+  ```json
+  {"id": "e5614bf3b39e877c", "name": "spyder_fold", "avd": "spyder_fold", "pid": 31337,
+   "owner": "agent", "action": "booted", "descriptive": true,
+   "requester": {"pid": 4242, "t3_thread_id": "thread-xyz", "name": "claude"}}
+  ```
 - **Unleased simulators are never touched.** `sim_leases()` lists booted
   simulators spyder does not lease, with how long each has been up, so
   strays can be found. Shutting them down is the owner's call.

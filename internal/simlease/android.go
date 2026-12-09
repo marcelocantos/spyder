@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -26,6 +27,7 @@ type AVD struct {
 	DeviceType  string // hw.device.name
 	SystemImage string // sdkmanager package id, e.g. system-images;android-35;google_apis;arm64-v8a
 	Running     bool
+	PID         int       // the emulator's qemu process while Running; 0 when unknown
 	LastUsedAt  time.Time // newest mtime among the .avd directory's entries
 	Bytes       int64
 }
@@ -154,7 +156,7 @@ func (a *FSAndroid) AVDs(ctx context.Context) ([]AVD, error) {
 	if err != nil {
 		return nil, err
 	}
-	running := runningAVDs(ctx)
+	running := runningEmulators(ctx)
 	var avds []AVD
 	for _, e := range entries {
 		name, ok := strings.CutSuffix(e.Name(), ".ini")
@@ -173,7 +175,8 @@ func (a *FSAndroid) AVDs(ctx context.Context) ([]AVD, error) {
 			IniPath:     ini,
 			DeviceType:  cfg["hw.device.name"],
 			SystemImage: sysdirToPackage(cfg["image.sysdir.1"]),
-			Running:     running[name],
+			Running:     running[name] > 0,
+			PID:         running[name],
 			Bytes:       a.dirBytes(ctx, dir),
 		}
 		if des, err := os.ReadDir(dir); err == nil {
@@ -201,32 +204,62 @@ func sysdirToPackage(sysdir string) string {
 // runningAVDs names the AVDs a running emulator process was started with
 // (`-avd NAME` or `@NAME`).
 func runningAVDs(ctx context.Context) map[string]bool {
-	out, err := exec.CommandContext(ctx, "ps", "-A", "-o", "command=").Output()
-	if err != nil {
-		return nil
+	out := map[string]bool{}
+	for name := range runningEmulators(ctx) {
+		out[name] = true
 	}
-	return parseRunningAVDs(string(out))
+	return out
 }
 
-func parseRunningAVDs(ps string) map[string]bool {
-	m := map[string]bool{}
+// runningEmulators maps each running AVD's name to its process id.
+func runningEmulators(ctx context.Context) map[string]int {
+	m, _ := psEmulators(ctx)
+	return m
+}
+
+func psEmulators(ctx context.Context) (map[string]int, error) {
+	out, err := exec.CommandContext(ctx, "ps", "-A", "-o", "pid=,command=").Output()
+	if err != nil {
+		return nil, err
+	}
+	return parseRunningEmulators(string(out)), nil
+}
+
+// parseRunningEmulators reads `ps -o pid=,command=` output. An AVD runs
+// as an `emulator` launcher that starts a `qemu-system-*` process; the
+// qemu process is the emulator, so its pid wins, and the launcher's pid
+// stands in only when no qemu process shows.
+func parseRunningEmulators(ps string) map[string]int {
+	m := map[string]int{}
+	isQemu := map[string]bool{}
 	for _, line := range strings.Split(ps, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 0 {
+		if len(fields) < 2 {
 			continue
 		}
+		pid, err := strconv.Atoi(fields[0])
+		if err != nil {
+			continue
+		}
+		fields = fields[1:]
 		exe := filepath.Base(fields[0])
-		if !strings.HasPrefix(exe, "emulator") && !strings.HasPrefix(exe, "qemu-system") {
+		qemu := strings.HasPrefix(exe, "qemu-system")
+		if !qemu && !strings.HasPrefix(exe, "emulator") {
 			continue
 		}
+		name := ""
 		for i, f := range fields[1:] {
 			switch {
 			case f == "-avd" && i+2 < len(fields):
-				m[fields[i+2]] = true
+				name = fields[i+2]
 			case strings.HasPrefix(f, "@") && len(f) > 1:
-				m[f[1:]] = true
+				name = f[1:]
 			}
 		}
+		if name == "" || (isQemu[name] && !qemu) {
+			continue
+		}
+		m[name], isQemu[name] = pid, qemu
 	}
 	return m
 }
@@ -313,5 +346,37 @@ func (a *FSAndroid) DeleteSystemImage(_ context.Context, id string) error {
 			_ = os.Remove(d) // fails harmlessly when not empty
 		}
 	}
+	return nil
+}
+
+// AttachEmulator records the Android virtual device behind lease ref
+// (by lease ID or UDID) and, when that AVD is running, its emulator's
+// qemu pid (🎯T307). The AVD name is recorded whether or not it runs;
+// the pid only when the Android host reports one. Both persist with the
+// lease and survive renewals.
+func (m *Manager) AttachEmulator(ctx context.Context, ref, avd string) error {
+	if avd == "" {
+		return errors.New("simlease: AttachEmulator: avd is required")
+	}
+	pid := 0
+	if m.android != nil {
+		avds, err := m.android.AVDs(ctx)
+		if err != nil {
+			return fmt.Errorf("simlease: list AVDs: %w", err)
+		}
+		for _, a := range avds {
+			if a.Name == avd && a.Running {
+				pid = a.PID
+			}
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l := m.findLocked(ref)
+	if l == nil {
+		return fmt.Errorf("%w: %s", ErrNotFound, ref)
+	}
+	l.AVD, l.PID = avd, pid
+	m.mustPersistLocked()
 	return nil
 }
