@@ -116,6 +116,12 @@ func TestPlayer_WasmWebCodecsH264_InChrome(t *testing.T) {
 	defer cancelAlloc()
 	browser, cancelBrowser := chromedp.NewContext(allocCtx)
 	defer cancelBrowser()
+	// Start the browser on a context with no deadline: the context that
+	// starts it owns it, and starting Chrome on a loaded host can take
+	// longer than any one step's deadline allows.
+	if err := chromedp.Do(browser); err != nil {
+		t.Fatalf("start browser: %v", err)
+	}
 	testCtx, cancelTest := context.WithTimeout(browser, 85*time.Second)
 	defer cancelTest()
 
