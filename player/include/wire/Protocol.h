@@ -105,6 +105,9 @@ struct FrameMeta {
 //      - In-app purchase confirmed on the glass (🎯T219.4): SP2P IapRequest
 //        (server → primary glass) and SP2p IapResult (glass → server),
 //        kStreamFeatIap. Without the bit the server's ge::iap::buy fails.
+//      - Frame pacing to the glass (🎯T224): SP2z PerfPing v2 grows trailing
+//        pacing fields (display refresh, presented / shed / arrived since the
+//        previous ping). Older readers ignore them; a v1 ping reads them as 0.
 constexpr uint16_t kProtocolVersion = 12;
 constexpr size_t   kMaxMessageSize = 512 * 1024 * 1024;  // 512MB (matches ged/bridge.go)
 
@@ -265,13 +268,26 @@ struct PerfReport {
 
 // SP2z (player → server): clock-offset probe. The server answers at once
 // with an SP2Z carrying kPerfReportEcho.
-constexpr uint16_t kPerfPingVersion = 1;
+//
+// v2 (🎯T224) adds the glass's pacing report: its display refresh and what
+// it did with the frames that arrived since its previous ping. The server
+// paces the session's frame production to it (src/bridge/GlassPace.h), so it
+// stops producing frames the glass sheds unseen. A v1 ping (16 bytes) parses
+// with these fields 0, which the server reads as "no report".
+constexpr uint16_t kPerfPingVersion = 2;
 
 struct PerfPing {
     uint32_t magic = kPerfPingMagic;
     uint16_t version = kPerfPingVersion;
     uint16_t _pad = 0;
     uint64_t playerUs = 0;         // player clock at send (unix epoch µs)
+    // v2+ (🎯T224):
+    uint32_t displayMilliHz = 0;   // glass display refresh, mHz (0 = unknown)
+    uint32_t paceWindowUs = 0;     // span the three counts cover (0 = no report)
+    uint16_t presented = 0;        // new frames presented in the span
+    uint16_t shed = 0;             // frames applied without drawing (a newer one waited)
+    uint16_t arrived = 0;          // frames that arrived off the wire
+    uint16_t _pacePad = 0;
 };
 
 // ── Game audio (🎯T218) ─────────────────────────────────────────────
@@ -667,7 +683,8 @@ static_assert(kBlobResendMagic == 0x53503252u, "SP2R");
 static_assert(kPerfReportMagic == 0x5350325Au, "SP2Z");
 static_assert(kPerfPingMagic == 0x5350327Au, "SP2z");
 static_assert(sizeof(PerfReport) == 72, "SP2Z v1 is 72 bytes");
-static_assert(sizeof(PerfPing) == 16, "SP2z v1 is 16 bytes");
+static_assert(sizeof(PerfPing) == 32, "SP2z v2 is 32 bytes (v1: the first 16)");
+static_assert(offsetof(PerfPing, displayMilliHz) == 16, "SP2z v2 fields trail v1");
 static_assert(kAudioMagic == 0x5350324Fu, "SP2O");
 static_assert(sizeof(AudioPacketHeader) == 40, "SP2O v1 header is 40 bytes");
 static_assert(sizeof(AudioStreamConfig) == 12, "SP2O config record is 12 bytes");

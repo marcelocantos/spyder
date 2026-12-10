@@ -178,6 +178,7 @@ Verdict classify(const Inputs& in) {
 
 void PerfMeter::onArrival(uint64_t arrivalUnixUs, uint64_t bytes, uint64_t serverUs) {
     ++arrived_;
+    ++paceArrived_;
     bytes_ += bytes;
     if (serverUs != 0)
         rawTransitMs_.push_back((double(arrivalUnixUs) - double(serverUs)) / 1000.0);
@@ -205,6 +206,7 @@ void PerfMeter::onReplay(double queueWaitMs, double replayMs, double acquireMs,
                          uint64_t nowSteadyUs) {
     ++replays_;
     shed_ += shed;
+    paceShed_ += static_cast<uint32_t>(std::max(shed, 0));
     qwSum_ += queueWaitMs;
     qwMax_ = std::max(qwMax_, queueWaitMs);
     replaySum_ += replayMs;
@@ -213,6 +215,7 @@ void PerfMeter::onReplay(double queueWaitMs, double replayMs, double acquireMs,
     presSum_ += presentCallMs;
     if (presented) {
         ++presented_;
+        ++pacePresented_;
         if (lastPresentUs_ != 0 && nowSteadyUs > lastPresentUs_) {
             const double pi = double(nowSteadyUs - lastPresentUs_) / 1000.0;
             piSum_ += pi;
@@ -221,6 +224,19 @@ void PerfMeter::onReplay(double queueWaitMs, double replayMs, double acquireMs,
         }
         lastPresentUs_ = nowSteadyUs;
     }
+}
+
+PerfMeter::PaceCounts PerfMeter::takePace(uint64_t nowSteadyUs) {
+    PaceCounts c;
+    if (paceStartUs_ != 0 && nowSteadyUs > paceStartUs_) {
+        c.windowUs = nowSteadyUs - paceStartUs_;
+        c.arrived = paceArrived_;
+        c.presented = pacePresented_;
+        c.shed = paceShed_;
+    }
+    paceStartUs_ = nowSteadyUs;
+    paceArrived_ = pacePresented_ = paceShed_ = 0;
+    return c;
 }
 
 void PerfMeter::onGpu(double gpuMs) {
