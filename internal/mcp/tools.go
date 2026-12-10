@@ -1084,6 +1084,9 @@ func (h *Handler) buildCandidates(platform string) []selector.Candidate {
 			info.Alias = e.Alias
 		}
 		isSimOrEmu := isSimulatorOrEmulator(info)
+		if isSimOrEmu {
+			e.Tags = h.emulatorTags(info, e.Tags)
+		}
 		isReserved := false
 		if h.reservations != nil {
 			ref := info.UUID
@@ -1100,6 +1103,47 @@ func (h *Handler) buildCandidates(platform string) []selector.Candidate {
 		})
 	}
 	return candidates
+}
+
+// emulatorPostureTimeout bounds the posture probe emulatorTags makes per
+// emulator while building selector candidates.
+const emulatorPostureTimeout = 5 * time.Second
+
+// emulatorTags adds the tags an emulator earns from what it is rather than
+// from an inventory entry (emulators rarely have one): "foldable" when it
+// reports fold states, so a selector such as
+// {"platform":"android","orientation_capable":true,"tags":["foldable"]}
+// resolves a foldable emulator (a pool clone of a Pixel Fold-class AVD)
+// and not any other emulator. Physical foldables carry the tag in their
+// inventory entry. The input slice is not modified.
+func (h *Handler) emulatorTags(info device.Info, tags []string) []string {
+	if containsFold(tags) {
+		return tags
+	}
+	adapter := h.android
+	if !strings.EqualFold(info.Platform, "android") || adapter == nil {
+		return tags
+	}
+	pc, ok := adapter.(device.PostureController)
+	if !ok {
+		return tags
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), emulatorPostureTimeout)
+	defer cancel()
+	st, err := pc.Posture(ctx, info.UUID)
+	if err != nil || !st.Foldable {
+		return tags
+	}
+	return append(append([]string(nil), tags...), "foldable")
+}
+
+func containsFold(tags []string) bool {
+	for _, t := range tags {
+		if strings.EqualFold(t, "foldable") {
+			return true
+		}
+	}
+	return false
 }
 
 // isSimulatorOrEmulator returns true when the device's UUID or model
