@@ -85,6 +85,7 @@ set(PLAYER_SOURCES
     ${PLAYER_ROOT}/src/player_stubs.cpp
     ${PLAYER_ROOT}/src/player_sprite_stub.cpp
     ${PLAYER_ROOT}/src/StreamAudio.cpp
+    ${PLAYER_ROOT}/src/AudioPlayout.cpp
     ${PLAYER_ROOT}/src/AudioFocus_ios.mm
     ${PLAYER_ROOT}/src/audio.cpp
     ${PLAYER_ROOT}/vendor/src/sqlite3.c

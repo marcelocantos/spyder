@@ -13,14 +13,17 @@
 // real-time slot for its first sample, on the same clock as the frames'
 // FrameMeta serverUs. Every block is scheduled to reach the speaker at
 // serverUs + D, one playout lag for the stream, so packets that arrive in a
-// burst queue back to back. D is the frames' emit-to-present lag (videoLag)
-// when the audio arrives in time for it, so audio lands with the frames
-// emitted alongside it; otherwise it is the earliest safe lag, the 90th
-// percentile of recent arrival lags plus a 10 ms margin and the output path.
-// Both lags include any clock offset between the hosts, which cancels. A
-// small frequency-ratio trim (SDL_SetAudioStreamFrequencyRatio) holds the
-// queue on schedule against clock drift; large errors are fixed at once by
-// dropping a packet or inserting silence.
+// burst queue back to back. D is the frames' serverUs-to-screen lag (present
+// lag plus display latency) when the audio arrives in time for it, so audio
+// lands with the frames emitted alongside it; otherwise it is the earliest
+// safe lag, the 95th percentile of recent arrival lags plus a 10 ms margin
+// and the output path. Both lags include any clock offset between the
+// hosts, which cancels. A block that would play late (the output ran dry in
+// a network stall) is dropped so the stream stays on schedule; a small
+// frequency-ratio trim (SDL_SetAudioStreamFrequencyRatio) holds the queue on
+// schedule against clock drift. The schedule itself is AudioPlayout
+// (include/player/AudioPlayout.h), which tools/check-audio-playout.cpp
+// exercises.
 //
 // Thread safety: onPacket may run on the transport's reader thread (so a
 // stalled render loop does not delay audio); the other methods run on the
