@@ -231,7 +231,8 @@ repo root is the attestation:
   5. `player-wire` — on macOS, `make check-wire` and then
      `./scripts/check-wire-ge-test.sh`. `make check-wire` runs the
      player layout oracle, `make -C player check-blobstore`,
-     `make -C player check-perf`, `make -C player check-pigeon-framing`,
+     `make -C player check-perf`, `make -C player check-audio-playout`,
+     `make -C player check-pigeon-framing`,
      `make -C player check-sigpipe`, and `scripts/check-wire-ge.sh`.
      Other operating systems skip this suite.
   6. `live` — `go test -run '_Live$' ./internal/device/...`, gated on

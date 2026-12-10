@@ -96,6 +96,8 @@ root, `make check-wire` runs that oracle, then `make -C player
 check-blobstore` (compressed blobs, the durable cache, corruption, and
 the SP2R resync on a cache miss), then `make -C player check-perf`
 (the performance-attribution oracle), then `make -C player
+check-audio-playout` (the streamed-audio playout schedule: late drops,
+re-lag, trim and sync target after a Wi-Fi stall), then `make -C player
 check-pigeon-framing` (the C++ pigeon framer against
 `internal/pigeonback/testdata/pigeon-framing.txt`, the fragment vector
 the Go framing test also reads), then `make -C player check-sigpipe`
