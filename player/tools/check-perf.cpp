@@ -286,6 +286,26 @@ int main() {
         CHECK(formatOverlay(s).rfind("server-bound (server stall 55 ms)\n", 0) == 0);
     }
 
+    {
+        // ge 🎯T224 pacing counts: independent of roll(), reset per take.
+        PerfMeter m(60);
+        CHECK(m.takePace(1'000'000).windowUs == 0);  // first take starts the window
+        for (int i = 0; i < 40; ++i) m.onArrival(1'000'000, 100, 0);
+        for (int i = 0; i < 30; ++i) m.onReplay(0, 1, 0, 0, 0, true, 1'100'000 + i * 10'000);
+        m.onReplay(0, 1, 0, 0, 10, true, 1'400'000);  // drew one, shed ten
+        (void)m.roll(1.0, 1'450'000);                 // the per-second roll leaves pacing alone
+        const auto c = m.takePace(1'500'000);
+        CHECK(c.windowUs == 500'000);
+        CHECK(c.arrived == 40);
+        CHECK(c.presented == 31);
+        CHECK(c.shed == 10);
+        const auto next = m.takePace(2'000'000);
+        CHECK(next.windowUs == 500'000);
+        CHECK(next.arrived == 0 && next.presented == 0 && next.shed == 0);
+        static_assert(sizeof(wire::PerfPing) == 32);
+        static_assert(wire::kPerfPingVersion == 2);
+    }
+
     std::printf("check-perf OK\n");
     return 0;
 }

@@ -53,6 +53,8 @@ private:
     perf::PerfMeter meter_;
     bool overlay_ = false;
     uint64_t lastPingUs_ = 0;
+    uint64_t lastDisplayQueryUs_ = 0;
+    uint32_t displayMilliHz_ = 0;  // ge 🎯T224, sent with each ping
     std::vector<double> gpuScratch_;
 };
 

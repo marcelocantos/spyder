@@ -96,8 +96,13 @@ int main() {
     CHECK(offsetof(PerfReport, echoPlayerUs) == 8);
     CHECK(offsetof(PerfReport, windowUs) == 32);
     CHECK(offsetof(PerfReport, throttleUs) == 68);
-    CHECK(sizeof(PerfPing) == 16);
+    CHECK(sizeof(PerfPing) == 32);  // v2 (ge 🎯T224); v1 is its first 16 bytes
     CHECK(offsetof(PerfPing, playerUs) == 8);
+    CHECK(offsetof(PerfPing, displayMilliHz) == 16);
+    CHECK(offsetof(PerfPing, paceWindowUs) == 20);
+    CHECK(offsetof(PerfPing, presented) == 24);
+    CHECK(offsetof(PerfPing, shed) == 26);
+    CHECK(offsetof(PerfPing, arrived) == 28);
     CHECK(std::is_trivially_copyable_v<PerfReport>);
     CHECK(std::is_trivially_copyable_v<PerfPing>);
     // v12 (ge 🎯T218): SP2O game audio.

@@ -18,6 +18,16 @@ namespace spyder {
 namespace {
 
 constexpr uint64_t kPingIntervalUs = 500'000;
+// The display mode can change (adaptive-refresh panels, a fold moving the
+// app to another screen), so the refresh is re-read every few seconds.
+constexpr uint64_t kDisplayQueryIntervalUs = 3'000'000;
+
+// The display's refresh in mHz; 0 when SDL does not know it.
+uint32_t displayMilliHz() {
+    const SDL_DisplayMode* dm = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
+    if (!dm || dm->refresh_rate <= 0.0f) return 0;
+    return static_cast<uint32_t>(dm->refresh_rate * 1000.0f + 0.5f);
+}
 constexpr double kDefaultTargetFps = 60.0;
 
 double envTargetFps() {
@@ -54,7 +64,17 @@ void PerfSession::tick(uint64_t nowSteadyUs) {
 #endif
     if (nowSteadyUs - lastPingUs_ >= kPingIntervalUs) {
         lastPingUs_ = nowSteadyUs;
-        wire_.sendPerfPing();  // no-op until the server has sent an SP2Z
+        if (lastDisplayQueryUs_ == 0 ||
+            nowSteadyUs - lastDisplayQueryUs_ >= kDisplayQueryIntervalUs) {
+            lastDisplayQueryUs_ = nowSteadyUs;
+            const uint32_t hz = displayMilliHz();
+            if (hz != displayMilliHz_)
+                SPDLOG_INFO("PerfSession: display refresh {:.1f} Hz", hz / 1000.0);
+            displayMilliHz_ = hz;
+        }
+        // No-op until the server has sent an SP2Z; carries the ge 🎯T224
+        // pacing report (display refresh + presented / shed since last).
+        wire_.sendPerfPing(displayMilliHz_);
     }
 }
 

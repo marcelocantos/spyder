@@ -191,7 +191,10 @@ public:
     // kStreamFeatPerfReport, and sendPerfPing() sends an SP2z clock probe —
     // a no-op until the server has proven it speaks SP2Z.
     void setPerfMeter(perf::PerfMeter* meter);
-    void sendPerfPing();
+    // ge 🎯T224: the ping (SP2z v2) also carries this glass's display
+    // refresh (mHz, 0 = unknown) and the meter's pacing counts since the
+    // previous ping, which the server paces its frame rate to.
+    void sendPerfPing(uint32_t displayMilliHz);
 
     // 🎯T219.2/.5 SP2U glass-effect payloads (MessageHeader stripped)
     // received since the last poll, in arrival order. Performed by

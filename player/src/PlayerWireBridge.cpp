@@ -1146,13 +1146,23 @@ bool PlayerWireBridge::pollCmdFrame(CmdDisplayFrame& out) {
 
 void PlayerWireBridge::setPerfMeter(perf::PerfMeter* meter) { i_->perf = meter; }
 
-void PlayerWireBridge::sendPerfPing() {
+void PlayerWireBridge::sendPerfPing(uint32_t displayMilliHz) {
     // Only a server that has sent SP2Z understands SP2z (🎯T220 gating).
     if (!i_->perf || !i_->perf->serverSeen() || !i_->conn || !i_->conn->isOpen()) return;
     wire::PerfPing ping{};
     ping.playerUs = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count());
+    // ge 🎯T224 pacing report (v2 fields; a v1 server ignores them).
+    const auto pace = i_->perf->takePace(static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count()));
+    constexpr uint32_t kU16Max = 0xFFFF;
+    ping.displayMilliHz = displayMilliHz;
+    ping.paceWindowUs = static_cast<uint32_t>(std::min<uint64_t>(pace.windowUs, 0xFFFFFFFFu));
+    ping.presented = static_cast<uint16_t>(std::min(pace.presented, kU16Max));
+    ping.shed = static_cast<uint16_t>(std::min(pace.shed, kU16Max));
+    ping.arrived = static_cast<uint16_t>(std::min(pace.arrived, kU16Max));
     wire::MessageHeader hdr{wire::kPerfPingMagic, static_cast<uint32_t>(sizeof(ping))};
     std::vector<uint8_t> m(sizeof(hdr) + sizeof(ping));
     std::memcpy(m.data(), &hdr, sizeof(hdr));

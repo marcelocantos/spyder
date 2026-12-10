@@ -165,6 +165,15 @@ public:
     const ClockSync& clock() const { return clock_; }
     bool serverSeen() const { return serverSeen_; }
 
+    // ge 🎯T224 pacing report: frames that arrived, were presented and were
+    // shed since the previous takePace(), and the span that covers. The
+    // server paces its frame rate to these (SP2z v2). Independent of roll().
+    struct PaceCounts {
+        uint64_t windowUs = 0;
+        uint32_t arrived = 0, presented = 0, shed = 0;
+    };
+    PaceCounts takePace(uint64_t nowSteadyUs);
+
 private:
     double target_;
     ClockSync clock_;
@@ -186,6 +195,9 @@ private:
     uint64_t lastPresentUs_ = 0;
     double piSum_ = 0, piMax_ = 0;
     int piN_ = 0;
+    // Pacing window (takePace).
+    uint64_t paceStartUs_ = 0;
+    uint32_t paceArrived_ = 0, pacePresented_ = 0, paceShed_ = 0;
     // Baseline raw transit: per-second minima over the last 60 s.
     std::deque<double> minHistory_;
 };
