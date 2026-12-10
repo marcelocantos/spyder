@@ -47,12 +47,14 @@ player-web:
 	$(MAKE) -C player web
 
 # Player wire layout oracle (macOS/C++ only — see ENT-006 / 🎯T132.6),
-# the glass's perf attribution oracle (ge 🎯T220, 🎯T285), and the pigeon
+# the glass's perf attribution oracle (ge 🎯T220, 🎯T285), its audio playout
+# schedule (ge 🎯T218), and the pigeon
 # fragment vector shared with the Go framer (🎯T265).
 check-wire:
 	$(MAKE) -C player check-wire
 	$(MAKE) -C player check-blobstore
 	$(MAKE) -C player check-perf
+	$(MAKE) -C player check-audio-playout
 	$(MAKE) -C player check-pigeon-framing
 	$(MAKE) -C player check-sigpipe
 	@./scripts/check-wire-ge.sh

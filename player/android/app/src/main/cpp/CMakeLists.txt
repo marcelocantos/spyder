@@ -165,6 +165,7 @@ add_library(main SHARED
     ${PLAYER_ROOT}/src/player_stubs.cpp
     ${PLAYER_ROOT}/src/player_sprite_stub.cpp
     ${PLAYER_ROOT}/src/StreamAudio.cpp
+    ${PLAYER_ROOT}/src/AudioPlayout.cpp
     ${PLAYER_ROOT}/src/AudioFocus_android.cpp
     ${PLAYER_ROOT}/src/audio.cpp
     ${PLAYER_ROOT}/src/VideoDecoder_android.cpp

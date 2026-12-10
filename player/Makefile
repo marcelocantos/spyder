@@ -109,6 +109,7 @@ CXX_SRC = \
 	$(PLAYER_ROOT)/src/player_sprite_stub.cpp \
 	$(PLAYER_ROOT)/src/player_stubs.cpp \
 	$(PLAYER_ROOT)/src/StreamAudio.cpp \
+	$(PLAYER_ROOT)/src/AudioPlayout.cpp \
 	$(PLAYER_ROOT)/src/AudioFocus_stub.cpp \
 	$(PLAYER_ROOT)/src/audio.cpp \
 	$(PLAYER_ROOT)/vendor/src/sqlpipe.cpp \
@@ -159,7 +160,7 @@ MM_OBJ  = $(patsubst $(PLAYER_ROOT)/%.mm,$(BUILD_DIR)/%.o,$(MM_SRC))
 C_OBJ   = $(patsubst $(PLAYER_ROOT)/%.c,$(BUILD_DIR)/%.o,$(C_SRC))
 OBJS    = $(CXX_OBJ) $(MM_OBJ) $(C_OBJ) $(PIGEON_OBJ)
 
-.PHONY: all player clean check-wire check-blobstore check-perf check-motion check-pigeon-framing check-sigpipe web check-wire-web
+.PHONY: all player clean check-wire check-blobstore check-perf check-audio-playout check-motion check-pigeon-framing check-sigpipe web check-wire-web
 
 all: player
 
@@ -207,6 +208,7 @@ WEB_CXX_SRC = \
 	$(PLAYER_ROOT)/src/player_sprite_stub.cpp \
 	$(PLAYER_ROOT)/src/player_stubs.cpp \
 	$(PLAYER_ROOT)/src/StreamAudio.cpp \
+	$(PLAYER_ROOT)/src/AudioPlayout.cpp \
 	$(PLAYER_ROOT)/src/AudioFocus_stub.cpp \
 	$(PLAYER_ROOT)/src/audio.cpp \
 	$(PLAYER_ROOT)/vendor/src/sqlpipe.cpp \
@@ -294,6 +296,14 @@ check-pigeon-framing: tools/check-pigeon-framing.cpp src/PigeonFraming.cpp \
 	    src/PigeonFraming.cpp -o $(BUILD_DIR)/check-pigeon-framing
 	$(BUILD_DIR)/check-pigeon-framing \
 	    $(SPYDER_ROOT)/internal/pigeonback/testdata/pigeon-framing.txt
+
+# ge 🎯T218 audio playout schedule: late drops, re-lag, trim, sync target.
+check-audio-playout: tools/check-audio-playout.cpp src/AudioPlayout.cpp \
+		include/player/AudioPlayout.h
+	@mkdir -p $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(DEFS) tools/check-audio-playout.cpp src/AudioPlayout.cpp \
+	    -o $(BUILD_DIR)/check-audio-playout
+	$(BUILD_DIR)/check-audio-playout
 
 # 🎯T219.1 SP2Q rate gate + session gating (glass side).
 check-motion: tools/check-motion.cpp src/MotionStream.cpp src/MotionStream.h \
