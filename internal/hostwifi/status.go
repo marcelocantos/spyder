@@ -16,10 +16,22 @@ import (
 // return inside that tick.
 const networksetupDeadline = 5 * time.Second
 
+// networksetupContext bounds one networksetup exec. Tests replace it
+// and fire the deadline themselves, so the bound does not depend on
+// the wall clock.
+var networksetupContext = func() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), networksetupDeadline)
+}
+
+// commandContext starts a child under ctx. The production networksetup
+// runner uses it; when ctx ends, the child is killed.
+func commandContext(ctx context.Context, name string, args ...string) *exec.Cmd {
+	return exec.CommandContext(ctx, name, args...)
+}
+
 // networksetupCmd runs one networksetup invocation. Tests replace it.
-// The production runner kills the child when ctx is done.
 var networksetupCmd = func(ctx context.Context, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, "networksetup", args...).CombinedOutput()
+	return commandContext(ctx, "networksetup", args...).CombinedOutput()
 }
 
 // Status is a point-in-time read of the macOS Wi-Fi hardware port.
@@ -88,12 +100,12 @@ func wifiDevice() (string, error) {
 	return "", fmt.Errorf("no Wi-Fi hardware port found")
 }
 
-// runNetworksetup runs one networksetup under networksetupDeadline.
+// runNetworksetup runs one networksetup under networksetupContext.
 // The caller returns when that deadline expires even if the command
 // has not exited, so a wedge cannot hold the status path. The same
-// context kills the child when the deadline fires.
+// context is passed to the child, which is killed when it fires.
 func runNetworksetup(args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), networksetupDeadline)
+	ctx, cancel := networksetupContext()
 	defer cancel()
 	type result struct {
 		out []byte

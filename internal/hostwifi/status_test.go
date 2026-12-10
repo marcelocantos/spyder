@@ -7,10 +7,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
+
+// hangBound is how long a missing start or a child that ignores the
+// deadline gets before the test reports it. It is not a window around
+// the deadline: the deadline is injected and fired by the test.
+const hangBound = time.Minute
 
 func TestReadStatus_WedgedNetworksetupReturnsByDeadline(t *testing.T) {
 	ports := []byte("Hardware Port: Wi-Fi\nDevice: en0\n\n")
@@ -27,59 +36,174 @@ func TestReadStatus_WedgedNetworksetupReturnsByDeadline(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			release := make(chan struct{})
+			prevCmd := networksetupCmd
+			prevCtx := networksetupContext
+			var mu sync.Mutex
+			var live *os.Process
+			t.Cleanup(func() {
+				networksetupCmd = prevCmd
+				networksetupContext = prevCtx
+				mu.Lock()
+				p := live
+				mu.Unlock()
+				if p != nil {
+					_ = p.Kill()
+				}
+			})
+			networksetupContext = func() (context.Context, context.CancelFunc) {
+				return newDeadlineCtx()
+			}
+
+			type startedChild struct {
+				dl  *deadlineCtx
+				cmd *exec.Cmd
+				err error
+			}
+			started := make(chan startedChild, 1)
+			reaped := make(chan error, 1)
 			var calls int
-			prev := networksetupCmd
 			networksetupCmd = func(ctx context.Context, args ...string) ([]byte, error) {
 				n := calls
 				calls++
-				if n == tc.block {
-					<-release
-					return nil, errors.New("networksetup still running")
+				if n != tc.block {
+					switch args[0] {
+					case "-listallhardwareports":
+						return ports, nil
+					case "-getairportpower":
+						return power, nil
+					case "-getairportnetwork":
+						return network, nil
+					default:
+						return nil, fmt.Errorf("unexpected args %q", args)
+					}
 				}
-				switch args[0] {
-				case "-listallhardwareports":
-					return ports, nil
-				case "-getairportpower":
-					return power, nil
-				case "-getairportnetwork":
-					return network, nil
-				default:
-					return nil, fmt.Errorf("unexpected args %q", args)
+				dl, ok := ctx.(*deadlineCtx)
+				if !ok {
+					err := fmt.Errorf("deadline context did not reach the child: %T", ctx)
+					started <- startedChild{err: err}
+					return nil, err
 				}
+				// Production starter. sleep ignores its own exit; only
+				// the deadline context can kill it.
+				cmd := commandContext(ctx, "sleep", "99999")
+				if err := cmd.Start(); err != nil {
+					err = fmt.Errorf("start sleep: %w", err)
+					started <- startedChild{err: err}
+					return nil, err
+				}
+				mu.Lock()
+				live = cmd.Process
+				mu.Unlock()
+				started <- startedChild{dl: dl, cmd: cmd}
+				err := cmd.Wait()
+				reaped <- err
+				return nil, err
 			}
-			t.Cleanup(func() {
-				networksetupCmd = prev
-				close(release)
-			})
 
-			started := time.Now()
-			got := make(chan error, 1)
+			readErr := make(chan error, 1)
 			go func() {
 				_, err := ReadStatus()
-				got <- err
+				readErr <- err
 			}()
-			limit := networksetupDeadline + time.Second
+
+			var child startedChild
 			select {
-			case err := <-got:
-				elapsed := time.Since(started)
-				if elapsed+200*time.Millisecond < networksetupDeadline {
-					t.Fatalf("ReadStatus returned in %v, before deadline %v", elapsed, networksetupDeadline)
-				}
-				if elapsed > limit {
-					t.Fatalf("ReadStatus returned after %v, deadline %v", elapsed, networksetupDeadline)
-				}
-				if err == nil || !errors.Is(err, context.DeadlineExceeded) {
-					t.Fatalf("ReadStatus err = %v, want deadline exceeded", err)
-				}
-				if !strings.Contains(err.Error(), tc.want) {
-					t.Fatalf("ReadStatus err = %q, want it to name %s", err, tc.want)
-				}
-			case <-time.After(limit):
-				t.Fatalf("ReadStatus still blocked after %v; a wedged networksetup hung the status path", limit)
+			case child = <-started:
+			case err := <-readErr:
+				t.Fatalf("ReadStatus returned before the wedged child started: %v", err)
+			case <-time.After(hangBound):
+				t.Fatal("wedged child never started")
+			}
+			if child.err != nil {
+				t.Fatal(child.err)
+			}
+			pid := child.cmd.Process.Pid
+			select {
+			case err := <-reaped:
+				t.Fatalf("child reaped before the deadline: %v", err)
+			default:
+			}
+			if err := syscall.Kill(pid, 0); err != nil {
+				t.Fatalf("child not alive before the deadline: %v", err)
+			}
+
+			child.dl.fire()
+
+			var waitErr error
+			select {
+			case waitErr = <-reaped:
+			case <-time.After(hangBound):
+				t.Fatal("child was not killed and reaped when the deadline fired")
+			}
+			state := child.cmd.ProcessState
+			ws, ok := waitStatus(state)
+			if !ok || !ws.Signaled() || ws.Signal() != syscall.SIGKILL {
+				t.Fatalf("child exit = %v state=%v, want SIGKILL", waitErr, state)
+			}
+			if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+				t.Fatalf("child pid %d still present after Wait: %v", pid, err)
+			}
+
+			var err error
+			select {
+			case err = <-readErr:
+			case <-time.After(hangBound):
+				t.Fatal("ReadStatus did not return after the child was reaped")
+			}
+			if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("ReadStatus err = %v, want deadline exceeded", err)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ReadStatus err = %q, want it to name %s", err, tc.want)
 			}
 		})
 	}
+}
+
+// deadlineCtx is a context whose deadline the test fires. Err reports
+// context.DeadlineExceeded once fired, which is what a timeout context
+// reports, without waiting on the wall clock.
+type deadlineCtx struct {
+	context.Context
+	done chan struct{}
+	once sync.Once
+}
+
+func newDeadlineCtx() (*deadlineCtx, context.CancelFunc) {
+	d := &deadlineCtx{Context: context.Background(), done: make(chan struct{})}
+	return d, d.fire
+}
+
+func (d *deadlineCtx) fire() {
+	d.once.Do(func() { close(d.done) })
+}
+
+func (d *deadlineCtx) Done() <-chan struct{} { return d.done }
+
+func (d *deadlineCtx) Err() error {
+	select {
+	case <-d.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+func (d *deadlineCtx) Deadline() (time.Time, bool) {
+	select {
+	case <-d.done:
+		return time.Unix(0, 1), true
+	default:
+		return time.Time{}, false
+	}
+}
+
+func waitStatus(state *os.ProcessState) (syscall.WaitStatus, bool) {
+	if state == nil {
+		return 0, false
+	}
+	ws, ok := state.Sys().(syscall.WaitStatus)
+	return ws, ok
 }
 
 func TestReadStatus_PromptNetworksetupUnchanged(t *testing.T) {
