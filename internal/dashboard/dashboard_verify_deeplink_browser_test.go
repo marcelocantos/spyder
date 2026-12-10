@@ -136,6 +136,12 @@ steps:
 	defer cancelAlloc()
 	ctx, cancel := chromedp.NewContext(allocCtx)
 	defer cancel()
+	// Start the browser on a context with no deadline: the context that
+	// starts it owns it, and starting Chrome on a loaded host can take
+	// longer than any one step's deadline allows.
+	if err := chromedp.Do(ctx); err != nil {
+		t.Fatalf("start browser: %v", err)
+	}
 	ctx, cancelTimeout := context.WithTimeout(ctx, 30*time.Second)
 	defer cancelTimeout()
 

@@ -68,7 +68,8 @@ func TestDashboard_IdleTabInRealBrowser(t *testing.T) {
 	browser, cancelBrowser := chromedp.NewContext(allocCtx)
 	defer cancelBrowser()
 	// Start the browser on a context with no deadline: the context that
-	// starts it owns it, and a timed one would close it mid-test.
+	// starts it owns it, and starting Chrome on a loaded host can take
+	// longer than any one step's deadline allows.
 	if err := chromedp.Do(browser); err != nil {
 		t.Fatalf("start browser: %v", err)
 	}
