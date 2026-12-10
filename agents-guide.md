@@ -2033,22 +2033,47 @@ spyder halts Android emulators and iOS simulators that nobody is using
 but that still use the host. Once a minute it finds every running
 emulator (a `qemu-system` process started with `-avd`) and simulator (a
 `launchd_sim` process), however it was started, and measures its process
-tree's CPU and resident memory.
+tree's CPU and memory. Memory is the tree's physical footprint (what
+Activity Monitor shows as Memory), which counts pages shared between a
+simulator's processes once; the summed resident set (`rss_mb`) is shown
+beside it but no longer decides anything.
 
-- **Use.** Any of these counts: a verb naming the device (`device`,
-  `serial` or `udid` argument; `emu_*`/`sim_*` `name`), a reservation on
-  it, `emu_boot`, a cv job holding the `lab` pool, another process whose
-  command line names its serial, UDID or AVD (`xcodebuild -destination
-  id=…`, `adb -s emulator-5554 …`, `flutter run -d …`), and the owner
-  looking at it: Simulator or Xcode (simulators), Android Studio or an
-  emulator window (emulators) frontmost while the keyboard or mouse was
-  used in the last 5 minutes. An app running on the device is not use: a
-  headless emulator running a game nobody drives is idle.
-- **Halt.** A device with no use for 20 minutes (10 while loadmon reports
-  host CPU or memory at 85% or more) that still uses 0.05 cores or 512 MB
-  is halted: `adb emu kill` (SIGTERM to qemu if that fails) for an
-  emulator, `simctl shutdown` for a simulator. A failed halt is retried
-  after another idle period.
+- **Use.** Any of these counts:
+  - a verb naming the device (`device`, `serial` or `udid` argument;
+    `emu_*`/`sim_*` `name`), a reservation on it, or `emu_boot`;
+  - an app-channel call (`app_call`, `app_state`, `app_ping`, … on a
+    session) to an app running on it; the app's own log and perf pushes
+    are not use;
+  - a live stream session (a player attached to a stream server) whose
+    server or player connection comes from a process inside the
+    device's tree, or whose server name is the name of an app with an
+    app-channel session on the device (a game on an emulator reaches
+    the relay through `adb reverse`, so its connection belongs to adb);
+  - a cv job holding the `lab` pool whose label names the device
+    (serial, UDID, AVD or simulator name), or whose own process tree
+    started the device;
+  - another process whose command line names its serial, UDID, AVD or
+    simulator name (`xcodebuild -destination id=…` or `name=iPhone 16`,
+    `adb -s emulator-5554 …`, `flutter run -d …`). A mention of a longer
+    running name (`iPhone 16 Pro`) is not a mention of `iPhone 16`;
+  - the owner looking at it: Simulator or Xcode (simulators), Android
+    Studio or an emulator window (emulators) frontmost while the keyboard
+    or mouse was used in the last 5 minutes.
+
+  An app running on the device is not use: a headless emulator running a
+  game nobody drives or watches is idle. A lab job that neither names the
+  device in its label nor started it does not count; name the device in
+  the job's label (`cv -d -label 'ge checks on emulator-5554' …`) when it
+  drives a device it did not start.
+- **Halt.** A device with no use for 20 minutes that still uses 0.05
+  cores or 512 MB is halted: `adb emu kill` (SIGTERM to qemu if that
+  fails) for an emulator, `simctl shutdown` for a simulator. While
+  loadmon reports host CPU or memory at 85% or more the limit drops to
+  10 minutes, but only as far as the pressure needs: devices idle for
+  between 10 and 20 minutes are halted heaviest first (memory, then CPU),
+  and after each one spyder waits 10 seconds and asks loadmon again. Once
+  the pressure has cleared the rest stay up (verdict `idle (pressure
+  cleared)`). A failed halt is retried after another idle period.
 - **Exempt.** A simulator under a `sim_acquire` lease (its expiry ends
   it), template-pool devices (`spyder-pool-*`, which the pool's linger
   timer manages), and keep-alives: `idle_halt(action="keep",
@@ -2056,14 +2081,20 @@ tree's CPU and resident memory.
   `action="unkeep"`. CLI: `spyder idle-halt keep <device> [--for 2h]`.
   Keep-alives live in `~/.spyder/idle-keep.json`.
 - **Record.** Each halt is logged, published as `vdev.halted` (kind,
-  reason, idle time, last use, CPU, memory, host pressure and who started
-  the device, from its `emu_boot` record or simulator lease history), and
-  appended to `~/.spyder/idle-halts.jsonl`.
+  reason, idle time, last use, CPU, `mem_mb`, `rss_mb`, host pressure,
+  who started the device from its `emu_boot` record or simulator lease
+  history, and `t3_thread`), and appended to `~/.spyder/idle-halts.jsonl`.
+- **Tell the thread.** When the device was started from a T3 Code
+  thread (the `emu_boot` or last `sim_acquire` requester, 🎯T307),
+  spyder posts the halt to that thread with `t3 thread send`: what was
+  halted, why, its last use, and the command that keeps it up next time.
 - **Status.** `idle_halt()` (CLI `spyder idle-halt`) lists each running
-  emulator and simulator with `cpu_cores`, `rss_mb`, `last_use`,
-  `last_use_by`, `idle_for` and `verdict` (`in_use`, `idle` with
-  `halt_after`, `light`, `exempt: …`, `halt_failed`), plus keep-alives
-  and recent halts.
+  emulator and simulator with `cpu_cores`, `mem_mb`, `rss_mb`,
+  `last_use`, `last_use_by`, `idle_for` and `verdict` (`in_use`, `idle`
+  with `halt_after`, `light`, `exempt: …`, `halt_failed`, `idle
+  (pressure cleared)`), plus keep-alives and recent halts. The
+  dashboard's **Idle halt** tab (`/dashboard#idle`) shows the same and
+  sets or removes keep-alives.
 - **Daemon settings.** `SPYDER_IDLE_HALT=off` records but never halts;
   `SPYDER_IDLE_HALT_AFTER=45m` changes the idle limit;
   `SPYDER_LOADMON_URL` points at loadmon (default

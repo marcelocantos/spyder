@@ -172,6 +172,16 @@ func sessionInfoFrom(s *appchannel.Session) sessionInfo {
 // resolution, so an active agent loop keeps the 24h idle timer
 // from firing.
 func (h *Handler) requireSession(args map[string]any) (*appchannel.Session, *mcpgo.CallToolResult) {
+	s, res := h.resolveSession(args)
+	// A call over the app channel is someone using the device the app
+	// runs on (🎯T308); the app's own pushes are not.
+	if s != nil && s.Listener() != nil {
+		h.vdevUse.note(s.Listener().Key.DeviceID, "app channel call", time.Now())
+	}
+	return s, res
+}
+
+func (h *Handler) resolveSession(args map[string]any) (*appchannel.Session, *mcpgo.CallToolResult) {
 	if h.appChannel == nil {
 		res, _ := toolErr("app channel not configured")
 		return nil, res

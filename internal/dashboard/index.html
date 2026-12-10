@@ -259,6 +259,7 @@
       <div class="tab" data-tab="stream">Stream</div>
       <div class="tab" data-tab="battery">Battery</div>
       <div class="tab" data-tab="network">Network</div>
+      <div class="tab" data-tab="idle">Idle halt</div>
       <div class="tab" data-tab="verify">Verify<span id="verify-badge" class="tab-count hidden" aria-live="polite">0</span></div>
     </div>
     <div class="content">
@@ -347,6 +348,29 @@
             <tbody id="net-body"><tr><td colspan="9" class="muted">Loading…</td></tr></tbody>
           </table>
         </div>
+      </div>
+
+      <div id="tab-idle" class="tabpane hidden">
+        <div class="row">
+          <h2 style="margin:0">Idle halt</h2>
+          <button class="sm" id="idle-refresh">Refresh</button>
+          <span class="muted" id="idle-stat"></span>
+        </div>
+        <p class="muted">Every running emulator and simulator, checked each minute. One that nobody uses for the idle
+          limit while it still uses the host is halted (🎯T308). <b>Keep 2h</b> exempts it for two hours.</p>
+        <div class="net-wrap">
+          <table id="idle-table">
+            <thead><tr><th>Device</th><th>Kind</th><th>Verdict</th><th>Cores</th><th>Memory</th><th>Idle</th>
+              <th>Last use</th><th>Halts in</th><th></th></tr></thead>
+            <tbody id="idle-body"><tr><td colspan="9" class="muted">Loading…</td></tr></tbody>
+          </table>
+        </div>
+        <h2 style="margin:18px 0 4px">Keep-alives</h2>
+        <div class="net-wrap"><table><thead><tr><th>Device</th><th>Until</th><th>Reason</th><th></th></tr></thead>
+          <tbody id="idle-keeps"></tbody></table></div>
+        <h2 style="margin:18px 0 4px">Recent halts</h2>
+        <div class="net-wrap"><table><thead><tr><th>When</th><th>Device</th><th>Why</th><th>Last use</th><th>Started by</th></tr></thead>
+          <tbody id="idle-halts"></tbody></table></div>
       </div>
 
       <div id="tab-verify" class="tabpane hidden">
@@ -464,7 +488,7 @@ function keepTabInView() {
 window.addEventListener("resize", keepTabInView);
 
 function showTab(tab, force) {
-  if (tab !== "stream" && tab !== "battery" && tab !== "network" && tab !== "verify" && !sel) return;
+  if (tab !== "stream" && tab !== "battery" && tab !== "network" && tab !== "idle" && tab !== "verify" && !sel) return;
   curTab = tab;
   for (const t of document.querySelectorAll(".tab")) t.classList.toggle("sel", t.dataset.tab === tab);
   keepTabInView();
@@ -472,18 +496,19 @@ function showTab(tab, force) {
   $("tab-" + tab).classList.remove("hidden");
   $("none").classList.add("hidden");
   const shot = document.querySelector(".shotpanel");
-  if (shot) shot.classList.toggle("hidden", tab === "battery" || tab === "network" || tab === "verify");
+  if (shot) shot.classList.toggle("hidden", tab === "battery" || tab === "network" || tab === "idle" || tab === "verify");
   stopLogPoll();
   stopBattPoll();
   stopNetPoll();
+  stopIdlePoll();
   stopBwPoll();
   if (tab === "verify") stopShotPoll();
   else if (sel) startShotPoll();
-  if (tab === "battery" || tab === "network") {
+  if (tab === "battery" || tab === "network" || tab === "idle") {
     if (location.hash !== "#" + tab) history.replaceState(null, "", "#" + tab);
   } else if (tab === "verify") {
     if (!location.hash.startsWith("#verify")) history.replaceState(null, "", "#verify");
-  } else if (location.hash === "#battery" || location.hash === "#network" || location.hash.startsWith("#verify")) {
+  } else if (location.hash === "#battery" || location.hash === "#network" || location.hash === "#idle" || location.hash.startsWith("#verify")) {
     history.replaceState(null, "", location.pathname + location.search);
   }
   if (tab === "tweaks") loadTweaks();
@@ -492,6 +517,7 @@ function showTab(tab, force) {
   else if (tab === "stream") { loadStreamServers(); startBwPoll(); }
   else if (tab === "battery") startBattPoll(true);
   else if (tab === "network") startNetPoll();
+  else if (tab === "idle") startIdlePoll();
 }
 for (const t of document.querySelectorAll(".tab")) t.onclick = () => showTab(t.dataset.tab);
 
@@ -896,6 +922,59 @@ async function loadNetwork() {
     $("net-stat").textContent = e.message;
   }
 }
+// ---- idle halt (🎯T308) ---------------------------------------------------
+let idleTimer = null;
+function stopIdlePoll() { if (idleTimer) { clearInterval(idleTimer); idleTimer = null; } }
+function startIdlePoll() {
+  loadIdle();
+  stopIdlePoll();
+  idleTimer = setInterval(() => { if (curTab === "idle") loadIdle(); }, 15000);
+}
+function idleName(d) { return d.name ? `${d.name} (${d.id})` : d.id; }
+function renderIdle(st) {
+  const devs = st.devices || [];
+  $("idle-stat").textContent = `limit ${st.idle_after}${st.enabled ? "" : " · halting disabled"}${st.pressure ? " · host under pressure: " + st.pressure : ""}${st.probe_error ? " · " + st.probe_error : ""}`;
+  $("idle-body").innerHTML = devs.length ? devs.map(d => {
+    const key = d.kind === "emulator" ? (d.name || d.id) : d.id;
+    const cls = d.verdict === "in_use" ? "ok" : (d.verdict.startsWith("halt") ? "bad" : "");
+    return `<tr><td>${esc(idleName(d))}</td><td>${esc(d.kind)}${d.headless ? " · headless" : ""}</td>
+      <td><span class="net-state ${cls}">${esc(d.verdict)}</span></td>
+      <td>${d.cpu_cores < 0 ? "—" : esc(d.cpu_cores.toFixed(2))}</td>
+      <td title="resident ${esc(d.rss_mb)} MB">${esc(d.mem_mb)} MB</td>
+      <td>${esc(d.idle_for)}</td><td>${esc(d.last_use_by)}</td><td>${esc(d.halt_after || "—")}</td>
+      <td><button class="sm idle-keep" data-device="${esc(key)}">Keep 2h</button></td></tr>`;
+  }).join("") : `<tr><td colspan="9" class="muted">No emulators or simulators running.</td></tr>`;
+  const keeps = st.keep_alive || [];
+  $("idle-keeps").innerHTML = keeps.length ? keeps.map(k => `<tr><td>${esc(k.device)}</td>
+      <td>${k.until ? esc(new Date(k.until).toLocaleString()) : "forever"}</td><td>${esc(k.reason || "")}</td>
+      <td><button class="sm idle-unkeep" data-device="${esc(k.device)}">Remove</button></td></tr>`).join("")
+    : `<tr><td colspan="4" class="muted">None.</td></tr>`;
+  const halts = (st.recent_halts || []).slice().reverse();
+  $("idle-halts").innerHTML = halts.length ? halts.map(h => `<tr><td>${esc(netAgo(h.at))}</td>
+      <td>${esc(idleName(h.device))}</td><td>${esc(h.error ? "failed: " + h.error : h.reason)}</td>
+      <td>${esc(h.last_use_by)}</td><td>${esc(h.started_by || "")}</td></tr>`).join("")
+    : `<tr><td colspan="5" class="muted">None since the daemon started.</td></tr>`;
+  for (const b of document.querySelectorAll(".idle-keep")) b.onclick = () => idleKeep("keep", b.dataset.device);
+  for (const b of document.querySelectorAll(".idle-unkeep")) b.onclick = () => idleKeep("unkeep", b.dataset.device);
+}
+async function loadIdle() {
+  try {
+    renderIdle(await callTool("idle_halt", {}));
+  } catch (e) {
+    $("idle-stat").textContent = e.message;
+  }
+}
+async function idleKeep(action, device) {
+  try {
+    const args = {action, device};
+    if (action === "keep") Object.assign(args, {for: "2h", reason: "dashboard", owner: "dashboard"});
+    renderIdle(await callTool("idle_halt", args));
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+$("idle-refresh").onclick = () => loadIdle();
+
 async function netProbeNow() {
   $("net-stat").textContent = "probing…";
   try {
@@ -1855,6 +1934,7 @@ startVerifyWS();
 if (location.hash.startsWith("#verify")) showTab("verify");
 else if (location.hash === "#battery") showTab("battery");
 else if (location.hash === "#network") showTab("network");
+else if (location.hash === "#idle") showTab("idle");
 window.addEventListener("hashchange", () => {
   if (location.hash.startsWith("#verify")) {
     showTab("verify");
@@ -1865,6 +1945,7 @@ window.addEventListener("hashchange", () => {
     }
   } else if (location.hash === "#battery") showTab("battery");
   else if (location.hash === "#network") showTab("network");
+  else if (location.hash === "#idle") showTab("idle");
 });
 </script>
 </body>

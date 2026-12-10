@@ -15,6 +15,9 @@ often fails; Android is supported via `adb`.
 - Device state snapshots (battery, charging, thermal, foreground app)
 - Fleet battery history (connected iOS/Android sampled every minute into
   `~/.spyder/battery/`; dashboard tab `/dashboard#battery`)
+- Idle halt (🎯T308): emulators and simulators nobody uses that still
+  load the host are halted, and the thread that started them is told;
+  dashboard tab `/dashboard#idle`
 - Lab power policy (🎯T194): drain trend, step-in at 10%, recharge hold
   to 30%, lease admission, and stopping idle apps it launched. It never
   sleeps or locks a device

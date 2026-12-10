@@ -22,14 +22,17 @@ import (
 	"github.com/marcelocantos/spyder/internal/notify"
 	"github.com/marcelocantos/spyder/internal/paths"
 	"github.com/marcelocantos/spyder/internal/simlease"
+	"github.com/marcelocantos/spyder/internal/streamrelay"
 	"github.com/marcelocantos/spyder/internal/vdevidle"
 )
 
 // Idle halt (🎯T308): spyder halts emulators and simulators that nobody
 // uses but that still consume the host. internal/vdevidle does the
 // watching; this file supplies spyder's own use signals (verbs,
-// reservations, leases, boot records), the halt itself, and the
-// announcement.
+// app-channel calls, reservations, leases, boot records, stream
+// sessions), the halt itself, and the announcement: a log line, the
+// vdev.halted event, and a message to the T3 thread that started the
+// device.
 
 // Environment overrides for the daemon.
 const (
@@ -91,9 +94,9 @@ func (h *Handler) noteVdevUse(verb string, args map[string]any) {
 		if v == "" || (key == "name" && !strings.HasPrefix(verb, "emu_") && !strings.HasPrefix(verb, "sim_")) {
 			continue
 		}
-		h.vdevUse.note(v, verb, now)
+		h.vdevUse.note(v, "spyder verb "+verb, now)
 		if id := h.deviceIDForRef(v); id != v {
-			h.vdevUse.note(id, verb, now)
+			h.vdevUse.note(id, "spyder verb "+verb, now)
 		}
 	}
 }
@@ -139,6 +142,7 @@ func (h *Handler) NewIdleHaltWatcher(cfg vdevidle.Config, host vdevidle.Host, on
 		StartedBy: h.vdevStartedBy,
 		OnHalt:    h.announceHalt,
 		Only:      only,
+		Peers:     h.vdevPeers,
 		// spyder's own adb and simctl children (battery samples, log
 		// captures) are not someone using the device.
 		Self: os.Getpid(),
@@ -161,7 +165,7 @@ func (h *Handler) vdevLastUse(d vdevidle.Device) (time.Time, string) {
 	var at time.Time
 	why := ""
 	if m, ok := h.vdevUse.get(d.ID, d.Name, d.PIDKey()); ok {
-		at, why = m.at, "spyder verb "+m.verb
+		at, why = m.at, m.verb
 	}
 	if h.reservations != nil {
 		for _, r := range h.reservations.List() {
@@ -178,7 +182,67 @@ func (h *Handler) vdevLastUse(d vdevidle.Device) (time.Time, string) {
 			at, why = rec.AcquiredAt, "emu_boot by "+rec.Owner
 		}
 	}
+	if why := h.streamOnDevice(d); why != "" {
+		return time.Now(), why
+	}
 	return at, why
+}
+
+// streamSessions lists the relay's live player↔server sessions.
+func (h *Handler) streamSessions() []streamrelay.SessionInfo {
+	r, ok := h.streamRelay.(interface {
+		Sessions() []streamrelay.SessionInfo
+	})
+	if !ok {
+		return nil
+	}
+	return r.Sessions()
+}
+
+// vdevPeers is every connection of a live stream session. The watcher
+// finds which device's process tree holds each one: the game serving
+// from a simulator, or a player running on an emulator.
+func (h *Handler) vdevPeers() []vdevidle.Peer {
+	var peers []vdevidle.Peer
+	for _, s := range h.streamSessions() {
+		why := fmt.Sprintf("stream session %s (%s)", s.ID, s.ServerName)
+		for _, addr := range []string{s.ServerRemote, s.WireRemote, s.PlayerRemote} {
+			if addr != "" {
+				peers = append(peers, vdevidle.Peer{Addr: addr, Why: why})
+			}
+		}
+	}
+	return peers
+}
+
+// streamOnDevice catches what vdevPeers cannot: a game on an emulator
+// reaches the relay through adb reverse, so its connection belongs to
+// adb, not the emulator. When an app on d has an app-channel session
+// whose name is the stream server's, a player watching that server is
+// using d.
+func (h *Handler) streamOnDevice(d vdevidle.Device) string {
+	if h.appChannel == nil {
+		return ""
+	}
+	streams := h.streamSessions()
+	if len(streams) == 0 {
+		return ""
+	}
+	for _, s := range h.appChannel.Sessions() {
+		l, hello := s.Listener(), s.HelloInfo()
+		if l == nil || hello == nil || hello.AppName == "" {
+			continue
+		}
+		if !strings.EqualFold(l.Key.DeviceID, d.ID) && !strings.EqualFold(l.Key.DeviceID, d.Name) {
+			continue
+		}
+		for _, st := range streams {
+			if strings.EqualFold(st.ServerName, hello.AppName) {
+				return fmt.Sprintf("stream session %s (%s) watching its app", st.ID, st.ServerName)
+			}
+		}
+	}
+	return ""
 }
 
 // vdevExempt leaves a leased simulator to the lease book, whose expiry
@@ -278,17 +342,115 @@ func waitExit(ctx context.Context, pid int, wait time.Duration) bool {
 	}
 }
 
-// announceHalt publishes vdev.halted.
+// announceHalt publishes vdev.halted and tells the T3 thread that
+// started the device, when one is known.
 func (h *Handler) announceHalt(hl vdevidle.Halt) {
 	state := "halted"
 	if hl.Error != "" {
 		state = "halt_failed"
 	}
+	thread := h.vdevStarterThread(hl.Device)
 	h.publishNotification(notify.Event{Event: "vdev.halted", Device: hl.Device.Name, DeviceID: hl.Device.ID, Data: map[string]string{
 		"kind": hl.Device.Kind, "state": state, "reason": hl.Reason, "idle_for": hl.IdleFor,
 		"last_use": hl.LastUseBy, "started_by": hl.StartedBy, "cpu_cores": strconv.FormatFloat(hl.CPU, 'f', 2, 64),
-		"rss_mb": strconv.FormatInt(hl.RSSMB, 10), "pressure": hl.Pressure, "error": hl.Error,
+		"rss_mb": strconv.FormatInt(hl.RSSMB, 10), "mem_mb": strconv.FormatInt(hl.MemMB, 10),
+		"pressure": hl.Pressure, "error": hl.Error, "t3_thread": thread,
 	}})
+	if thread != "" && hl.Error == "" {
+		msg := haltNotice(hl)
+		go func() {
+			if err := t3ThreadSend(thread, msg); err != nil {
+				slog.Warn("idle halt: telling the thread that started the device failed", "thread", thread, "device", hl.Device.ID, "error", err)
+			}
+		}()
+	}
+}
+
+// vdevStarterThread is the T3 thread that booted the emulator or leased
+// the simulator (🎯T307), or "".
+func (h *Handler) vdevStarterThread(d vdevidle.Device) string {
+	m := h.simLeaseManager()
+	if m == nil {
+		return ""
+	}
+	if d.Kind == vdevidle.KindEmulator {
+		if rec, ok := m.BootRecord(d.Name); ok && rec.Requester != nil {
+			return rec.Requester.T3ThreadID
+		}
+		return ""
+	}
+	if p, ok := m.ProvenanceOf(d.ID); ok {
+		for _, party := range []*simlease.Party{p.LastLeasedBy, p.CreatedFor} {
+			if party != nil && party.Requester != nil && party.Requester.T3ThreadID != "" {
+				return party.Requester.T3ThreadID
+			}
+		}
+	}
+	return ""
+}
+
+// haltNotice is the message the starting thread receives.
+func haltNotice(hl vdevidle.Halt) string {
+	what := hl.Device.Name
+	if hl.Device.ID != "" && hl.Device.ID != hl.Device.Name {
+		what += " (" + hl.Device.ID + ")"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "spyder halted idle %s %s: %s.", hl.Device.Kind, what, hl.Reason)
+	switch {
+	case hl.LastUseBy != "" && !hl.LastUse.IsZero():
+		fmt.Fprintf(&b, " Last use: %s at %s.", hl.LastUseBy, hl.LastUse.Format(time.RFC3339))
+	case hl.LastUseBy != "":
+		fmt.Fprintf(&b, " Last use: %s.", hl.LastUseBy)
+	}
+	if hl.Pressure != "" {
+		fmt.Fprintf(&b, " Host under pressure (%s).", hl.Pressure)
+	}
+	if hl.StartedBy != "" {
+		fmt.Fprintf(&b, " Started by %s.", hl.StartedBy)
+	}
+	fmt.Fprintf(&b, " Boot it again when you need it; to keep it up while idle, run `spyder idle-halt keep %s --for 2h`.", hl.Device.PIDKey())
+	return b.String()
+}
+
+// t3ThreadSend posts msg to a T3 Code thread with `t3 thread send`. A
+// variable so tests can capture it.
+var t3ThreadSend = func(thread, msg string) error {
+	cli := t3CLI()
+	if cli == "" {
+		return errors.New("t3 command not found")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), t3SendTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, cli, "thread", "send", thread, msg)
+	cmd.WaitDelay = 5 * time.Second
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("t3 thread send: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// t3SendTimeout bounds one `t3 thread send`.
+const t3SendTimeout = 60 * time.Second
+
+// t3CLI finds the t3 command: T3CODE_CLI_PATH, then PATH, then T3
+// Code's default install (launchd gives the daemon neither of the first
+// two).
+func t3CLI() string {
+	if p := os.Getenv("T3CODE_CLI_PATH"); p != "" {
+		return p
+	}
+	if p, err := exec.LookPath("t3"); err == nil {
+		return p
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		p := filepath.Join(home, ".t3", "bin", "t3")
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			return p
+		}
+	}
+	return ""
 }
 
 // handleIdleHalt reports the watcher's picture, or sets or drops a

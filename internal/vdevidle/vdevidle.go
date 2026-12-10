@@ -7,18 +7,25 @@
 // Once a minute the watcher finds every running emulator (a qemu-system
 // process started with -avd) and simulator (a launchd_sim process),
 // measures its process tree's CPU and resident memory, and works out when
-// it was last in use. Use is any of: a spyder verb, reservation, lease or
-// boot naming it (the caller supplies those), a cv job holding the lab
-// pool, another process whose command line names it (xcodebuild, adb -s,
+// it was last in use. Use is any of: a spyder verb, reservation, lease,
+// boot or app-channel call naming it (the caller supplies those), a cv
+// job in the lab pool whose label names it or whose process tree started
+// it, a live stream session with a connection from inside its process
+// tree, another process whose command line names it (xcodebuild, adb -s,
 // flutter run), and the owner looking at it (Simulator, Xcode, Android
 // Studio or an emulator window frontmost while the keyboard or mouse was
 // touched in the last few minutes). An app running on the device is not
 // use: a headless emulator running a game nobody drives is idle.
 //
-// A device idle for Config.IdleAfter (Config.PressureIdleAfter while the
-// host is under CPU or memory pressure) that still uses Config.MinCPU or
-// Config.MinRSS is halted: `adb emu kill` for an emulator, `simctl
-// shutdown` for a simulator. Template-pool devices (spyder-pool-*), whose
+// A device idle for Config.IdleAfter that still uses Config.MinCPU or
+// Config.MinMem is halted: `adb emu kill` for an emulator, `simctl
+// shutdown` for a simulator. While the host is under CPU or memory
+// pressure the limit drops to Config.PressureIdleAfter, but only as far
+// as the pressure needs: devices idle for less than IdleAfter are halted
+// heaviest first, and once pressure clears the rest stay up. Memory is
+// the process tree's physical footprint where the host can read it (it
+// counts pages shared between a simulator's processes once), else the
+// resident set. Template-pool devices (spyder-pool-*), whose
 // own linger timer manages them, and devices with a keep-alive are left
 // alone. Each halt is logged, handed to Hooks.OnHalt and appended to the
 // audit file.
@@ -43,11 +50,14 @@ const (
 	DefaultIdleAfter         = 20 * time.Minute
 	DefaultPressureIdleAfter = 10 * time.Minute
 	DefaultMinCPU            = 0.05 // cores, averaged over cpuWindow
-	DefaultMinRSS            = 512 << 20
+	DefaultMinMem            = 512 << 20
 	DefaultWatchedIdle       = 5 * time.Minute
 	DefaultInterval          = time.Minute
-	cpuWindow                = 5 * time.Minute
-	recentHalts              = 20
+	// DefaultPressureSettle is how long a pressure halt waits before it
+	// asks whether the host is still under pressure.
+	DefaultPressureSettle = 10 * time.Second
+	cpuWindow             = 5 * time.Minute
+	recentHalts           = 20
 	// poolPrefix names the template pool's devices (internal/pool).
 	poolPrefix = "spyder-pool-"
 	// haltTimeout bounds one halt.
@@ -59,11 +69,14 @@ type Config struct {
 	IdleAfter         time.Duration
 	PressureIdleAfter time.Duration
 	MinCPU            float64
-	MinRSS            int64
+	// MinMem is in bytes of physical footprint (or resident set).
+	MinMem int64
 	// WatchedIdle: a frontmost Simulator/emulator/IDE counts as the owner
 	// watching only while the keyboard or mouse was used this recently.
 	WatchedIdle time.Duration
 	Interval    time.Duration
+	// PressureSettle: see DefaultPressureSettle. Negative waits not at all.
+	PressureSettle time.Duration
 	// KeepPath persists keep-alives; AuditPath receives one JSON line per
 	// halt. Empty keeps them in memory / skips the audit.
 	KeepPath, AuditPath string
@@ -81,8 +94,11 @@ func (c *Config) fill() {
 	if c.MinCPU <= 0 {
 		c.MinCPU = DefaultMinCPU
 	}
-	if c.MinRSS <= 0 {
-		c.MinRSS = DefaultMinRSS
+	if c.MinMem <= 0 {
+		c.MinMem = DefaultMinMem
+	}
+	if c.PressureSettle == 0 {
+		c.PressureSettle = DefaultPressureSettle
 	}
 	if c.WatchedIdle <= 0 {
 		c.WatchedIdle = DefaultWatchedIdle
@@ -95,7 +111,8 @@ func (c *Config) fill() {
 // Hooks connect the watcher to the rest of spyder.
 type Hooks struct {
 	// LastUse is the most recent spyder-side use of d (a verb naming it,
-	// a reservation, lease or boot) and what it was. Zero when none.
+	// a reservation, lease, boot or app-channel call) and what it was.
+	// Zero when none.
 	LastUse func(d Device) (time.Time, string)
 	// Exempt returns why d must be left alone now ("" when it need not).
 	Exempt func(d Device) string
@@ -112,6 +129,18 @@ type Hooks struct {
 	// job running a test) and descendants (its own adb and simctl calls)
 	// never count as someone driving a device. Zero skips nothing.
 	Self int
+	// Peers lists live connections to spyder that mean someone is using
+	// whatever device holds their other end: a stream session's player
+	// and server. A peer whose process sits in a device's tree marks
+	// that device in use.
+	Peers func() []Peer
+}
+
+// Peer is one live connection to spyder: the remote address spyder
+// sees and what it is ("stream session 7 (tiltbuggy)").
+type Peer struct {
+	Addr string
+	Why  string
 }
 
 // Halt records one halt.
@@ -123,6 +152,7 @@ type Halt struct {
 	LastUseBy string    `json:"last_use_by"`
 	CPU       float64   `json:"cpu_cores"`
 	RSSMB     int64     `json:"rss_mb"`
+	MemMB     int64     `json:"mem_mb"`
 	Pressure  string    `json:"pressure,omitempty"`
 	StartedBy string    `json:"started_by,omitempty"`
 	Reason    string    `json:"reason"`
@@ -146,9 +176,12 @@ type DeviceStatus struct {
 	Device
 	// CPU is cores averaged over the last 5 minutes (-1 until two
 	// samples). RSSMB sums resident memory over the process tree, so
-	// pages shared between a simulator's processes count once each.
+	// pages shared between a simulator's processes count once per
+	// process. MemMB sums physical footprint instead (RSS where the
+	// footprint cannot be read); it is what MinMem is compared with.
 	CPU       float64   `json:"cpu_cores"`
 	RSSMB     int64     `json:"rss_mb"`
+	MemMB     int64     `json:"mem_mb"`
 	FirstSeen time.Time `json:"first_seen"`
 	LastUse   time.Time `json:"last_use"`
 	LastUseBy string    `json:"last_use_by"`
@@ -265,11 +298,27 @@ func (w *Watcher) Tick(ctx context.Context) {
 			}
 		}
 	}
-	labBusy, labWhy := false, ""
-	if len(devices) > 0 && w.host.LabBusy != nil {
-		labBusy, labWhy = w.host.LabBusy(ctx)
+	var labJobs []LabJob
+	if len(devices) > 0 && w.host.Lab != nil {
+		labJobs = w.host.Lab(ctx)
 	}
 	skip := selfFamily(procs, w.hooks.Self)
+	// Live connections whose far end is a local process: a device whose
+	// tree holds that process is in use.
+	type peerProc struct {
+		pid int
+		why string
+	}
+	var peers []peerProc
+	if len(devices) > 0 && w.hooks.Peers != nil && w.host.PeerPIDs != nil {
+		for _, p := range w.hooks.Peers() {
+			for _, pid := range w.host.PeerPIDs(ctx, p.Addr) {
+				if !skip[pid] {
+					peers = append(peers, peerProc{pid, p.Why})
+				}
+			}
+		}
+	}
 	pressured, pressureWhy := false, ""
 	if len(devices) > 0 && w.host.Pressure != nil {
 		pressured, pressureWhy = w.host.Pressure(ctx)
@@ -283,9 +332,23 @@ func (w *Watcher) Tick(ctx context.Context) {
 		key string
 		d   Device
 		h   Halt
+		// pressureOnly: idle past PressureIdleAfter but not IdleAfter,
+		// so halted only while the host is still under pressure.
+		pressureOnly bool
 	}
 	var jobs []haltJob
 	seen := map[string]bool{}
+
+	// Every running device's name, for telling "iPhone 16" from "iPhone
+	// 16 Pro" in other processes' command lines.
+	var names []string
+	for _, d := range devices {
+		if d.Kind == KindSimulator {
+			names = append(names, simNames[d.ID])
+		} else {
+			names = append(names, d.Name)
+		}
+	}
 
 	w.mu.Lock()
 	w.pruneKeepsLocked(now)
@@ -314,6 +377,10 @@ func (w *Watcher) Tick(ctx context.Context) {
 		seen[key] = true
 
 		cpuTotal, rss, tree := treeTotals(procs, d.PID)
+		mem := rss
+		if w.host.Footprint != nil {
+			mem = treeFootprint(procs, tree, w.host.Footprint)
+		}
 		st.samples = append(st.samples, cpuSample{at: now, cpu: cpuTotal})
 		cut := 0
 		for cut < len(st.samples)-1 && now.Sub(st.samples[cut].at) > cpuWindow {
@@ -338,18 +405,27 @@ func (w *Watcher) Tick(ctx context.Context) {
 		if why, ok := watching[d.Kind]; ok {
 			use(now, why)
 		}
-		// A lab job counts when its label names the device; one driving
-		// a physical device does not keep an emulator up.
-		if labBusy && (containsWord(labWhy, d.ID) || (d.Name != "" && containsWord(labWhy, d.Name))) {
-			use(now, "lab pool held by "+labWhy)
+		// A lab job counts when its label names the device or its own
+		// process tree started the device; one driving a physical device
+		// does not keep an emulator up.
+		for _, j := range labJobs {
+			named := containsWord(j.Label, d.ID) || (d.Name != "" && containsWord(j.Label, d.Name))
+			if named || (j.PID > 0 && descends(procs, d.PID, j.PID)) {
+				use(now, "lab pool held by "+j.Label)
+			}
 		}
-		if drivers := externalDrivers(procs, d, tree, func(p Proc) bool { return skip[p.PID] }); len(drivers) > 0 {
+		for _, p := range peers {
+			if tree[p.pid] {
+				use(now, p.why)
+			}
+		}
+		if drivers := externalDrivers(procs, d, tree, func(p Proc) bool { return skip[p.PID] }, names...); len(drivers) > 0 {
 			use(now, "driven by "+strings.Join(dedupe(drivers), ", "))
 		}
 
 		idle := now.Sub(st.lastUse)
 		ds := DeviceStatus{
-			Device: d, CPU: round2(cores), RSSMB: rss >> 20, FirstSeen: st.firstSeen,
+			Device: d, CPU: round2(cores), RSSMB: rss >> 20, MemMB: mem >> 20, FirstSeen: st.firstSeen,
 			LastUse: st.lastUse, LastUseBy: st.lastUseBy, IdleFor: idle.Truncate(time.Second).String(),
 		}
 		exempt := ""
@@ -368,7 +444,7 @@ func (w *Watcher) Tick(ctx context.Context) {
 		case w.hooks.Exempt != nil:
 			exempt = w.hooks.Exempt(d)
 		}
-		consuming := cores >= w.cfg.MinCPU || rss >= w.cfg.MinRSS
+		consuming := cores >= w.cfg.MinCPU || mem >= w.cfg.MinMem
 		switch {
 		case exempt != "":
 			ds.Verdict = "exempt: " + exempt
@@ -388,13 +464,13 @@ func (w *Watcher) Tick(ctx context.Context) {
 			ds.Verdict = "halting"
 			h := Halt{
 				At: now, Device: d, IdleFor: ds.IdleFor, LastUse: st.lastUse, LastUseBy: st.lastUseBy,
-				CPU: ds.CPU, RSSMB: ds.RSSMB,
-				Reason: fmt.Sprintf("idle %s (limit %s) using %.2f cores and %d MB", ds.IdleFor, idleAfter, max(ds.CPU, 0), ds.RSSMB),
+				CPU: ds.CPU, RSSMB: ds.RSSMB, MemMB: ds.MemMB,
+				Reason: fmt.Sprintf("idle %s (limit %s) using %.2f cores and %d MB", ds.IdleFor, idleAfter, max(ds.CPU, 0), ds.MemMB),
 			}
 			if pressured {
 				h.Pressure = pressureWhy
 			}
-			jobs = append(jobs, haltJob{key: key, d: d, h: h})
+			jobs = append(jobs, haltJob{key: key, d: d, h: h, pressureOnly: idle < w.cfg.IdleAfter})
 		}
 		st.status = ds
 	}
@@ -408,7 +484,32 @@ func (w *Watcher) Tick(ctx context.Context) {
 	w.status.CheckedAt = now
 	w.mu.Unlock()
 
-	for _, j := range jobs {
+	// Heaviest first. Devices past the ordinary limit go regardless;
+	// those halted only because of pressure go one at a time while the
+	// pressure lasts.
+	sort.SliceStable(jobs, func(a, b int) bool {
+		ja, jb := jobs[a], jobs[b]
+		if ja.pressureOnly != jb.pressureOnly {
+			return !ja.pressureOnly
+		}
+		if ja.h.MemMB != jb.h.MemMB {
+			return ja.h.MemMB > jb.h.MemMB
+		}
+		return ja.h.CPU > jb.h.CPU
+	})
+	haltedAny := false
+	for i, j := range jobs {
+		if j.pressureOnly && haltedAny && !w.stillPressured(ctx) {
+			w.mu.Lock()
+			for _, rest := range jobs[i:] {
+				if st := w.devs[rest.key]; st != nil {
+					st.status.Verdict = "idle (pressure cleared)"
+				}
+			}
+			w.mu.Unlock()
+			slog.Info("idle halt: pressure cleared; leaving the rest up", "left", len(jobs)-i)
+			break
+		}
 		if w.hooks.StartedBy != nil {
 			j.h.StartedBy = w.hooks.StartedBy(j.d)
 		}
@@ -427,6 +528,7 @@ func (w *Watcher) Tick(ctx context.Context) {
 			}
 		} else {
 			delete(w.devs, j.key)
+			haltedAny = true
 		}
 		w.halts = append(w.halts, j.h)
 		if len(w.halts) > recentHalts {
@@ -444,6 +546,23 @@ func (w *Watcher) Tick(ctx context.Context) {
 			w.hooks.OnHalt(j.h)
 		}
 	}
+}
+
+// stillPressured waits PressureSettle for a halt to show in the host's
+// figures, then asks again.
+func (w *Watcher) stillPressured(ctx context.Context) bool {
+	if w.host.Pressure == nil {
+		return false
+	}
+	if w.cfg.PressureSettle > 0 {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(w.cfg.PressureSettle):
+		}
+	}
+	p, _ := w.host.Pressure(ctx)
+	return p
 }
 
 // needSerials reports whether an emulator's serial is unknown.

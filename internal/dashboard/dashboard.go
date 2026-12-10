@@ -3,7 +3,8 @@
 
 // Package dashboard serves spyder's single-page control UI (🎯T91.5 /
 // 🎯T137 / 🎯T138 / 🎯T139): a browser view over the app-channel surface
-// (info/tweaks/logs/state/screenshot), a fleet Battery tab, and a Verify
+// (info/tweaks/logs/state/screenshot), a fleet Battery tab, an Idle halt tab
+// for running emulators and simulators (🎯T308), and a Verify
 // tab for DAG workflows. Mutations go through the same REST tool surface
 // (POST /api/v1/<tool>) an agent uses. Verify live state is pushed on
 // GET /ws/verify as Snapshot JSON; the tab does not poll.

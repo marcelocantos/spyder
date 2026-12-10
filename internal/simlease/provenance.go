@@ -13,12 +13,17 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/marcelocantos/spyder/internal/requester"
 )
 
 // Party names who a simulator was made or leased for (🎯T189).
 type Party struct {
 	Owner   string `json:"owner"`
 	Project string `json:"project,omitempty"`
+	// Requester is the process and T3 thread that asked (🎯T307), so a
+	// later halt of the device can tell that thread (🎯T308).
+	Requester *requester.Info `json:"requester,omitempty"`
 }
 
 // Claim marks a simulator or AVD as someone's, so it is neither reused
@@ -106,7 +111,7 @@ func (m *Manager) provLocked(id string) *Provenance {
 // recordAcquireLocked notes a successful acquire. Callers hold m.mu.
 func (m *Manager) recordAcquireLocked(l *Lease) {
 	p := m.provLocked(l.UDID)
-	party := &Party{Owner: l.Owner, Project: l.Project}
+	party := &Party{Owner: l.Owner, Project: l.Project, Requester: copyRequester(l.Requester)}
 	if l.Action == ActionCreated {
 		p.CreatedBySpyder = true
 		p.CreatedFor = party

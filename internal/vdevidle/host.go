@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,8 +36,21 @@ type Host struct {
 	// Pressure reports whether the host is under CPU or memory pressure,
 	// and why.
 	Pressure func(ctx context.Context) (bool, string)
-	// LabBusy reports whether a cv job holds the lab pool, and its label.
-	LabBusy func(ctx context.Context) (bool, string)
+	// Lab lists the cv jobs holding the lab pool.
+	Lab func(ctx context.Context) []LabJob
+	// Footprint is a process's physical footprint in bytes. Nil, or
+	// false for a process, falls back to the resident set.
+	Footprint func(pid int) (int64, bool)
+	// PeerPIDs returns the local processes holding the far end of a TCP
+	// connection to spyder whose remote address spyder sees as addr
+	// ("127.0.0.1:53211"). A non-loopback addr has none.
+	PeerPIDs func(ctx context.Context, addr string) []int
+}
+
+// LabJob is a cv job holding the lab pool.
+type LabJob struct {
+	Label string // "cv job 12 (ge rotate checks)"
+	PID   int    // the job's process; its tree is the job's
 }
 
 const probeTimeout = 10 * time.Second
@@ -157,18 +171,46 @@ func SystemHost(loadmonURL string) Host {
 		Pressure: func(ctx context.Context) (bool, string) {
 			return loadmonPressure(ctx, loadmonURL)
 		},
-		LabBusy: func(ctx context.Context) (bool, string) {
+		Lab: func(ctx context.Context) []LabJob {
 			cv := lookTool("cv", filepath.Join(home, ".local", "bin"), "/opt/homebrew/bin")
 			if cv == "" {
-				return false, ""
+				return nil
 			}
 			out, err := run(ctx, cv, "-pools", "-json")
 			if err != nil {
-				return false, ""
+				return nil
 			}
-			return labHolder(out)
+			return labHolders(out)
+		},
+		Footprint: footprint,
+		PeerPIDs: func(ctx context.Context, addr string) []int {
+			ap, err := netip.ParseAddrPort(addr)
+			if err != nil || !ap.Addr().IsLoopback() {
+				return nil
+			}
+			// Every process with a TCP socket on that port: the peer
+			// (local port) and spyder (remote port); the caller drops
+			// spyder.
+			out, err := run(ctx, "lsof", "-nP", "-a", "-iTCP:"+strconv.Itoa(int(ap.Port())), "-sTCP:ESTABLISHED", "-Fp")
+			if err != nil {
+				return nil
+			}
+			return lsofPIDs(out)
 		},
 	}
+}
+
+// lsofPIDs reads the pids from lsof -Fp output ("p1234" lines).
+func lsofPIDs(out string) []int {
+	var pids []int
+	for _, line := range strings.Split(out, "\n") {
+		if rest, ok := strings.CutPrefix(line, "p"); ok {
+			if pid, err := strconv.Atoi(strings.TrimSpace(rest)); err == nil && pid != os.Getpid() {
+				pids = append(pids, pid)
+			}
+		}
+	}
+	return pids
 }
 
 var hidIdleRE = regexp.MustCompile(`"HIDIdleTime" = (\d+)`)
@@ -187,24 +229,29 @@ func quoted(out, key string) string {
 	return rest[:j]
 }
 
-// labHolder reads `cv -pools -json` and reports the lab pool's holder.
-func labHolder(out string) (bool, string) {
+// labHolders reads `cv -pools -json` and lists the lab pool's holders.
+func labHolders(out string) []LabJob {
 	var pools []struct {
 		Name    string `json:"name"`
 		Holders []struct {
 			Owner string `json:"owner"`
 			JobID string `json:"job_id"`
+			PID   int    `json:"pid"`
 		} `json:"holders"`
 	}
 	if err := json.Unmarshal([]byte(out), &pools); err != nil {
-		return false, ""
+		return nil
 	}
+	var jobs []LabJob
 	for _, p := range pools {
-		if p.Name == "lab" && len(p.Holders) > 0 {
-			return true, "cv job " + p.Holders[0].JobID + " (" + p.Holders[0].Owner + ")"
+		if p.Name != "lab" {
+			continue
+		}
+		for _, h := range p.Holders {
+			jobs = append(jobs, LabJob{Label: "cv job " + h.JobID + " (" + h.Owner + ")", PID: h.PID})
 		}
 	}
-	return false, ""
+	return jobs
 }
 
 // Pressure thresholds on loadmon's host-wide percentages.

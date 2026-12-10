@@ -195,6 +195,39 @@ func treeTotals(procs []Proc, root int) (time.Duration, int64, map[int]bool) {
 	return cpu, rss, seen
 }
 
+// treeFootprint sums physical footprint over tree, falling back to a
+// process's resident set when its footprint cannot be read.
+func treeFootprint(procs []Proc, tree map[int]bool, footprint func(pid int) (int64, bool)) int64 {
+	var total int64
+	for _, p := range procs {
+		if !tree[p.PID] {
+			continue
+		}
+		if fp, ok := footprint(p.PID); ok {
+			total += fp
+		} else {
+			total += p.RSS
+		}
+	}
+	return total
+}
+
+// descends reports whether pid is ancestor or one of its descendants.
+func descends(procs []Proc, pid, ancestor int) bool {
+	parent := map[int]int{}
+	for _, p := range procs {
+		parent[p.PID] = p.PPID
+	}
+	seen := map[int]bool{}
+	for ; pid > 1 && !seen[pid]; pid = parent[pid] {
+		if pid == ancestor {
+			return true
+		}
+		seen[pid] = true
+	}
+	return false
+}
+
 // selfFamily is self, its ancestors and its descendants.
 func selfFamily(procs []Proc, self int) map[int]bool {
 	out := map[int]bool{}
@@ -217,9 +250,18 @@ func selfFamily(procs []Proc, self int) map[int]bool {
 
 // externalDrivers lists processes outside every device tree and outside
 // skip (spyder itself) whose command line names the device: its UDID,
-// serial or AVD name. `xcodebuild -destination id=…`, `adb -s
-// emulator-5554 …` and `flutter run -d …` all count as someone using it.
-func externalDrivers(procs []Proc, d Device, inTree map[int]bool, skip func(Proc) bool) []string {
+// serial, AVD name or simulator name. `xcodebuild -destination id=…` or
+// `name=iPhone 16`, `adb -s emulator-5554 …` and `flutter run -d …` all
+// count as someone using it. others are the other running devices'
+// names: a mention of a longer one ("iPhone 16 Pro") is not a mention of
+// this one ("iPhone 16").
+func externalDrivers(procs []Proc, d Device, inTree map[int]bool, skip func(Proc) bool, others ...string) []string {
+	var longer []string
+	for _, o := range others {
+		if len(o) > len(d.Name) && strings.HasPrefix(o, d.Name) {
+			longer = append(longer, o)
+		}
+	}
 	var needles []string
 	for _, n := range []string{d.ID, d.Name} {
 		if len(n) >= 4 {
@@ -232,8 +274,37 @@ func externalDrivers(procs []Proc, d Device, inTree map[int]bool, skip func(Proc
 			continue
 		}
 		for _, n := range needles {
-			if containsWord(p.Command, n) {
+			if containsWord(p.Command, n, longer...) {
 				out = append(out, filepath.Base(strings.Fields(p.Command)[0]))
+				break
+			}
+		}
+	}
+	return out
+}
+
+// DriversOf lists the processes in ps output (PSArgs) that the watcher
+// would take as driving d: outside every device tree and outside self's
+// family, naming d on their command line. A live test calls it before
+// it starts, since a stray shell naming its device would keep it up.
+func DriversOf(psOut string, d Device, self int) []string {
+	procs := ParsePS(psOut)
+	inTree := map[int]bool{}
+	for _, dev := range discover(procs) {
+		_, _, tree := treeTotals(procs, dev.PID)
+		for pid := range tree {
+			inTree[pid] = true
+		}
+	}
+	skip := selfFamily(procs, self)
+	var out []string
+	for _, p := range procs {
+		if inTree[p.PID] || deviceInternal(p) || skip[p.PID] {
+			continue
+		}
+		for _, n := range []string{d.ID, d.Name} {
+			if len(n) >= 4 && containsWord(p.Command, n) {
+				out = append(out, strconv.Itoa(p.PID)+" "+p.Command)
 				break
 			}
 		}
@@ -257,16 +328,29 @@ func deviceInternal(p Proc) bool {
 }
 
 // containsWord reports whether s contains n bounded by non-identifier
-// characters, so "pixel" does not match "pixel_fold".
-func containsWord(s, n string) bool {
+// characters, so "pixel" does not match "pixel_fold". An occurrence that
+// is the start of one of longer, itself bounded, does not count.
+func containsWord(s, n string, longer ...string) bool {
+	bounded := func(start, end int) bool {
+		return (start == 0 || !identByte(s[start-1])) && (end == len(s) || !identByte(s[end]))
+	}
 	for i := 0; ; {
 		j := strings.Index(s[i:], n)
 		if j < 0 {
 			return false
 		}
 		start, end := i+j, i+j+len(n)
-		if (start == 0 || !identByte(s[start-1])) && (end == len(s) || !identByte(s[end])) {
-			return true
+		if bounded(start, end) {
+			partOfLonger := false
+			for _, l := range longer {
+				if len(l) > len(n) && strings.HasPrefix(s[start:], l) && bounded(start, start+len(l)) {
+					partOfLonger = true
+					break
+				}
+			}
+			if !partOfLonger {
+				return true
+			}
 		}
 		i = start + 1
 	}

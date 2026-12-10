@@ -24,8 +24,9 @@ type fakeHost struct {
 	front     string
 	hidIdle   time.Duration
 	pressure  bool
-	lab       bool
-	labWhy    string
+	lab       []LabJob
+	peers     map[string][]int // addr → pids
+	footprint map[int]int64    // pid → bytes; nil uses RSS
 	simNames  map[string]string
 	serials   map[string]string
 	serialAsk int
@@ -53,7 +54,14 @@ func (f *fakeHost) host() Host {
 			}
 			return false, ""
 		},
-		LabBusy: func(context.Context) (bool, string) { return f.lab, f.labWhy },
+		Lab: func(context.Context) []LabJob { return f.lab },
+		PeerPIDs: func(_ context.Context, addr string) []int {
+			return f.peers[addr]
+		},
+		Footprint: func(pid int) (int64, bool) {
+			fp, ok := f.footprint[pid]
+			return fp, ok
+		},
 	}
 }
 
@@ -207,7 +215,7 @@ func TestUseSignalsKeepDevicesUp(t *testing.T) {
 			r.exempt = map[string]string{"emulator-5554": "reserved", simUDID: "leased"}
 		},
 		"lab pool held": func(f *fakeHost, r *recorder, w *Watcher, c *clock) {
-			f.lab, f.labWhy = true, "cv job 7 (ge rotate checks on emulator-5554 and "+simUDID+")"
+			f.lab = []LabJob{{Label: "cv job 7 (ge rotate checks on emulator-5554 and " + simUDID + ")"}}
 		},
 		"owner watching": func(f *fakeHost, r *recorder, w *Watcher, c *clock) {
 			f.hidIdle = time.Minute
@@ -294,7 +302,7 @@ func TestPoolDevicesAndLightDevicesLeftAlone(t *testing.T) {
 // test's own ancestors (the cv job naming the AVD) are not drivers.
 func TestUnrelatedLabJobAndOwnAncestorsAreNotUse(t *testing.T) {
 	f, c, r := newFake(), newClock(), &recorder{}
-	f.lab, f.labWhy = true, "cv job 9 (make android-install ANDROID_SERIAL=66211FDDJ000ZX)"
+	f.lab = []LabJob{{Label: "cv job 9 (make android-install ANDROID_SERIAL=66211FDDJ000ZX)", PID: 400}}
 	f.ps[400] = "1 0:00.01 4000 cv -d -- env SPYDER_LIVE_IDLE_AVD=spyder_fold go test"
 	f.ps[401] = "400 0:00.01 4000 /tmp/mcp.test -test.run Live"
 	hooks := r.hooks()
@@ -312,7 +320,7 @@ func TestUnrelatedLabJobAndOwnAncestorsAreNotUse(t *testing.T) {
 func TestPressureShortensTheLimit(t *testing.T) {
 	f, c, r := newFake(), newClock(), &recorder{}
 	f.pressure = true
-	w := New(Config{}, f.host(), r.hooks(), c.now)
+	w := New(Config{PressureSettle: -1}, f.host(), r.hooks(), c.now)
 	for range 11 {
 		w.Tick(context.Background())
 		c.advance(time.Minute)
@@ -380,13 +388,162 @@ func TestHostParsers(t *testing.T) {
 	if ok, why := parseLoadmonHealth("ok cpu=91.0 mem=40"); !ok || why != "cpu=91.0" {
 		t.Errorf("cpu pressure: %v %s", ok, why)
 	}
-	if ok, why := labHolder(`[{"name":"lab","holders":[{"owner":"ge rotate","job_id":"12"}]}]`); !ok || !strings.Contains(why, "12") {
-		t.Errorf("lab: %v %s", ok, why)
+	if jobs := labHolders(`[{"name":"default","holders":[{"owner":"x","job_id":"1","pid":5}]},{"name":"lab","holders":[{"owner":"ge rotate","job_id":"12","pid":777}]}]`); len(jobs) != 1 || !strings.Contains(jobs[0].Label, "12") || jobs[0].PID != 777 {
+		t.Errorf("lab: %+v", jobs)
 	}
-	if ok, _ := labHolder(`[{"name":"lab","holders":[]}]`); ok {
+	if jobs := labHolders(`[{"name":"lab","holders":[]}]`); len(jobs) != 0 {
 		t.Error("idle lab reported busy")
+	}
+	if got := lsofPIDs("p123\nf7\np456\n"); len(got) != 2 || got[0] != 123 || got[1] != 456 {
+		t.Errorf("lsof: %v", got)
 	}
 	if got := quoted(`ASN (in front)\n    bundleID="com.apple.iphonesimulator"`, "bundleID"); got != "com.apple.iphonesimulator" {
 		t.Errorf("quoted: %q", got)
+	}
+}
+
+// A lab job whose own process tree started the emulator is using it,
+// though its label does not name it.
+func TestLabJobThatStartedTheDeviceIsUse(t *testing.T) {
+	f, c, r := newFake(), newClock(), &recorder{}
+	f.ps[500] = "1 0:00.01 4000 /bin/sh -c ./run-matrix.sh"
+	f.ps[100] = "500 0:00.10 20000 /Users/x/Library/Android/sdk/emulator/emulator -avd spyder_fold -no-window"
+	f.lab = []LabJob{{Label: "cv job 21 (ge matrix)", PID: 500}}
+	w := New(Config{}, f.host(), r.hooks(), c.now)
+	for range 25 {
+		w.Tick(context.Background())
+		c.advance(time.Minute)
+	}
+	if len(r.halted) != 1 || r.halted[0].Kind != KindSimulator {
+		t.Fatalf("halted %+v; want only the simulator", r.halted)
+	}
+}
+
+// A stream session whose connection comes from inside a device's tree
+// (the game on the simulator, the player on it) keeps that device up.
+func TestStreamPeerInDeviceTreeIsUse(t *testing.T) {
+	f, c, r := newFake(), newClock(), &recorder{}
+	f.peers = map[string][]int{"127.0.0.1:53211": {201}, "10.0.0.5:4000": nil}
+	hooks := r.hooks()
+	hooks.Peers = func() []Peer {
+		return []Peer{{Addr: "127.0.0.1:53211", Why: "stream session s1 (tiltbuggy)"}, {Addr: "10.0.0.5:4000", Why: "stream session s2"}}
+	}
+	w := New(Config{}, f.host(), hooks, c.now)
+	for range 25 {
+		w.Tick(context.Background())
+		c.advance(time.Minute)
+	}
+	if len(r.halted) != 1 || r.halted[0].Kind != KindEmulator {
+		t.Fatalf("halted %+v; want only the emulator", r.halted)
+	}
+	for _, d := range w.Status().Devices {
+		if d.Kind == KindSimulator && d.LastUseBy != "stream session s1 (tiltbuggy)" {
+			t.Errorf("simulator last use %q", d.LastUseBy)
+		}
+	}
+}
+
+// xcodebuild -destination name=… names a simulator by its name. A
+// mention of a longer booted name is not a mention of the shorter one.
+func TestSimulatorNameDrivers(t *testing.T) {
+	f := newFake()
+	f.ps[210] = "1 0:02.00 30000 launchd_sim /Users/x/Library/Developer/CoreSimulator/Devices/" + simUDID2 + "/data/var/run/launchd_bootstrap.plist"
+	f.ps[211] = "210 1:00.00 900000 /Library/Developer/CoreSimulator/Volumes/iOS/SpringBoard"
+	f.simNames[simUDID2] = "iPhone 17 Pro"
+	f.ps[300] = "1 0:00.01 4000 /usr/bin/xcodebuild test -scheme Game -destination platform=iOS Simulator,name=iPhone 17 Pro,OS=26.0"
+	c, r := newClock(), &recorder{}
+	w := New(Config{}, f.host(), r.hooks(), c.now)
+	for range 25 {
+		w.Tick(context.Background())
+		c.advance(time.Minute)
+	}
+	got := map[string]bool{}
+	for _, d := range r.halted {
+		got[d.ID] = true
+	}
+	if !got[simUDID] || got[simUDID2] {
+		t.Fatalf("halted %+v; want iPhone 17 halted and iPhone 17 Pro kept", r.halted)
+	}
+
+	f.ps[300] = "1 0:00.01 4000 /usr/bin/xcodebuild test -destination 'platform=iOS Simulator,name=iPhone 17'"
+	procs := ParsePS(func() string { s, _ := f.host().PS(context.Background()); return s }())
+	d := Device{Kind: KindSimulator, ID: simUDID, Name: "iPhone 17"}
+	if drivers := externalDrivers(procs, d, nil, nil, "iPhone 17", "iPhone 17 Pro"); len(drivers) != 1 {
+		t.Errorf("name=iPhone 17 not seen as a driver: %v", drivers)
+	}
+}
+
+// Memory is physical footprint where it can be read: a simulator whose
+// summed RSS is large but whose footprint is small is light.
+func TestFootprintDecidesMemory(t *testing.T) {
+	f, c, r := newFake(), newClock(), &recorder{}
+	f.ps[201] = "200 0:00.10 4000000 /Library/Developer/CoreSimulator/Volumes/iOS/SpringBoard"
+	f.footprint = map[int]int64{200: 20 << 20, 201: 80 << 20}
+	w := New(Config{}, f.host(), r.hooks(), c.now)
+	for range 25 {
+		w.Tick(context.Background())
+		c.advance(time.Minute)
+	}
+	for _, d := range w.Status().Devices {
+		if d.Kind == KindSimulator && (d.Verdict != "light" || d.MemMB != 100 || d.RSSMB < 3000) {
+			t.Errorf("simulator: verdict %s mem %d rss %d", d.Verdict, d.MemMB, d.RSSMB)
+		}
+	}
+}
+
+// Under pressure the heaviest idle device goes first, and once pressure
+// clears the rest stay up until the ordinary limit.
+func TestPressureHaltsHeaviestFirstUntilCleared(t *testing.T) {
+	f, c, r := newFake(), newClock(), &recorder{}
+	f.pressure = true
+	hooks := r.hooks()
+	halt := hooks.Halt
+	hooks.Halt = func(ctx context.Context, d Device) error {
+		f.pressure = false
+		return halt(ctx, d)
+	}
+	w := New(Config{PressureSettle: -1}, f.host(), hooks, c.now)
+	for range 11 {
+		w.Tick(context.Background())
+		c.advance(time.Minute)
+	}
+	if len(r.halted) != 1 || r.halted[0].Kind != KindEmulator {
+		t.Fatalf("halted %+v; want only the heavier emulator", r.halted)
+	}
+	for _, d := range w.Status().Devices {
+		if d.Kind == KindSimulator && d.Verdict != "idle (pressure cleared)" && d.Verdict != "in_use" && d.Verdict != "idle" {
+			t.Errorf("simulator verdict %q", d.Verdict)
+		}
+	}
+	for range 10 {
+		w.Tick(context.Background())
+		c.advance(time.Minute)
+	}
+	if len(r.halted) != 2 {
+		t.Fatalf("simulator not halted at the ordinary limit: %+v", r.halted)
+	}
+}
+
+func TestContainsWordLonger(t *testing.T) {
+	if containsWord("name=iPhone 17 Pro,OS=26", "iPhone 17", "iPhone 17 Pro") {
+		t.Error("iPhone 17 matched inside iPhone 17 Pro")
+	}
+	if !containsWord("name=iPhone 17 Pro and name=iPhone 17", "iPhone 17", "iPhone 17 Pro") {
+		t.Error("second, exact mention missed")
+	}
+	if !containsWord("name=iPhone 17 Pro Max", "iPhone 17 Pro", "iPhone 17") {
+		t.Error("shorter others are not longer")
+	}
+}
+
+func TestDriversOf(t *testing.T) {
+	ps := "1 0 0:00.01 4000 /sbin/launchd\n" +
+		"50 1 0:00.01 4000 /bin/zsh -c cv -wait 862; grep spyder_fold log\n" +
+		"60 1 0:00.01 4000 cv -d -- env SPYDER_LIVE_IDLE_AVD=spyder_fold go test\n" +
+		"61 60 0:00.01 4000 /tmp/mcp.test -test.run Live\n" +
+		"101 1 10:00.00 2500000 qemu-system-aarch64 -avd spyder_fold -no-window\n"
+	got := DriversOf(ps, Device{Kind: KindEmulator, ID: "spyder_fold", Name: "spyder_fold"}, 61)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "50 ") {
+		t.Fatalf("drivers: %q", got)
 	}
 }

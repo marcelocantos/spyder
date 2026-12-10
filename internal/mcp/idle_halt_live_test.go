@@ -36,6 +36,16 @@ func TestIdleHalt_Live(t *testing.T) {
 		t.Skip("set SPYDER_LIVE_IDLE_AVD=<avd> and SPYDER_LIVE_IDLE_SIM_TYPE=<device type> to run")
 	}
 	runtime := os.Getenv("SPYDER_LIVE_IDLE_SIM_RUNTIME")
+	// Any other process naming the AVD (a shell waiting on this test, an
+	// adb -s left running) is a driver to the watcher and would keep the
+	// emulator up for the whole run. Refuse to start rather than fail
+	// after eight minutes.
+	if out, err := exec.Command("ps", vdevidle.PSArgs...).Output(); err == nil {
+		if drivers := vdevidle.DriversOf(string(out), vdevidle.Device{Kind: vdevidle.KindEmulator, ID: avd, Name: avd}, os.Getpid()); len(drivers) > 0 {
+			t.Fatalf("processes outside this test name the AVD %q, so the watcher would count them as using it; "+
+				"stop them or run the test from a wrapper that does not name the AVD:\n%s", avd, strings.Join(drivers, "\n"))
+		}
+	}
 	dir := t.TempDir()
 	t.Setenv(paths.DataDirEnv, dir)
 	ctx := context.Background()
