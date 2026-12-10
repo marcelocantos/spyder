@@ -154,15 +154,43 @@ func ParseDevicesJSON(data []byte) ([]Sim, error) {
 	return sims, nil
 }
 
+// uptimeTimeout bounds simUptimes. Reading every process's command line
+// can stall for over a minute on a heavily loaded host, past the point a
+// kill takes effect, and a sim_release waiting on it hit the dispatch
+// deadline and restarted the daemon three times on 2026-12-11.
+const uptimeTimeout = 5 * time.Second
+
+// uptimePS lists every process's elapsed time and command line. A
+// variable so tests can stall it.
+var uptimePS = func(ctx context.Context) ([]byte, error) {
+	return exec.CommandContext(ctx, "ps", "-A", "-o", "etime=,command=").Output()
+}
+
 // simUptimes maps a booted simulator's UDID to the age of its
 // launchd_sim process, whose argv names the device's data directory.
-// Errors yield an empty map: uptime is informational.
+// Errors yield an empty map: uptime is informational, so a ps that has
+// not answered within uptimeTimeout is abandoned rather than waited for.
 func simUptimes(ctx context.Context) map[string]time.Duration {
-	out, err := exec.CommandContext(ctx, "ps", "-A", "-o", "etime=,command=").Output()
-	if err != nil {
+	ctx, cancel := context.WithTimeout(ctx, uptimeTimeout)
+	defer cancel()
+	type result struct {
+		out []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := uptimePS(ctx)
+		done <- result{out, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			return nil
+		}
+		return parseLaunchdSimUptimes(string(r.out))
+	case <-ctx.Done():
 		return nil
 	}
-	return parseLaunchdSimUptimes(string(out))
 }
 
 func parseLaunchdSimUptimes(ps string) map[string]time.Duration {

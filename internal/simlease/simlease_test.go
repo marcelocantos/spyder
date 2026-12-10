@@ -418,3 +418,22 @@ func TestParseLaunchdSimUptimes(t *testing.T) {
 		t.Fatalf("uptimes = %v", got)
 	}
 }
+
+// A ps that never answers is abandoned: release must not wait on an
+// informational uptime past uptimeTimeout.
+func TestSimUptimesAbandonsAStalledPS(t *testing.T) {
+	release := make(chan struct{})
+	old := uptimePS
+	uptimePS = func(context.Context) ([]byte, error) {
+		<-release // ignores ctx, like a ps stuck in the kernel
+		return nil, nil
+	}
+	t.Cleanup(func() { close(release); uptimePS = old })
+	start := time.Now()
+	if got := simUptimes(context.Background()); got != nil {
+		t.Fatalf("uptimes from a stalled ps: %v", got)
+	}
+	if took := time.Since(start); took > uptimeTimeout+2*time.Second {
+		t.Fatalf("simUptimes waited %v for a stalled ps", took)
+	}
+}
