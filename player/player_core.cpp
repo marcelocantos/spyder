@@ -76,7 +76,10 @@ EM_JS(void, spyder_browser_note_fps, (double fps, int cmdstream), {
 #include <mutex>
 #include <thread>
 #endif
+#include <algorithm>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -507,6 +510,16 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
     // Packets held for their audio (ge 🎯T218) beyond this many are applied
     // anyway, so a hold cannot grow without bound.
     constexpr size_t kMaxSokolHeld = 16;
+    // ge 🎯T128.11 touch-to-glass probe (SPYDER_TOUCH_PROBE=1): log every
+    // finger-down sent, and every frame presented in the window after it.
+    const bool touchProbe = [] {
+        const char* v = std::getenv("SPYDER_TOUCH_PROBE");
+        return v && *v && std::strcmp(v, "0") != 0;
+    }();
+    constexpr uint64_t kTouchProbeWindowUs = 600'000;
+    uint64_t touchProbeUntilUs = 0;
+    int touchProbeDowns = 0;
+    if (touchProbe) SPDLOG_INFO("TOUCHPROBE on (window {} ms)", kTouchProbeWindowUs / 1000);
 
     while (!spyder::shouldQuit()) {
         const uint64_t tEv0 = SDL_GetPerformanceCounter();
@@ -537,7 +550,23 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
                 const auto& t = pump.textEvents[ti];
                 wire.sendTextEvent(t.kind, t.text, t.start, t.length);
             }
-            if (i < pump.upstreamEvents.size()) wire.sendEvent(pump.upstreamEvents[i]);
+            if (i < pump.upstreamEvents.size()) {
+                const SDL_Event& e = pump.upstreamEvents[i];
+                wire.sendEvent(e);
+                if (touchProbe && e.type == SDL_EVENT_FINGER_DOWN) {
+                    // ge 🎯T128.11: SDL stamps the event when the OS hands
+                    // it over, on the SDL_GetTicksNS clock; map it to epoch.
+                    const uint64_t nowEpoch = epochNowUs();
+                    const uint64_t ageUs = (SDL_GetTicksNS() - e.tfinger.timestamp) / 1000;
+                    const uint64_t eventUs = nowEpoch - std::min(ageUs, nowEpoch);
+                    ++touchProbeDowns;
+                    touchProbeUntilUs = nowEpoch + kTouchProbeWindowUs;
+                    SPDLOG_INFO("TOUCHPROBE down n={} finger={} event_us={} sent_us={} "
+                                "x={:.3f} y={:.3f}",
+                                touchProbeDowns, e.tfinger.fingerID, eventUs, nowEpoch,
+                                e.tfinger.x, e.tfinger.y);
+                }
+            }
         }
         if (motion) {
             if (pump.hasGyro) motion->onGyro(pump.gyro, pump.gyroTimestampNs);
@@ -711,6 +740,9 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
             fpsWindowFrames++;
         } else if (wire.pollFrame(decodedFrame)) {
             render.updateVideoTexture(decodedFrame.view());
+            if (touchProbe && epochNowUs() < touchProbeUntilUs)
+                SPDLOG_INFO("AVSYNC present seq={} server_us={} present_us={} rung=h264",
+                            decodedFrame.seq, decodedFrame.serverUs, epochNowUs());
             perfSession.onOtherPresent(spyder::perfSteadyNowUs());  // 🎯T220
             frameCount++;
             got = true;
@@ -760,6 +792,9 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
             ptLastSeq = cmdFrame.seq;
             ptLastUs = nowUs;
             streamAudio.notePresent(cmdFrame.seq, cmdFrame.serverUs);
+            if (touchProbe && epochNowUs() < touchProbeUntilUs)
+                SPDLOG_INFO("AVSYNC present seq={} server_us={} present_us={} rung=cmd",
+                            cmdFrame.seq, cmdFrame.serverUs, epochNowUs());
         }
         auto stats = wire.lastPumpStats();
         if (stats.framesThisTick > 0) {

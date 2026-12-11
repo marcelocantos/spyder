@@ -146,6 +146,30 @@ int main(int argc, char* argv[]) {
 
     SPDLOG_INFO("spyder player (iOS) starting...");
 
+    // spyder writes SPYDER_* launch settings (touch_probe, parity_seq: ge
+    // 🎯T128.11 / 🎯T204.8) to Documents/spyder_env as KEY=VALUE lines,
+    // because CoreDevice drops env for sandboxed apps on physical devices.
+    // Read once, then removed, so a later plain launch does not inherit them.
+    @autoreleasepool {
+        NSString* docs = NSSearchPathForDirectoriesInDomains(
+            NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        NSString* envPath = [docs stringByAppendingPathComponent:@"spyder_env"];
+        NSString* text = envPath ? [NSString stringWithContentsOfFile:envPath
+                                                             encoding:NSUTF8StringEncoding
+                                                                error:nil]
+                                 : nil;
+        for (NSString* line in [text componentsSeparatedByString:@"\n"]) {
+            const NSRange eq = [line rangeOfString:@"="];
+            if (eq.location == NSNotFound) continue;
+            NSString* key = [line substringToIndex:eq.location];
+            NSString* val = [line substringFromIndex:eq.location + 1];
+            if (![key hasPrefix:@"SPYDER_"]) continue;
+            setenv(key.UTF8String, val.UTF8String, 1);
+            SPDLOG_INFO("spyder_env: {}={}", key.UTF8String, val.UTF8String);
+        }
+        if (text) [[NSFileManager defaultManager] removeItemAtPath:envPath error:nil];
+    }
+
     std::string host;
     uint16_t port = kDefaultPort;
     std::string serverName = "tiltbuggy";

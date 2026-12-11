@@ -265,6 +265,11 @@ recipes:
 # stream glass against a game server on this device
 launch_player(device="iPad", owner="me")
 
+# touch-latency logs, and a parity PNG of frame 120 pulled to the host
+launch_player(device="iPad", owner="me", touch_probe=True, parity_seq=120)
+# … once the player has drawn frame 120, in a later call:
+# pull_parity_frame(device="iPad", seq=120)
+
 # record around an event (two app_exec calls)
 record_start(device="iPad", owner="me")
 # … trigger the event, then in a later call:

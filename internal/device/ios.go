@@ -1243,7 +1243,8 @@ func (a *IOSAdapter) writeAppStreamConfig(id, bundleID string, env map[string]st
 	if name == "" {
 		name = env["server_name"]
 	}
-	if addr == "" && name == "" {
+	spyderEnv := spyderEnvFile(env)
+	if addr == "" && name == "" && spyderEnv == "" {
 		return nil
 	}
 	dev, err := a.goios.Session(id)
@@ -1274,7 +1275,32 @@ func (a *IOSAdapter) writeAppStreamConfig(id, bundleID string, env map[string]st
 		slog.Info("wrote app Documents/server_name",
 			"device", id, "bundle", bundleID, "name", name)
 	}
+	if spyderEnv != "" {
+		if err := afcClient.WriteToFile(strings.NewReader(spyderEnv), "Documents/spyder_env"); err != nil {
+			return fmt.Errorf("write Documents/spyder_env: %w", err)
+		}
+		slog.Info("wrote app Documents/spyder_env", "device", id, "bundle", bundleID)
+	}
 	return nil
+}
+
+// spyderEnvFile renders env's SPYDER_* entries (launch_player touch_probe /
+// parity_seq) as the KEY=VALUE lines the player reads from
+// Documents/spyder_env on start and then removes; "" when there are none.
+// An entry that would break the line format is left out.
+func spyderEnvFile(env map[string]string) string {
+	var lines []string
+	for k, v := range env {
+		if strings.HasPrefix(k, "SPYDER_") && !strings.Contains(k, "=") &&
+			!strings.ContainsAny(k+v, "\r\n") {
+			lines = append(lines, k+"="+v)
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	sort.Strings(lines)
+	return strings.Join(lines, "\n") + "\n"
 }
 
 // appserviceTerminateExisting is the last argument of go-ios

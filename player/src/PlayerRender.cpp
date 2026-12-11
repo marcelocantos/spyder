@@ -576,15 +576,34 @@ bool PlayerRender::replaySokolPackets(cmdstream::Cache* cache,
         return false;
     }
 
-    // 🎯T204.7 Parity oracle: if SPYDER_PARITY_OUT_DIR + SPYDER_PARITY_SEQ
-    // match the final packet we are about to draw, arm drawable readback.
+    // 🎯T204.7 Parity oracle: when SPYDER_PARITY_SEQ names the packet we are
+    // about to draw, arm drawable readback. The PNG goes to
+    // SPYDER_PARITY_OUT_DIR, else into the app's own container where spyder's
+    // pull_parity_frame finds it (ge 🎯T204.8): Android files/parity, iOS
+    // Documents/parity, desktop the SDL pref path's parity/.
     static const int parityTargetSeq = [] {
         if (const char* e = std::getenv("SPYDER_PARITY_SEQ"); e && *e) {
             return std::atoi(e);
         }
         return -1;
     }();
-    static const char* parityOutDir = std::getenv("SPYDER_PARITY_OUT_DIR");
+    static const std::string parityOutDirStore = []() -> std::string {
+        if (const char* d = std::getenv("SPYDER_PARITY_OUT_DIR"); d && *d) return d;
+        if (parityTargetSeq < 0) return {};
+#if defined(__ANDROID__)
+        if (const char* p = SDL_GetAndroidInternalStoragePath()) return std::string(p) + "/parity";
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+        if (const char* p = SDL_GetUserFolder(SDL_FOLDER_DOCUMENTS)) return std::string(p) + "parity";
+#else
+        if (char* p = SDL_GetPrefPath("squz", "spyder-player")) {
+            std::string dir = std::string(p) + "parity";
+            SDL_free(p);
+            return dir;
+        }
+#endif
+        return {};
+    }();
+    static const char* parityOutDir = parityOutDirStore.c_str();
 
     bool presented = false;
     for (size_t idx = 0; idx < packets.size(); ++idx) {

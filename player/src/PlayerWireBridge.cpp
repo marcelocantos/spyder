@@ -92,6 +92,10 @@ void perfArrival(const WsConnection& conn, uint64_t& steadyUs, uint64_t& unixUs)
     unixUs = nowUnix - (nowSteady - steadyUs);
 }
 
+// Access units the decoder may hold before its output (MediaCodec and
+// VideoToolbox hold one or two at low latency).
+constexpr size_t kMaxDecodeInFlight = 8;
+
 } // namespace
 
 struct PlayerWireBridge::Impl {
@@ -104,6 +108,10 @@ struct PlayerWireBridge::Impl {
     std::mutex frameMutex;
     DecodedFrame pending;
     bool pendingReady = false;
+    // Access units submitted to the decoder and not yet output: {seq,
+    // serverUs}, oldest first (frameMutex). Bounded, so a decoder that
+    // drops an output cannot grow it.
+    std::deque<std::pair<uint32_t, uint64_t>> decodeInFlight;
     CmdDisplayFrame pendingCmd;
     bool pendingCmdReady = false;
 
@@ -498,6 +506,14 @@ bool PlayerWireBridge::pump() {
                                       f.strides[2], f.height / 2);
                             break;
                         }
+                        if (!i_->decodeInFlight.empty()) {
+                            i_->pending.seq = i_->decodeInFlight.front().first;
+                            i_->pending.serverUs = i_->decodeInFlight.front().second;
+                            i_->decodeInFlight.pop_front();
+                        } else {
+                            i_->pending.seq = 0;
+                            i_->pending.serverUs = 0;
+                        }
                         i_->pendingReady = true;
                     });
                 SPDLOG_INFO("PlayerWireBridge: VideoDecoder created (H.264 AU)");
@@ -516,6 +532,13 @@ bool PlayerWireBridge::pump() {
             if (i_->decoder) {
                 const bool keyframe =
                     data.size() > 8 && (static_cast<uint8_t>(data[8]) & 1) != 0;
+                {
+                    std::lock_guard<std::mutex> lock(i_->frameMutex);
+                    i_->decodeInFlight.emplace_back(
+                        seq, i_->metaSeq == seq ? i_->metaServerUs : 0);
+                    if (i_->decodeInFlight.size() > kMaxDecodeInFlight)
+                        i_->decodeInFlight.pop_front();
+                }
                 i_->decoder->decodeAccessUnit(avccData, avccSize, keyframe);
             }
             i_->stats.framesThisTick++;

@@ -112,6 +112,7 @@ public class PlayerActivity extends SDLActivity {
             sPigeonInsecure = truthy(intent.getStringExtra("pigeon_insecure"));
         }
         PerfOverlay.readExtras(this, intent);  // ge 🎯T220 perf_* extras → env
+        setenvFromSpyderExtras(intent);
         sAppContext = getApplicationContext();
         super.onCreate(savedInstanceState);
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
@@ -130,6 +131,23 @@ public class PlayerActivity extends SDLActivity {
         // Android 17: pigeon's LAN path needs ACCESS_LOCAL_NETWORK. Ask now,
         // before the first connect; the session does not wait for the answer.
         LocalNetworkAccess.requestIfNeeded(this);
+    }
+
+    // A string extra named SPYDER_* becomes that environment variable for
+    // native code (launch_player's touch_probe and parity_seq, ge 🎯T128.11
+    // and 🎯T204.8): spyder's Android launch passes env as --es extras.
+    private static void setenvFromSpyderExtras(Intent intent) {
+        if (intent == null || intent.getExtras() == null) return;
+        for (String key : intent.getExtras().keySet()) {
+            if (!key.startsWith("SPYDER_")) continue;
+            String v = intent.getStringExtra(key);
+            if (v == null) continue;
+            try {
+                android.system.Os.setenv(key, v, true);
+            } catch (android.system.ErrnoException e) {
+                android.util.Log.w("SpyderPlayer", "setenv " + key + ": " + e);
+            }
+        }
     }
 
     @Override

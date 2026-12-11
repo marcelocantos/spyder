@@ -49,6 +49,12 @@ type launchPlayerResult struct {
 	PID        int    `json:"pid,omitempty"`
 	Path       string `json:"path,omitempty"`
 	Variant    string `json:"variant,omitempty"` // portrait|landscape|any
+	TouchProbe bool   `json:"touch_probe,omitempty"`
+	// ParitySeq is the frame the player saves as a PNG (parity_seq); fetch
+	// it with pull_parity_frame. ParityPath is where it lands in the app's
+	// container (ge 🎯T204.8).
+	ParitySeq  *int   `json:"parity_seq,omitempty"`
+	ParityPath string `json:"parity_container_path,omitempty"`
 }
 
 // StreamServers is satisfied by *streamrelay.Relay (optional wiring).
@@ -68,6 +74,18 @@ func (h *Handler) handleLaunchPlayer(args map[string]any) (*mcpgo.CallToolResult
 	serverName := optString(args, "server")
 	owner := optString(args, "owner")
 	pathOverride := optString(args, "path")
+	touchProbe := optBoolArg(args, "touch_probe", false)
+	var paritySeq *int
+	if _, ok := args["parity_seq"]; ok {
+		n, err := requireInt(args, "parity_seq")
+		if err != nil {
+			return toolErr("launch_player: %v", err)
+		}
+		if n < 0 {
+			return toolErr("launch_player: parity_seq must be >= 0")
+		}
+		paritySeq = &n
+	}
 
 	h.mu.Lock()
 	if res := h.authorize(dev, owner); res != nil {
@@ -101,13 +119,10 @@ func (h *Handler) handleLaunchPlayer(args map[string]any) (*mcpgo.CallToolResult
 		return toolErr("launch_player: %v", err)
 	}
 
-	// Platform-correct stream inject keys (iOS Documents path uses STREAM_ADDR
-	// uppercase; Android Intent extras use stream_addr lowercase).
-	env := map[string]string{
-		"STREAM_ADDR": streamAddr,
-		"SERVER_NAME": serverName,
-		"stream_addr": streamAddr,
-		"server_name": serverName,
+	env := playerLaunchEnv(streamAddr, serverName, touchProbe, paritySeq)
+	parityPath := ""
+	if paritySeq != nil {
+		parityPath = parityContainerPath(platform, *paritySeq)
 	}
 
 	// Prefer deploy when we have an artifact path; desktop may launch binary.
@@ -150,6 +165,9 @@ func (h *Handler) handleLaunchPlayer(args map[string]any) (*mcpgo.CallToolResult
 			PID:        pid,
 			Path:       path,
 			Variant:    variant,
+			TouchProbe: touchProbe,
+			ParitySeq:  paritySeq,
+			ParityPath: parityPath,
 		})
 	}
 
@@ -173,7 +191,32 @@ func (h *Handler) handleLaunchPlayer(args map[string]any) (*mcpgo.CallToolResult
 		BundleID:   bundleID,
 		PID:        pid,
 		Variant:    variant,
+		TouchProbe: touchProbe,
+		ParitySeq:  paritySeq,
+		ParityPath: parityPath,
 	})
+}
+
+// playerLaunchEnv is the player's launch environment. Stream inject keys
+// come in both spellings: the iOS Documents path and argv use STREAM_ADDR
+// uppercase, Android intent extras use stream_addr lowercase. The opt-in
+// probes (ge 🎯T128.11 touch_probe, 🎯T204.8 parity_seq) are SPYDER_* env,
+// which Android passes as extras and a physical iPhone as
+// Documents/spyder_env.
+func playerLaunchEnv(streamAddr, serverName string, touchProbe bool, paritySeq *int) map[string]string {
+	env := map[string]string{
+		"STREAM_ADDR": streamAddr,
+		"SERVER_NAME": serverName,
+		"stream_addr": streamAddr,
+		"server_name": serverName,
+	}
+	if touchProbe {
+		env["SPYDER_TOUCH_PROBE"] = "1"
+	}
+	if paritySeq != nil {
+		env["SPYDER_PARITY_SEQ"] = strconv.Itoa(*paritySeq)
+	}
+	return env
 }
 
 func (h *Handler) resolveStreamServerName(requested string) (string, error) {

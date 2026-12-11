@@ -60,6 +60,11 @@ public:
         int stride0 = 0;
         int stride1 = 0;
         int stride2 = 0;
+        // SP2V seq and the SP2F serverUs of the access unit this frame was
+        // decoded from (serverUs 0 when no metadata matched). Matched in
+        // decode order: H.264 here has no frame reordering.
+        uint32_t seq = 0;
+        uint64_t serverUs = 0;
 
         // View this owned frame as a VideoFrame with raw plane pointers.
         // Pointers are valid until the next mutation of *this.
