@@ -38,6 +38,12 @@
         <string>UIInterfaceOrientationLandscapeLeft</string>
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
+    <!-- iPadOS 26+: without this the app is a resizable window, and the
+         system ignores the orientations above and refuses programmatic
+         rotation, so a landscape game presented into a portrait drawable
+         (ge 🎯T204.8, iPad mini). -->
+    <key>UIRequiresFullScreen</key>
+    <true/>
     <key>UIApplicationSupportsIndirectInputEvents</key>
     <true/>
 </dict>

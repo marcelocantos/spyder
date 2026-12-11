@@ -23,6 +23,12 @@ check_plist() {
   else
     echo "OK: $file → $orients($label)"
   fi
+  # iPadOS 26+ ignores the orientation list (and refuses programmatic
+  # rotation) unless the app is full screen (ge 🎯T204.8).
+  if [[ "$(plutil -extract UIRequiresFullScreen raw -o - "$ROOT/$file" 2>/dev/null)" != "true" ]]; then
+    echo "FAIL: $file lacks UIRequiresFullScreen=true ($label)"
+    fail=1
+  fi
 }
 
 # Trailing space from tr
@@ -48,11 +54,11 @@ if ! rg -q 'add_player_variant\(PlayerPort ' "$ROOT/CMakeLists.txt"; then
   echo "FAIL: CMakeLists missing PlayerPort variant"
   fail=1
 fi
-if ! rg -q 'com\.squz\.player\.land' "$ROOT/CMakeLists.txt"; then
+if ! rg -q 'com\.spyder\.player\.land' "$ROOT/CMakeLists.txt"; then
   echo "FAIL: CMakeLists missing com.spyder.player.land"
   fail=1
 fi
-if ! rg -q 'com\.squz\.player\.port' "$ROOT/CMakeLists.txt"; then
+if ! rg -q 'com\.spyder\.player\.port' "$ROOT/CMakeLists.txt"; then
   echo "FAIL: CMakeLists missing com.spyder.player.port"
   fail=1
 fi

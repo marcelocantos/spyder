@@ -102,7 +102,10 @@ check-pigeon-framing` (the C++ pigeon framer against
 `internal/pigeonback/testdata/pigeon-framing.txt`, the fragment vector
 the Go framing test also reads), then `make -C player check-sigpipe`
 (a refused socket write fails with `EPIPE` and does not kill the
-player), and then `scripts/check-wire-ge.sh`. That script compares
+player), then `make -C player check-ios-variants` (the three iOS player
+variants' orientation lists, bundle ids, icons and `UIRequiresFullScreen`,
+without which iPadOS ignores the orientation list), and then
+`scripts/check-wire-ge.sh`. That script compares
 magics and `kProtocolVersion` against `../ge/include/ge/Protocol.h`
 when that checkout exists (`SPYDER_GE_ROOT` overrides the path). If ge
 is absent, the cross-repo step skips closed. The player-local

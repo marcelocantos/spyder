@@ -57,6 +57,7 @@ check-wire:
 	$(MAKE) -C player check-audio-playout
 	$(MAKE) -C player check-pigeon-framing
 	$(MAKE) -C player check-sigpipe
+	$(MAKE) -C player check-ios-variants
 	@./scripts/check-wire-ge.sh
 
 # Parent ../go.work (claudia/jevons) does not list this module; force

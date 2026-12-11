@@ -233,7 +233,8 @@ repo root is the attestation:
      player layout oracle, `make -C player check-blobstore`,
      `make -C player check-perf`, `make -C player check-audio-playout`,
      `make -C player check-pigeon-framing`,
-     `make -C player check-sigpipe`, and `scripts/check-wire-ge.sh`.
+     `make -C player check-sigpipe`,
+     `make -C player check-ios-variants`, and `scripts/check-wire-ge.sh`.
      Other operating systems skip this suite.
   6. `live` — `go test -run '_Live$' ./internal/device/...`, gated on
      `SPYDER_LIVE_UDID`. It needs a paired iOS device and the bundled

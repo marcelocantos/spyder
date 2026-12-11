@@ -160,7 +160,7 @@ MM_OBJ  = $(patsubst $(PLAYER_ROOT)/%.mm,$(BUILD_DIR)/%.o,$(MM_SRC))
 C_OBJ   = $(patsubst $(PLAYER_ROOT)/%.c,$(BUILD_DIR)/%.o,$(C_SRC))
 OBJS    = $(CXX_OBJ) $(MM_OBJ) $(C_OBJ) $(PIGEON_OBJ)
 
-.PHONY: all player clean check-wire check-blobstore check-perf check-audio-playout check-motion check-pigeon-framing check-sigpipe web check-wire-web
+.PHONY: all player clean check-wire check-blobstore check-perf check-audio-playout check-ios-variants check-motion check-pigeon-framing check-sigpipe web check-wire-web
 
 all: player
 
@@ -304,6 +304,11 @@ check-audio-playout: tools/check-audio-playout.cpp src/AudioPlayout.cpp \
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(DEFS) tools/check-audio-playout.cpp src/AudioPlayout.cpp \
 	    -o $(BUILD_DIR)/check-audio-playout
 	$(BUILD_DIR)/check-audio-playout
+
+# iOS player variants: orientation lists, bundle ids, icons, and
+# UIRequiresFullScreen (iPadOS ignores the orientation list without it).
+check-ios-variants:
+	./ios/check-player-variants.sh
 
 # 🎯T219.1 SP2Q rate gate + session gating (glass side).
 check-motion: tools/check-motion.cpp src/MotionStream.cpp src/MotionStream.h \
