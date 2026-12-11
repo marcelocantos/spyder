@@ -83,6 +83,16 @@ EM_JS(void, spyder_browser_note_fps, (double fps, int cmdstream), {
 #include <memory>
 #include <vector>
 
+namespace {
+
+uint64_t epochNowUs() {
+    using namespace std::chrono;
+    return static_cast<uint64_t>(
+        duration_cast<microseconds>(system_clock::now().time_since_epoch()).count());
+}
+
+} // namespace
+
 int playerCore(const std::string& host, int port, const std::string& serverName,
                const PlayerOptions& opts) {
     // 🎯T156.7 headless oracle: SDL dummy video driver — full wire bridge,
@@ -494,6 +504,9 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
     // kMaxSokolBacklog the oldest are applied without drawing to cap latency.
     std::deque<spyder::PlayerWireBridge::SokolPacket> sokolBacklog;
     constexpr size_t kMaxSokolBacklog = 3;
+    // Packets held for their audio (ge 🎯T218) beyond this many are applied
+    // anyway, so a hold cannot grow without bound.
+    constexpr size_t kMaxSokolHeld = 16;
 
     while (!spyder::shouldQuit()) {
         const uint64_t tEv0 = SDL_GetPerformanceCounter();
@@ -623,36 +636,53 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
                 trace.flush();
             }
         } else if (wire.pollSokolPackets(sokolPkts) || !sokolBacklog.empty()) {
-            for (auto& p : sokolPkts) sokolBacklog.push_back(std::move(p));
-            sokolPkts.clear();
-            // Oldest packets first; only the last of `take` is drawn.
-            const size_t take = sokolBacklog.size() > kMaxSokolBacklog
-                ? sokolBacklog.size() - kMaxSokolBacklog + 1 : 1;
-            std::vector<spyder::PlayerRender::SokolPacketView> views;
-            views.reserve(take);
-            for (size_t k = 0; k < take; ++k) {
-                const auto& p = sokolBacklog[k];
-                views.push_back({p.seq, p.payload.data(), p.payload.size()});
+            const uint64_t nowSteady = spyder::perfSteadyNowUs();
+            const uint64_t nowEpoch = epochNowUs();
+            for (auto& p : sokolPkts) {
+                p.arrivalEpochUs = p.arrivalSteadyUs != 0 && p.arrivalSteadyUs <= nowSteady
+                    ? nowEpoch - (nowSteady - p.arrivalSteadyUs) : nowEpoch;
+                streamAudio.noteFrameArrival(p.serverUs, p.arrivalEpochUs);
+                sokolBacklog.push_back(std::move(p));
             }
-            uint32_t presSeq = 0;
-            const uint64_t lastServerUs = sokolBacklog[take - 1].serverUs;
-            const uint64_t perfArrival = sokolBacklog[take - 1].arrivalSteadyUs;  // 🎯T220
-            const uint64_t perfStart = spyder::perfSteadyNowUs();
-            const bool presentedNow =
-                render.replaySokolPackets(wire.cmdCache(), views, presSeq);
-            perfSession.onSokolReplay(perfArrival, perfStart, static_cast<int>(take - 1),
-                                      presentedNow, render.lastReplayTiming(),
-                                      spyder::perfSteadyNowUs());
-            sokolBacklog.erase(sokolBacklog.begin(),
-                               sokolBacklog.begin() + static_cast<std::ptrdiff_t>(take));
-            if (presentedNow) {
-                cmdFrame.seq = presSeq;
-                cmdFrame.serverUs = lastServerUs;
-                frameCount++;
-                fpsWindowFrames++;
-                got = true;
-                presentedCmd = true;
-                presentedSokol = true;
+            sokolPkts.clear();
+            // ge 🎯T218: while game audio plays, a packet waits until it can
+            // reach the screen with its audio (StreamAudio::frameDueUs).
+            size_t due = 0;
+            while (due < sokolBacklog.size() &&
+                   streamAudio.frameDueUs(sokolBacklog[due].serverUs,
+                                          sokolBacklog[due].arrivalEpochUs) <= nowEpoch)
+                ++due;
+            if (sokolBacklog.size() - due > kMaxSokolHeld)
+                due = sokolBacklog.size() - kMaxSokolHeld;
+            if (due > 0) {
+                // Oldest due packets first; only the last of `take` is drawn.
+                const size_t take = due > kMaxSokolBacklog ? due - kMaxSokolBacklog + 1 : 1;
+                std::vector<spyder::PlayerRender::SokolPacketView> views;
+                views.reserve(take);
+                for (size_t k = 0; k < take; ++k) {
+                    const auto& p = sokolBacklog[k];
+                    views.push_back({p.seq, p.payload.data(), p.payload.size()});
+                }
+                uint32_t presSeq = 0;
+                const uint64_t lastServerUs = sokolBacklog[take - 1].serverUs;
+                const uint64_t perfArrival = sokolBacklog[take - 1].arrivalSteadyUs;  // 🎯T220
+                const uint64_t perfStart = spyder::perfSteadyNowUs();
+                const bool presentedNow =
+                    render.replaySokolPackets(wire.cmdCache(), views, presSeq);
+                perfSession.onSokolReplay(perfArrival, perfStart, static_cast<int>(take - 1),
+                                          presentedNow, render.lastReplayTiming(),
+                                          spyder::perfSteadyNowUs());
+                sokolBacklog.erase(sokolBacklog.begin(),
+                                   sokolBacklog.begin() + static_cast<std::ptrdiff_t>(take));
+                if (presentedNow) {
+                    cmdFrame.seq = presSeq;
+                    cmdFrame.serverUs = lastServerUs;
+                    frameCount++;
+                    fpsWindowFrames++;
+                    got = true;
+                    presentedCmd = true;
+                    presentedSokol = true;
+                }
             }
         } else if (wire.pollCmdFrame(cmdFrame)) {
             render.beginCmdFrame(cmdFrame.contentW, cmdFrame.contentH);

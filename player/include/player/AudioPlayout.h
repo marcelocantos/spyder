@@ -10,11 +10,19 @@
 // networks.
 //
 // Every block is due at the speaker at serverUs + D, one playout lag D for
-// the stream. D is the frames' serverUs-to-screen lag (present lag plus the
-// display's own latency) when audio can make that, else the earliest lag
-// the audio can safely play at: a high percentile of recent arrival lags
-// plus a margin and the output path. Both lags include any clock offset
-// between the hosts, which cancels.
+// the stream. D is the earliest lag both media can safely make: for audio, a
+// high percentile of recent arrival lags plus a margin and the output path;
+// for frames, the same percentile of their arrival lags plus the time to
+// replay one and the display's own latency. Both lags include any clock
+// offset between the hosts, which cancels.
+//
+// Frames are held to the same schedule (frameDueUs): a frame is presented
+// when it can reach the screen at serverUs + D, not on arrival. Presenting
+// on arrival put the frames a jitter margin ahead of their audio on Wi-Fi
+// (ge 🎯T218 measurement 2026-12-11: audio trailed its frame by a median
+// 38 ms, up to 250 ms). A glass that cannot hold frames (the H.264 path)
+// never reports frame arrivals; D then waits for the frames' measured
+// present lag instead.
 //
 // A block's lateness is when it would reach the speaker (now + queue +
 // output path) minus when it is due. After a network stall the output runs
@@ -50,6 +58,17 @@ public:
 
     // A frame stamped serverUs was presented at nowUs.
     void notePresent(uint64_t serverUs, uint64_t nowUs);
+
+    // A frame stamped serverUs arrived at arrivalUs and will be held until
+    // frameDueUs. Once any frame arrival is noted, D fits the frames'
+    // arrival lags instead of their present lag.
+    void noteFrameArrival(uint64_t serverUs, uint64_t arrivalUs);
+
+    // When to present the frame stamped serverUs (arrived at arrivalUs) so
+    // it reaches the screen with its audio: serverUs + D less the display
+    // latency and kPresentAheadSec, held no more than kMaxFrameHoldSec past arrival. 0 (present
+    // now) before there is a playout lag.
+    uint64_t frameDueUs(uint64_t serverUs, uint64_t arrivalUs) const;
 
     enum class Action { Play, Drop, PadThenPlay };
     struct Decision {
@@ -102,9 +121,17 @@ public:
     static constexpr double kIntegrateWithinSec = 0.010;
     static constexpr double kErrEmaAlpha = 0.1;
     static constexpr double kVideoLagEmaAlpha = 0.05;
+    // A frame is presented this early: the swap waits for the next vsync,
+    // on average half a refresh later.
+    static constexpr double kPresentAheadSec = 0.008;
+    // A frame must arrive this long before it is presented (replay time
+    // plus kPresentAheadSec) for D to count it as on time.
+    static constexpr double kFrameReadySec = 0.004 + kPresentAheadSec;
+    static constexpr double kMaxFrameHoldSec = 0.250;
 
 private:
     double dueInSec(uint64_t serverUs, uint64_t nowUs) const;
+    static double percentile(std::vector<double> v, double q);
 
     double outputLatencySec_;
     double displayLatencySec_;
@@ -117,6 +144,9 @@ private:
 
     bool haveVideoLag_ = false;
     double videoLagUs_ = 0.0;  // serverUs → present call
+
+    std::vector<double> frameLags_;  // serverUs → frame arrival, µs
+    size_t framePos_ = 0;
 
     int consecutiveDrops_ = 0;
     double errEma_ = 0.0;

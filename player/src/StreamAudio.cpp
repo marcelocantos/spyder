@@ -56,6 +56,9 @@ constexpr double kQuietBeforeOnsetSec = 0.3;
 constexpr float kOnsetLevel = 0.05f;
 constexpr uint64_t kProbeWindowUs = 100'000;
 constexpr size_t kPresentRing = 32;
+// Frames are held for their audio only while it plays: after this long
+// without a packet they present on arrival again.
+constexpr uint64_t kAudioLiveUs = 500'000;
 
 uint64_t epochUs() {
     using namespace std::chrono;
@@ -86,6 +89,7 @@ struct StreamAudio::Impl {
     bool primed = false;
     bool haveSeq = false;
     uint32_t nextSeq = 0;
+    uint64_t lastPacketUs = 0;
     AudioPlayout playout{kPlatformOutputSec, kDisplayLatencySec};
 
     bool backgrounded = false;
@@ -106,6 +110,9 @@ struct StreamAudio::Impl {
     double queueSumMs = 0, targetSumMs = 0, audioLagSumMs = 0;
     double skewSumMs = 0, skewMinMs = 1e9, skewMaxMs = -1e9;
     int nSkew = 0;
+    int nHeld = 0;            // frames held for their audio
+    double holdSumMs = 0;     // and for how long, in total
+    uint64_t heldServerUs = 0;  // newest frame counted in nHeld
     float peak = 0.0f;  // loudest decoded sample in the window: proves audio, not silence
 
     ~Impl() { shutdown(); }
@@ -286,7 +293,7 @@ struct StreamAudio::Impl {
                         "audio_lag={:.1f}ms video_lag={} av_skew avg={} min={} max={} "
                         "ratio={:.4f} drops={} fills={} underruns={} rebuffers={} relags={} "
                         "peak={:.3f} arrival_spread p50={:.1f} p90={:.1f} p95={:.1f} p99={:.1f} "
-                        "max={:.1f}ms D={:.1f}ms",
+                        "max={:.1f}ms D={:.1f}ms video_held={} avg={:.1f}ms",
                         nPackets, queueSumMs / nPackets, targetSumMs / nPackets,
                         audioLagSumMs / nPackets,
                         playout.haveVideoLag()
@@ -297,10 +304,12 @@ struct StreamAudio::Impl {
                         playout.ratio(), drops, fills, underruns, resets, relags, peak,
                         playout.arrivalSpreadMs(0.5), playout.arrivalSpreadMs(0.9),
                         playout.arrivalSpreadMs(0.95), playout.arrivalSpreadMs(0.99),
-                        playout.arrivalSpreadMs(1.0), playout.playoutLagUs() / 1e3);
+                        playout.arrivalSpreadMs(1.0), playout.playoutLagUs() / 1e3,
+                        nHeld, nHeld ? holdSumMs / nHeld : 0.0);
         }
         statsStartUs = nowUs;
-        nPackets = drops = fills = resets = relags = nSkew = underruns = 0;
+        nPackets = drops = fills = resets = relags = nSkew = underruns = nHeld = 0;
+        holdSumMs = 0;
         peak = 0.0f;
         queueSumMs = targetSumMs = audioLagSumMs = skewSumMs = 0;
         skewMinMs = 1e9;
@@ -325,6 +334,7 @@ struct StreamAudio::Impl {
             return;
         }
         const uint64_t nowUs = epochUs();
+        lastPacketUs = nowUs;
         playout.noteArrival(h.serverUs, nowUs);
         if (!primed) {
             SDL_ClearAudioStream(stream);
@@ -403,6 +413,28 @@ void StreamAudio::notePresent(std::uint32_t seq, std::uint64_t serverUs) {
     if (i_->presents.size() > kPresentRing) i_->presents.pop_front();
     if (serverUs >= i_->probeFromUs && serverUs <= i_->probeToUs)
         SPDLOG_INFO("AVSYNC present seq={} server_us={} present_us={}", seq, serverUs, now);
+}
+
+void StreamAudio::noteFrameArrival(std::uint64_t serverUs, std::uint64_t arrivalUs) {
+    if (serverUs == 0) return;
+    std::lock_guard<std::mutex> lk(i_->mu);
+    i_->playout.noteFrameArrival(serverUs, arrivalUs);
+}
+
+std::uint64_t StreamAudio::frameDueUs(std::uint64_t serverUs, std::uint64_t arrivalUs) {
+    std::lock_guard<std::mutex> lk(i_->mu);
+    Impl& m = *i_;
+    const uint64_t now = epochUs();
+    const bool live = m.primed && !m.backgrounded && !m.focusLost &&
+                      now - m.lastPacketUs < kAudioLiveUs;
+    if (!live) return 0;
+    const uint64_t due = m.playout.frameDueUs(serverUs, arrivalUs);
+    if (due > arrivalUs && due <= now && serverUs > m.heldServerUs) {  // hold over
+        m.heldServerUs = serverUs;
+        ++m.nHeld;
+        m.holdSumMs += double(due - arrivalUs) / 1e3;
+    }
+    return due;
 }
 
 void StreamAudio::onLifecycle(std::uint8_t kind) {

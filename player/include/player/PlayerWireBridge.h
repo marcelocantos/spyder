@@ -176,6 +176,7 @@ public:
         uint32_t seq = 0;
         uint64_t serverUs = 0;
         uint64_t arrivalSteadyUs = 0;  // 🎯T220 off the wire (steady clock)
+        uint64_t arrivalEpochUs = 0;   // the same, epoch µs (ge 🎯T218 hold)
         std::vector<uint8_t> payload;
     };
     bool pollSokolPackets(std::vector<SokolPacket>& out);

@@ -13,7 +13,11 @@
 //     screen, display latency included;
 //   - a lasting rise in network lag: a few drops, then the lag re-fits;
 //   - server and glass clocks 0.3% apart: the trim holds the schedule and is
-//     not left pinned at its limit after a stall.
+//     not left pinned at its limit after a stall;
+//   - Wi-Fi jitter with frames held to the schedule (frameDueUs): each
+//     frame reaches the screen within ±40 ms of its audio (ge 🎯T218
+//     acceptance), where presenting on arrival left audio a jitter margin
+//     behind.
 //
 // Run via `make -C player check-audio-playout`.
 
@@ -224,6 +228,137 @@ void clockDrift() {
                 maxAbsLate(tail) * 1e3);
 }
 
+// Wi-Fi jitter shaped like the 2026-12-11 ASUS run (arrival spread p50 ≈ 8,
+// p90 ≈ 67, p99 ≈ 90 ms). Audio blocks and frames share one ordered
+// connection, so arrivals never overtake each other. The glass's loop runs
+// every millisecond; frames are replayed when frameDueUs says (or on
+// arrival, for the baseline), a present lands on the next vsync, and the
+// screen shows it kDisplay later. Each frame's on-screen lag is compared
+// with the audio block playing its serverUs.
+struct JitterResult {
+    double withinShare;  // frames within ±40 ms of their audio
+    double medianSkewMs, maxAbsSkewMs;
+    int drops, audioBlocks;
+    double dMs;
+};
+
+JitterResult jitterRun(bool holdFrames) {
+    constexpr double kSeconds = 30.0;
+    constexpr uint64_t kFrameUs = 16'667;
+    constexpr uint64_t kVsyncUs = 16'667;
+    constexpr uint64_t kReplayUs = 3'000;
+    uint32_t rng = 12345;
+    auto uniform = [&rng]() {
+        rng = rng * 1664525u + 1013904223u;
+        return double(rng >> 8) / double(1u << 24);
+    };
+    auto jitterUs = [&]() {
+        const double u = uniform();
+        return uint64_t((u < 0.7 ? uniform() * 15.0 : 15.0 + uniform() * 80.0) * 1e3);
+    };
+    // Send order: every audio block and frame by serverUs.
+    struct Msg { uint64_t serverUs; bool frame; uint64_t arrive = 0; };
+    std::vector<Msg> msgs;
+    for (uint64_t t = kT0; t < kT0 + uint64_t(kSeconds * 1e6); t += kBlockUs)
+        msgs.push_back({t, false});
+    for (uint64_t t = kT0; t < kT0 + uint64_t(kSeconds * 1e6); t += kFrameUs)
+        msgs.push_back({t, true});
+    std::stable_sort(msgs.begin(), msgs.end(),
+                     [](const Msg& a, const Msg& b) { return a.serverUs < b.serverUs; });
+    uint64_t prev = 0;
+    for (Msg& m : msgs) {
+        m.arrive = std::max(prev, m.serverUs + 8'000 + jitterUs());
+        prev = m.arrive;
+    }
+
+    Sim s;
+    struct Held { uint64_t serverUs, arrive; };
+    std::deque<Held> backlog;
+    std::vector<std::pair<uint64_t, double>> audioLag;  // serverUs → speaker lag µs
+    std::vector<std::pair<uint64_t, double>> frameLag;  // serverUs → screen lag µs
+    size_t next = 0;
+    uint64_t busyUntil = 0;  // a present blocks the loop until its vsync
+    for (uint64_t now = msgs.front().arrive; next < msgs.size() || !backlog.empty();
+         now += 1'000) {
+        for (; next < msgs.size() && msgs[next].arrive <= now; ++next) {
+            const Msg& m = msgs[next];
+            if (m.frame) {
+                if (holdFrames) s.playout.noteFrameArrival(m.serverUs, m.arrive);
+                backlog.push_back({m.serverUs, m.arrive});
+                continue;
+            }
+            s.drainTo(m.arrive);
+            s.playout.noteArrival(m.serverUs, m.arrive);
+            if (!s.primed) {
+                s.queueSec = s.playout.primeSec(m.serverUs, m.arrive);
+                s.primed = true;
+            }
+            const AudioPlayout::Decision d =
+                s.playout.decide(m.serverUs, m.arrive, s.queueSec, kBlockSec);
+            s.events.push_back({m.serverUs, d.lateSec, d.action, d.relagged, d.ratio});
+            if (d.action == AudioPlayout::Action::Drop) continue;
+            if (d.action == AudioPlayout::Action::PadThenPlay) s.queueSec += d.padSec;
+            const double speaker = double(m.arrive) + s.queueSec / s.playout.ratio() * 1e6 +
+                                   kOut * 1e6;
+            audioLag.push_back({m.serverUs, speaker - double(m.serverUs)});
+            s.queueSec += kBlockSec;
+        }
+        if (now < busyUntil || backlog.empty()) continue;
+        size_t due = 0;
+        while (due < backlog.size() &&
+               (!holdFrames ||
+                s.playout.frameDueUs(backlog[due].serverUs, backlog[due].arrive) <= now))
+            ++due;
+        if (due == 0) continue;
+        const Held f = backlog[due - 1];  // newest due frame is drawn
+        backlog.erase(backlog.begin(), backlog.begin() + long(due));
+        const uint64_t ready = now + kReplayUs;
+        const uint64_t vsync = (ready / kVsyncUs + 1) * kVsyncUs;
+        busyUntil = vsync;
+        s.playout.notePresent(f.serverUs, ready);
+        frameLag.push_back({f.serverUs, double(vsync) + kDisplay * 1e6 - double(f.serverUs)});
+    }
+
+    // Skew per frame after warm-up: its audio block's lag minus its own.
+    std::vector<double> skews;
+    size_t a = 0;
+    for (const auto& [fs, fl] : frameLag) {
+        if (fs < kT0 + 5'000'000) continue;
+        while (a + 1 < audioLag.size() && audioLag[a + 1].first <= fs) ++a;
+        if (audioLag[a].first > fs || fs - audioLag[a].first >= kBlockUs) continue;
+        skews.push_back((audioLag[a].second - fl) / 1e3);
+    }
+    std::vector<double> sorted = skews;
+    std::sort(sorted.begin(), sorted.end());
+    JitterResult r{};
+    for (double k : skews) {
+        if (std::fabs(k) <= 40.0) r.withinShare += 1.0;
+        r.maxAbsSkewMs = std::max(r.maxAbsSkewMs, std::fabs(k));
+    }
+    r.withinShare /= double(skews.size());
+    r.medianSkewMs = sorted[sorted.size() / 2];
+    r.drops = count(s.between(5.0, kSeconds), AudioPlayout::Action::Drop);
+    r.audioBlocks = int(s.between(5.0, kSeconds).size());
+    r.dMs = s.playout.playoutLagUs() / 1e3;
+    return r;
+}
+
+void jitterHeld() {
+    const JitterResult base = jitterRun(false);
+    const JitterResult held = jitterRun(true);
+    std::printf("jitter: on arrival within40=%.1f%% median=%.1f max=%.1f ms D=%.1f ms\n",
+                base.withinShare * 100, base.medianSkewMs, base.maxAbsSkewMs, base.dMs);
+    std::printf("jitter: held      within40=%.1f%% median=%.1f max=%.1f ms D=%.1f ms "
+                "drops=%d/%d\n",
+                held.withinShare * 100, held.medianSkewMs, held.maxAbsSkewMs, held.dMs,
+                held.drops, held.audioBlocks);
+    // The baseline reproduces the field failure, so this scenario can tell.
+    CHECK(base.withinShare < 0.9);
+    CHECK(held.withinShare >= 0.97);
+    CHECK(std::fabs(held.medianSkewMs) <= 10.0);
+    CHECK(held.drops <= held.audioBlocks / 100);
+}
+
 } // namespace
 
 int main() {
@@ -232,6 +367,7 @@ int main() {
     videoBound();
     lagStep();
     clockDrift();
+    jitterHeld();
     std::printf("check-audio-playout: OK\n");
     return 0;
 }

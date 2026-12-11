@@ -19,13 +19,18 @@ void AudioPlayout::noteArrival(uint64_t serverUs, uint64_t nowUs) {
     else arrivalLags_[arrivalPos_] = lag;
     arrivalPos_ = (arrivalPos_ + 1) % kArrivalWindow;
     if (havePlayoutLag_ && nowUs - playoutLagAtUs_ < kPlayoutLagUpdateUs) return;
-    std::vector<double> v = arrivalLags_;
-    const size_t k = size_t(kArrivalPercentile * double(v.size() - 1));
-    std::nth_element(v.begin(), v.begin() + long(k), v.end());
-    const double earliest = v[k] + (kMarginSec + outputLatencySec_) * 1e6;
-    const double latest = v[k] + (kMaxQueueSec + outputLatencySec_) * 1e6;
-    const double target =
-        std::min(haveVideoLag_ ? std::max(videoLagUs(), earliest) : earliest, latest);
+    const double audioLag = percentile(arrivalLags_, kArrivalPercentile);
+    const double earliest = audioLag + (kMarginSec + outputLatencySec_) * 1e6;
+    const double latest = audioLag + (kMaxQueueSec + outputLatencySec_) * 1e6;
+    // Frames held to the schedule need D to cover their own arrival; frames
+    // presented on arrival can only be waited for.
+    double video = 0.0;
+    if (!frameLags_.empty())
+        video = percentile(frameLags_, kArrivalPercentile) +
+                (kFrameReadySec + displayLatencySec_) * 1e6;
+    else if (haveVideoLag_)
+        video = videoLagUs();
+    const double target = std::min(std::max(video, earliest), latest);
     playoutLagUs_ = havePlayoutLag_
                         ? playoutLagUs_ + kPlayoutLagAlpha * (target - playoutLagUs_)
                         : target;
@@ -41,6 +46,27 @@ void AudioPlayout::notePresent(uint64_t serverUs, uint64_t nowUs) {
     } else {
         videoLagUs_ += kVideoLagEmaAlpha * (lag - videoLagUs_);
     }
+}
+
+void AudioPlayout::noteFrameArrival(uint64_t serverUs, uint64_t arrivalUs) {
+    const double lag = double(arrivalUs) - double(serverUs);
+    if (frameLags_.size() < kArrivalWindow) frameLags_.push_back(lag);
+    else frameLags_[framePos_] = lag;
+    framePos_ = (framePos_ + 1) % kArrivalWindow;
+}
+
+uint64_t AudioPlayout::frameDueUs(uint64_t serverUs, uint64_t arrivalUs) const {
+    if (!havePlayoutLag_ || serverUs == 0) return 0;
+    const double due = double(serverUs) + playoutLagUs_ -
+                       (displayLatencySec_ + kPresentAheadSec) * 1e6;
+    const double cap = double(arrivalUs) + kMaxFrameHoldSec * 1e6;
+    return uint64_t(std::max(0.0, std::min(due, cap)));
+}
+
+double AudioPlayout::percentile(std::vector<double> v, double q) {
+    const size_t k = size_t(q * double(v.size() - 1));
+    std::nth_element(v.begin(), v.begin() + long(k), v.end());
+    return v[k];
 }
 
 // Seconds from now until the block stamped serverUs is due at the speaker.
