@@ -90,13 +90,20 @@ func (h *Handler) handleAppExecContext(parent context.Context, args map[string]a
 		dur = min(time.Duration(ms)*time.Millisecond, maxExecDuration)
 	}
 
+	ctx, cancel := context.WithTimeout(parent, dur)
+	defer cancel()
+	return h.runScript(ctx, script, params, dur, h.scriptVerbs(ctx))
+}
+
+// scriptVerbs is the verb table as Starlark builtins: every verb runs
+// the same pre-verb checks and lifecycle gate as dispatch, and verbs
+// that can wait end with ctx.
+func (h *Handler) scriptVerbs(ctx context.Context) map[string]toolFunc {
 	verbs := h.toolHandlers()
 	// app_exec is not itself a builtin — no nested scripting.
 	delete(verbs, "app_exec")
 	// run_script/list_scripts re-enter via handleRunScript; keep them.
 
-	ctx, cancel := context.WithTimeout(parent, dur)
-	defer cancel()
 	// Verbs that can wait run under the script's context, which itself ends
 	// no later than the caller's dispatch deadline.
 	for name, fn := range h.contextHandlers() {
@@ -125,6 +132,12 @@ func (h *Handler) handleAppExecContext(parent context.Context, args map[string]a
 			}
 		}
 	}
+	return verbs
+}
+
+// runScript runs script with verbs as builtins under ctx and the
+// interpreter's step and duration caps.
+func (h *Handler) runScript(ctx context.Context, script string, params map[string]string, dur time.Duration, verbs map[string]toolFunc) (*mcpgo.CallToolResult, error) {
 	// h.Health() is always non-nil (NewHandler seeds a default supervisor),
 	// so the health() builtin can read the live unified report in-process.
 	return runExec(ctx, script, verbs, h.Health().Model(), h.HealthReport, execLimits{

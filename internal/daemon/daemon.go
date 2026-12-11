@@ -44,6 +44,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/memguard"
 	"github.com/marcelocantos/spyder/internal/notify"
 	"github.com/marcelocantos/spyder/internal/paths"
+	"github.com/marcelocantos/spyder/internal/pending"
 	"github.com/marcelocantos/spyder/internal/pigeonback"
 	"github.com/marcelocantos/spyder/internal/playerweb"
 	"github.com/marcelocantos/spyder/internal/pool"
@@ -144,6 +145,10 @@ func Run(ctx context.Context, cfg Config) error {
 		notificationCtx, stopNotifications := context.WithCancel(ctx)
 		go func() { mcpHandler.RunNotifications(notificationCtx); close(notificationsDone) }()
 		defer func() { stopNotifications(); <-notificationsDone }()
+		pendingDone := make(chan struct{})
+		pendingCtx, stopPending := context.WithCancel(ctx)
+		go func() { mcpHandler.RunPending(pendingCtx); close(pendingDone) }()
+		defer func() { stopPending(); <-pendingDone }()
 	}
 
 	// Bundled go-ios tunnel daemon. Spawned as a child process so its
@@ -489,6 +494,18 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 		slog.Error("notifications unavailable", "error", err)
 	} else {
 		handler.SetNotifications(notifications)
+	}
+	// Pending actions (🎯T313): the device wait is the notification one,
+	// which admits an Android device only once it is authorised.
+	if pend, err := pending.Open(&pending.Args{
+		Path:   filepath.Join(paths.Base(), "pending.json"),
+		Wait:   notify.WaitDevice,
+		Run:    handler.RunPendingAction,
+		Report: handler.ReportPendingAction,
+	}); err != nil {
+		slog.Error("pending actions unavailable", "error", err)
+	} else {
+		handler.SetPending(pend)
 	}
 	handler.SetVerifyStateDir(paths.VerifyDir())
 	// Simulator leases (🎯T188); Run starts the reaper.

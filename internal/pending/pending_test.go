@@ -1,0 +1,189 @@
+// Copyright 2026 Marcelo Cantos
+// SPDX-License-Identifier: Apache-2.0
+
+package pending
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+)
+
+// harness is a Manager whose device connects when connect is closed.
+type harness struct {
+	m       *Manager
+	connect chan struct{}
+	mu      sync.Mutex
+	ran     []string
+	reports chan Report
+	runErr  error
+}
+
+func newHarness(t *testing.T, path string) *harness {
+	t.Helper()
+	h := &harness{connect: make(chan struct{}), reports: make(chan Report, 8)}
+	m, err := Open(&Args{
+		Path: path,
+		Wait: func(ctx context.Context, platform, id string) error {
+			select {
+			case <-h.connect:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+		Run: func(ctx context.Context, a Action) (string, error) {
+			h.mu.Lock()
+			h.ran = append(h.ran, a.ID)
+			h.mu.Unlock()
+			return "installed", h.runErr
+		},
+		Report: func(ctx context.Context, r Report) error { h.reports <- r; return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.m = m
+	return h
+}
+
+func (h *harness) start(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { h.m.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+}
+
+func (h *harness) report(t *testing.T) Report {
+	t.Helper()
+	select {
+	case r := <-h.reports:
+		return r
+	case <-time.After(5 * time.Second):
+		t.Fatal("no report")
+		return Report{}
+	}
+}
+
+var fold = Request{Device: "Fold", DeviceID: "66211FDDJ000ZX", Platform: "android", Script: "emit(1)", T3Thread: "thread-x"}
+
+func TestRunsOnceWhenTheDeviceConnectsAndReports(t *testing.T) {
+	h := newHarness(t, filepath.Join(t.TempDir(), "pending.json"))
+	h.start(t)
+	a, err := h.m.Add(fold)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if h.m.List()[0].State != StateWaiting {
+		t.Fatalf("state %s before connect", h.m.List()[0].State)
+	}
+	close(h.connect)
+	r := h.report(t)
+	if r.Action.ID != a.ID || r.Action.State != StateDone || r.Action.Output != "installed" {
+		t.Fatalf("report %+v", r.Action)
+	}
+	time.Sleep(50 * time.Millisecond)
+	got := h.m.List()[0]
+	if !got.Reported || got.Attempts != 1 {
+		t.Fatalf("after report %+v", got)
+	}
+	if len(h.ran) != 1 {
+		t.Fatalf("ran %d times", len(h.ran))
+	}
+}
+
+func TestFailureReportsTheError(t *testing.T) {
+	h := newHarness(t, filepath.Join(t.TempDir(), "pending.json"))
+	h.runErr = errors.New("adb: INSTALL_FAILED_INSUFFICIENT_STORAGE")
+	close(h.connect)
+	h.start(t)
+	if _, err := h.m.Add(fold); err != nil {
+		t.Fatal(err)
+	}
+	r := h.report(t)
+	if r.Action.State != StateFailed || r.Action.Error != h.runErr.Error() {
+		t.Fatalf("report %+v", r.Action)
+	}
+}
+
+func TestExpiresAndReports(t *testing.T) {
+	h := newHarness(t, filepath.Join(t.TempDir(), "pending.json"))
+	h.start(t)
+	req := fold
+	req.TTL = time.Second
+	if _, err := h.m.Add(req); err != nil {
+		t.Fatal(err)
+	}
+	r := h.report(t)
+	if r.Action.State != StateExpired || len(h.ran) != 0 {
+		t.Fatalf("report %+v, ran %v", r.Action, h.ran)
+	}
+}
+
+func TestCancelStopsWaitingWithoutRunning(t *testing.T) {
+	h := newHarness(t, filepath.Join(t.TempDir(), "pending.json"))
+	h.start(t)
+	a, _ := h.m.Add(fold)
+	if _, err := h.m.Cancel(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	close(h.connect)
+	time.Sleep(100 * time.Millisecond)
+	if got := h.m.List()[0]; got.State != StateCancelled || len(h.ran) != 0 {
+		t.Fatalf("after cancel %+v, ran %v", got, h.ran)
+	}
+	if _, err := h.m.Cancel(a.ID); err == nil {
+		t.Fatal("cancelling twice should fail")
+	}
+}
+
+func TestSurvivesRestartAndHidesTheWebhook(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pending.json")
+	h := newHarness(t, path)
+	req := fold
+	req.WebhookURL = "https://example.test/hook"
+	a, err := h.m.Add(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a daemon that stopped mid-run.
+	h.m.mu.Lock()
+	r := h.m.records[a.ID]
+	r.State = StateRunning
+	h.m.records[a.ID] = r
+	_ = h.m.saveLocked()
+	h.m.mu.Unlock()
+
+	h2 := newHarness(t, path)
+	got := h2.m.List()
+	if len(got) != 1 || got[0].State != StateWaiting || !got[0].HasWebhook {
+		t.Fatalf("after restart %+v", got)
+	}
+	close(h2.connect)
+	h2.start(t)
+	if rep := h2.report(t); rep.WebhookURL != req.WebhookURL || rep.Action.State != StateDone {
+		t.Fatalf("report %+v", rep)
+	}
+}
+
+func TestAddValidates(t *testing.T) {
+	h := newHarness(t, filepath.Join(t.TempDir(), "pending.json"))
+	for name, mutate := range map[string]func(*Request){
+		"no script":      func(r *Request) { r.Script = " " },
+		"no report":      func(r *Request) { r.T3Thread = "" },
+		"bad platform":   func(r *Request) { r.Platform = "desktop" },
+		"plain http":     func(r *Request) { r.WebhookURL = "http://example.test/hook" },
+		"ttl too long":   func(r *Request) { r.TTL = MaxTTL + time.Hour },
+		"missing device": func(r *Request) { r.DeviceID = "" },
+	} {
+		req := fold
+		mutate(&req)
+		if _, err := h.m.Add(req); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

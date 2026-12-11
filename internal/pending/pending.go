@@ -1,0 +1,436 @@
+// Copyright 2026 Marcelo Cantos
+// SPDX-License-Identifier: Apache-2.0
+
+// Package pending holds actions that run on a device the next time it
+// connects (🎯T313): "when the Fold is plugged in, install this build,
+// launch it and tell that thread". The daemon holds them durably, so no
+// agent has to stay awake. The package owns the record, its lifecycle
+// and persistence; waiting for the device, running the script and
+// delivering the report are supplied by the caller.
+package pending
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	DefaultTTL = 24 * time.Hour
+	MaxTTL     = 7 * 24 * time.Hour
+	maxActive  = 64
+	// maxOutputBytes bounds the script output kept in the record and
+	// sent in the report.
+	maxOutputBytes = 4000
+	// waitRetry spaces retries when the device wait itself fails (adb
+	// missing, usbmux down) rather than the device being absent.
+	waitRetry = 5 * time.Second
+	// reportAttempts and reportBackoff bound report delivery.
+	reportAttempts = 5
+	reportBackoff  = 2 * time.Second
+)
+
+// States. waiting and running are active; the rest are final.
+const (
+	StateWaiting   = "waiting"
+	StateRunning   = "running"
+	StateDone      = "done"
+	StateFailed    = "failed"
+	StateExpired   = "expired"
+	StateCancelled = "cancelled"
+)
+
+// Action is one pending action as listed. It omits the webhook URL:
+// T3 webhook URLs are bearer credentials.
+type Action struct {
+	ID       string            `json:"id"`
+	Device   string            `json:"device"`
+	DeviceID string            `json:"device_id"`
+	Platform string            `json:"platform"`
+	Script   string            `json:"script"`
+	Params   map[string]string `json:"params,omitempty"`
+	// Note is the registrar's one-line description, used in the report.
+	Note       string     `json:"note,omitempty"`
+	T3Thread   string     `json:"t3_thread,omitempty"`
+	HasWebhook bool       `json:"has_webhook,omitempty"`
+	State      string     `json:"state"`
+	CreatedAt  time.Time  `json:"created_at"`
+	ExpiresAt  time.Time  `json:"expires_at"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	// Attempts counts runs started; a daemon restart mid-run retries.
+	Attempts    int    `json:"attempts,omitempty"`
+	Output      string `json:"output,omitempty"`
+	Error       string `json:"error,omitempty"`
+	Reported    bool   `json:"reported,omitempty"`
+	ReportError string `json:"report_error,omitempty"`
+}
+
+// Active reports whether the action is still waiting or running.
+func (a Action) Active() bool { return a.State == StateWaiting || a.State == StateRunning }
+
+type record struct {
+	Action
+	WebhookURL string `json:"webhook_url,omitempty"`
+}
+
+// Request registers an action.
+type Request struct {
+	Device     string
+	DeviceID   string
+	Platform   string
+	Script     string
+	Params     map[string]string
+	Note       string
+	T3Thread   string
+	WebhookURL string
+	TTL        time.Duration
+}
+
+// Report is what Args.Report delivers: the finished action and, when
+// one was registered, its webhook.
+type Report struct {
+	Action     Action
+	WebhookURL string
+}
+
+// Args wires a Manager to the daemon.
+type Args struct {
+	// Path is the JSON store.
+	Path string
+	// Wait returns when the device is connected and authorised,
+	// including when it already is. It returns promptly when ctx ends.
+	Wait func(ctx context.Context, platform, id string) error
+	// Run executes the action's script on its device and returns the
+	// script's output, or the tool's own error.
+	Run func(ctx context.Context, a Action) (string, error)
+	// Report delivers the outcome to the thread and/or webhook.
+	Report func(ctx context.Context, r Report) error
+}
+
+type Manager struct {
+	args    Args
+	mu      sync.Mutex
+	records map[string]record
+	jobs    map[string]context.CancelFunc
+	wake    chan struct{}
+}
+
+// Open loads the store. An action that was running when the daemon
+// stopped goes back to waiting, so it runs again on the next connect.
+func Open(args *Args) (*Manager, error) {
+	m := &Manager{args: *args, records: map[string]record{}, jobs: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1)}
+	b, err := os.ReadFile(args.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		return m, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(b, &m.records); err != nil {
+		return nil, fmt.Errorf("decode pending actions: %w", err)
+	}
+	if m.records == nil {
+		m.records = map[string]record{}
+	}
+	for id, r := range m.records {
+		if id != r.ID || r.Script == "" || r.DeviceID == "" {
+			return nil, fmt.Errorf("invalid pending action %q", id)
+		}
+		if r.State == StateRunning {
+			r.State = StateWaiting
+			r.Error = "daemon restarted while the action ran; it runs again on the next connect"
+			m.records[id] = r
+		}
+	}
+	return m, nil
+}
+
+// Add registers an action and starts waiting for its device.
+func (m *Manager) Add(req Request) (Action, error) {
+	if req.Device == "" || req.DeviceID == "" {
+		return Action{}, errors.New("device is required")
+	}
+	if req.Platform != "ios" && req.Platform != "android" {
+		return Action{}, errors.New("platform must be ios or android")
+	}
+	if strings.TrimSpace(req.Script) == "" {
+		return Action{}, errors.New("script is required")
+	}
+	if req.T3Thread == "" && req.WebhookURL == "" {
+		return Action{}, errors.New("give t3_thread or webhook_url, so the outcome reaches someone")
+	}
+	if req.WebhookURL != "" {
+		if err := validateWebhook(req.WebhookURL); err != nil {
+			return Action{}, err
+		}
+	}
+	ttl := req.TTL
+	if ttl == 0 {
+		ttl = DefaultTTL
+	}
+	if ttl < time.Second || ttl > MaxTTL {
+		return Action{}, fmt.Errorf("ttl must be between 1s and %s", MaxTTL)
+	}
+	now := time.Now()
+	r := record{Action: Action{
+		ID: "pa-" + strings.ToLower(rand.Text()[:10]), Device: req.Device, DeviceID: req.DeviceID, Platform: req.Platform,
+		Script: req.Script, Params: maps.Clone(req.Params), Note: req.Note, T3Thread: req.T3Thread,
+		HasWebhook: req.WebhookURL != "", State: StateWaiting, CreatedAt: now, ExpiresAt: now.Add(ttl),
+	}, WebhookURL: req.WebhookURL}
+	m.mu.Lock()
+	active := 0
+	for _, x := range m.records {
+		if x.Active() {
+			active++
+		}
+	}
+	if active >= maxActive {
+		m.mu.Unlock()
+		return Action{}, fmt.Errorf("too many pending actions (%d); cancel some first", maxActive)
+	}
+	m.records[r.ID] = r
+	err := m.saveLocked()
+	m.mu.Unlock()
+	if err != nil {
+		return Action{}, err
+	}
+	m.poke()
+	return r.Action, nil
+}
+
+// List returns every action, newest first.
+func (m *Manager) List() []Action {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]Action, 0, len(m.records))
+	for _, r := range m.records {
+		out = append(out, r.Action)
+	}
+	slices.SortFunc(out, func(a, b Action) int { return b.CreatedAt.Compare(a.CreatedAt) })
+	return out
+}
+
+// Cancel stops a waiting or running action. A script already running
+// is interrupted; what it already did on the device stays done.
+func (m *Manager) Cancel(id string) (Action, error) {
+	m.mu.Lock()
+	r, ok := m.records[id]
+	if !ok {
+		m.mu.Unlock()
+		return Action{}, fmt.Errorf("no pending action %q", id)
+	}
+	if !r.Active() {
+		m.mu.Unlock()
+		return r.Action, fmt.Errorf("pending action %s is already %s", id, r.State)
+	}
+	now := time.Now()
+	r.State, r.FinishedAt = StateCancelled, &now
+	m.records[id] = r
+	cancel := m.jobs[id]
+	err := m.saveLocked()
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return r.Action, err
+}
+
+// Run starts a job per active action and keeps doing so for new ones
+// until ctx ends. It returns once every job has stopped.
+func (m *Manager) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for {
+		m.mu.Lock()
+		for id, r := range m.records {
+			if r.Active() && m.jobs[id] == nil {
+				jobCtx, cancel := context.WithCancel(ctx)
+				m.jobs[id] = cancel
+				wg.Go(func() {
+					defer cancel()
+					m.job(jobCtx, ctx, id)
+					m.mu.Lock()
+					delete(m.jobs, id)
+					m.mu.Unlock()
+				})
+			}
+		}
+		m.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.wake:
+		}
+	}
+}
+
+func (m *Manager) poke() {
+	select {
+	case m.wake <- struct{}{}:
+	default:
+	}
+}
+
+// job waits for the device, runs the script once and reports. daemon is
+// the daemon's context: when it ends, the action stays active for the
+// next start instead of being marked failed.
+func (m *Manager) job(ctx, daemon context.Context, id string) {
+	r, ok := m.get(id)
+	if !ok || !r.Active() {
+		return
+	}
+	for {
+		waitCtx, cancel := context.WithDeadline(ctx, r.ExpiresAt)
+		err := m.args.Wait(waitCtx, r.Platform, r.DeviceID)
+		expired := errors.Is(waitCtx.Err(), context.DeadlineExceeded)
+		cancel()
+		if err == nil && !expired {
+			break
+		}
+		if ctx.Err() != nil {
+			return // cancelled, or the daemon is stopping
+		}
+		if expired {
+			m.finish(daemon, id, StateExpired, "", fmt.Sprintf("%s did not connect before %s", r.Device, r.ExpiresAt.Format(time.RFC3339)))
+			return
+		}
+		slog.Warn("pending action: device wait failed; retrying", "id", id, "device", r.Device, "error", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(waitRetry):
+		}
+	}
+
+	m.mu.Lock()
+	r, ok = m.records[id]
+	if !ok || r.State != StateWaiting {
+		m.mu.Unlock()
+		return
+	}
+	now := time.Now()
+	r.State, r.StartedAt, r.Error = StateRunning, &now, ""
+	r.Attempts++
+	m.records[id] = r
+	_ = m.saveLocked()
+	m.mu.Unlock()
+	slog.Info("pending action: device connected; running", "id", id, "device", r.Device)
+
+	out, err := m.args.Run(ctx, r.Action)
+	if daemon.Err() != nil {
+		return // restart resets running to waiting
+	}
+	if ctx.Err() != nil {
+		return // cancelled: Cancel recorded it
+	}
+	if err != nil {
+		m.finish(daemon, id, StateFailed, out, err.Error())
+		return
+	}
+	m.finish(daemon, id, StateDone, out, "")
+}
+
+func (m *Manager) get(id string) (record, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.records[id]
+	return r, ok
+}
+
+// finish records a final state and delivers the report, retrying a few
+// times. The report outcome is recorded too.
+func (m *Manager) finish(ctx context.Context, id, state, out, errText string) {
+	m.mu.Lock()
+	r, ok := m.records[id]
+	if !ok || !r.Active() {
+		m.mu.Unlock()
+		return
+	}
+	now := time.Now()
+	r.State, r.FinishedAt, r.Output, r.Error = state, &now, truncate(out), truncate(errText)
+	m.records[id] = r
+	_ = m.saveLocked()
+	m.mu.Unlock()
+	slog.Info("pending action finished", "id", id, "device", r.Device, "state", state, "error", errText)
+
+	var err error
+deliver:
+	for attempt := range reportAttempts {
+		if err = m.args.Report(ctx, Report{Action: r.Action, WebhookURL: r.WebhookURL}); err == nil {
+			break
+		}
+		slog.Warn("pending action: report failed", "id", id, "attempt", attempt+1, "error", err)
+		if attempt == reportAttempts-1 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			break deliver
+		case <-time.After(reportBackoff << attempt):
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok = m.records[id]
+	if !ok {
+		return
+	}
+	r.Reported = err == nil
+	r.ReportError = ""
+	if err != nil {
+		r.ReportError = err.Error()
+	}
+	m.records[id] = r
+	_ = m.saveLocked()
+}
+
+func truncate(s string) string {
+	if len(s) <= maxOutputBytes {
+		return s
+	}
+	return s[:maxOutputBytes] + "\n… (truncated)"
+}
+
+func (m *Manager) saveLocked() error {
+	b, err := json.MarshalIndent(m.records, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(m.args.Path), 0o700); err != nil {
+		return err
+	}
+	tmp := m.args.Path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, m.args.Path)
+}
+
+// validateWebhook accepts HTTPS, or HTTP to a loopback host.
+func validateWebhook(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return errors.New("webhook_url must be an absolute URL")
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if h := u.Hostname(); h == "localhost" || h == "127.0.0.1" || h == "::1" {
+			return nil
+		}
+	}
+	return errors.New("webhook_url must be HTTPS, or HTTP to a loopback host")
+}

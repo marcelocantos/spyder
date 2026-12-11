@@ -17,6 +17,35 @@ import (
 // runnable (TestExec_HelpTopics* and the seed-compile test guard the
 // verbs they reference).
 var helpTopics = map[string]string{
+	"pending": `pending — act on a device the next time it connects (🎯T313)
+
+pending_add registers a Starlark script that spyder runs once, inside the
+daemon, when the device next connects (an unauthorised Android device
+keeps it waiting), then reports to a T3 thread and/or webhook. No agent
+needs to stay awake.
+
+  spyder pending add Fold --install /abs/app-debug.apk --launch com.example.app \
+      --note "install the new build" --ttl 24h          # reports to $T3CODE_THREAD_ID
+  spyder pending add Fold --script-path my_check --param build=42 --t3-thread THREAD
+  spyder pending list
+  spyder pending cancel pa-xxxxxxxxxx
+
+The script runs under a reservation on that device (it waits while another
+owner holds it) and sees only verbs that take a device; device and owner
+are filled in, and naming another device fails. Outcomes: done (with the
+script's output), failed (with the tool's own error), expired. A daemon
+restart keeps the action; one cut off mid-run runs again on the next
+connect.
+
+recipes:
+# Install and launch a build when the Fold is next plugged in.
+emit(pending_add(device="Fold", install=params["apk"], launch="com.example.app",
+    note="install the new build", t3_thread=params["thread"], ttl="24h"))
+# A custom script; params reach it as its own params global.
+emit(pending_add(device="Fold", script='emit(is_running(bundle_id=params["app"]))',
+    params={"app":"com.example.app"}, t3_thread=params["thread"]))
+emit(pending())
+`,
 	"notifications": `notifications — resume T3 Code threads on Spyder events
 
 1. In T3 Code call schedule_task with bindToCurrentThread=True,

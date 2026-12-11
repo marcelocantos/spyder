@@ -33,6 +33,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/logcapture"
 	"github.com/marcelocantos/spyder/internal/network"
 	"github.com/marcelocantos/spyder/internal/notify"
+	"github.com/marcelocantos/spyder/internal/pending"
 	"github.com/marcelocantos/spyder/internal/pigeonback"
 	"github.com/marcelocantos/spyder/internal/recording"
 	"github.com/marcelocantos/spyder/internal/requester"
@@ -68,7 +69,8 @@ type PoolManager interface {
 
 // Handler implements the spyder tool handler.
 type Handler struct {
-	notifications *notify.Manager // attached by daemon Build; Run owns its lifecycle
+	notifications *notify.Manager  // attached by daemon Build; Run owns its lifecycle
+	pending       *pending.Manager // attached by daemon Build; RunPending owns its lifecycle (🎯T313)
 	devPolicy     *devpolicy.Controller
 	mu            sync.Mutex
 	inventory     *inventory.Store
@@ -965,6 +967,9 @@ func (h *Handler) toolHandlers() map[string]toolFunc {
 		"event_publish":          h.handleEventPublish,
 		"notifications":          h.handleNotifications,
 		"notification_cancel":    h.handleNotificationCancel,
+		"pending_add":            h.handlePendingAdd,
+		"pending":                h.handlePendingList,
+		"pending_cancel":         h.handlePendingCancel,
 		"resolve":                h.handleResolve,
 		"device_state":           h.handleDeviceState,
 		"battery_history":        h.handleBatteryHistory,
@@ -1153,6 +1158,7 @@ func legacyDefinitions() []mcpgo.Tool {
 	defs = append(defs, systemAlertDefinitions()...)
 	defs = append(defs, agentDefinitions()...)
 	defs = append(defs, notificationDefinitions()...)
+	defs = append(defs, pendingDefinitions()...)
 	defs = append(defs, simLeaseDefinitions()...)
 	defs = append(defs, pigeonDefinitions()...)
 	return append(defs, verifyDefinitions()...)
