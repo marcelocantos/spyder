@@ -7,7 +7,10 @@
 #include <lz4.h>
 #include <spdlog/spdlog.h>
 
+#include <condition_variable>
 #include <cstring>
+#include <deque>
+#include <thread>
 #include <vector>
 
 namespace spyder::cmdstream {
@@ -149,11 +152,91 @@ void Cache::erase(const Hash& h) {
     map_.erase(it);
 }
 
+// One worker thread loading store bodies ahead of replay. The queue, the
+// in-flight set and the loaded bodies are guarded by mu; map_ is not
+// touched here (it belongs to the decoding thread).
+struct Cache::Prefetcher {
+    std::mutex mu;
+    std::condition_variable cv;      // work queued, or stop
+    std::condition_variable doneCv;  // a load finished
+    std::deque<Hash> queue;
+    std::unordered_map<HashKey, bool, HashKeyHash> pending;  // queued or loading
+    std::unordered_map<HashKey, std::vector<uint8_t>, HashKeyHash> loaded;
+    BlobStore* store = nullptr;
+    bool stop = false;
+    std::thread worker;
+
+    explicit Prefetcher(BlobStore* s) : store(s) {
+        worker = std::thread([this] {
+            std::unique_lock<std::mutex> lk(mu);
+            for (;;) {
+                cv.wait(lk, [this] { return stop || !queue.empty(); });
+                if (stop) return;
+                const Hash h = queue.front();
+                queue.pop_front();
+                lk.unlock();
+                std::vector<uint8_t> body;
+                const bool ok = store->load(h, body);
+                lk.lock();
+                if (ok) loaded[HashKey{h}] = std::move(body);
+                pending.erase(HashKey{h});
+                doneCv.notify_all();
+            }
+        });
+    }
+    ~Prefetcher() {
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            stop = true;
+        }
+        cv.notify_all();
+        worker.join();
+    }
+};
+
+void Cache::prefetch(const Hash& h) {
+    if (!store_ || map_.find(HashKey{h}) != map_.end()) return;
+    if (!prefetcher_ || prefetcher_->store != store_)
+        prefetcher_ = std::make_shared<Prefetcher>(store_);
+    {
+        std::lock_guard<std::mutex> lk(prefetcher_->mu);
+        const HashKey k{h};
+        if (prefetcher_->pending.count(k) || prefetcher_->loaded.count(k)) return;
+        prefetcher_->pending[k] = true;
+        prefetcher_->queue.push_back(h);
+    }
+    prefetcher_->cv.notify_one();
+}
+
+bool Cache::prefetching(const Hash& h) const {
+    if (!prefetcher_) return false;
+    std::lock_guard<std::mutex> lk(prefetcher_->mu);
+    return prefetcher_->pending.count(HashKey{h}) != 0;
+}
+
+bool Cache::takePrefetched(const Hash& h) {
+    if (!prefetcher_) return false;
+    std::vector<uint8_t> body;
+    {
+        // A load already under way is waited for rather than repeated, so
+        // its body is not left behind in `loaded`.
+        std::unique_lock<std::mutex> lk(prefetcher_->mu);
+        prefetcher_->doneCv.wait(lk, [&] { return prefetcher_->pending.count(HashKey{h}) == 0; });
+        auto it = prefetcher_->loaded.find(HashKey{h});
+        if (it == prefetcher_->loaded.end()) return false;
+        body = std::move(it->second);
+        prefetcher_->loaded.erase(it);
+    }
+    put(h, std::move(body));
+    return true;
+}
+
 bool Cache::ensure(const Hash& h) {
     if (map_.find(HashKey{h}) != map_.end()) {
         if (store_) store_->touch(h);
         return true;
     }
+    if (takePrefetched(h)) return true;
     if (!store_) return false;
     std::vector<uint8_t> bytes;
     if (!store_->load(h, bytes)) return false;

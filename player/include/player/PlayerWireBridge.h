@@ -19,6 +19,7 @@
 #include <player/VideoDecoder.h>
 
 #include <SDL3/SDL_events.h>
+#include <player/CmdStream.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -30,7 +31,6 @@ namespace spyder {
 
 namespace perf { class PerfMeter; }
 
-namespace cmdstream { class Cache; }
 class WsConnection;
 
 class PlayerWireBridge {
@@ -182,6 +182,9 @@ public:
         uint64_t serverUs = 0;
         uint64_t arrivalSteadyUs = 0;  // 🎯T220 off the wire (steady clock)
         uint64_t arrivalEpochUs = 0;   // the same, epoch µs (ge 🎯T218 hold)
+        // BlobRefs that were not in memory on arrival; their store loads run
+        // on a worker (cmdstream::Cache::prefetch). Replay waits for them.
+        std::vector<cmdstream::Hash> blobRefs;
         std::vector<uint8_t> payload;
     };
     bool pollSokolPackets(std::vector<SokolPacket>& out);

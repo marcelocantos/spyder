@@ -510,6 +510,10 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
     // Packets held for their audio (ge 🎯T218) beyond this many are applied
     // anyway, so a hold cannot grow without bound.
     constexpr size_t kMaxSokolHeld = 16;
+    // Packets that may queue behind one whose blobs are still loading (about
+    // 10 s at 60 fps) before the oldest are replayed anyway, loading on this
+    // thread.
+    constexpr size_t kMaxSokolBlobWait = 600;
     // ge 🎯T128.11 touch-to-glass probe (SPYDER_TOUCH_PROBE=1): log every
     // finger-down sent, and every frame presented in the window after it.
     const bool touchProbe = [] {
@@ -674,15 +678,29 @@ int playerCore(const std::string& host, int port, const std::string& serverName,
                 sokolBacklog.push_back(std::move(p));
             }
             sokolPkts.clear();
-            // ge 🎯T218: while game audio plays, a packet waits until it can
-            // reach the screen with its audio (StreamAudio::frameDueUs).
+            // A packet waits while blobs it references are still loading from
+            // the durable store on the cache's worker: replaying it now would
+            // read them on this thread (a warm yourworld2 cold frame read
+            // ~130 MB and stalled for seconds). The previous frame stays up
+            // and input keeps flowing meanwhile.
+            size_t ready = 0;
+            for (; ready < sokolBacklog.size(); ++ready) {
+                bool loading = false;
+                for (const auto& h : sokolBacklog[ready].blobRefs)
+                    if (wire.cmdCache()->prefetching(h)) { loading = true; break; }
+                if (loading) break;
+            }
+            // ge 🎯T218: while game audio plays, a packet also waits until it
+            // can reach the screen with its audio (StreamAudio::frameDueUs).
             size_t due = 0;
-            while (due < sokolBacklog.size() &&
+            while (due < ready &&
                    streamAudio.frameDueUs(sokolBacklog[due].serverUs,
                                           sokolBacklog[due].arrivalEpochUs) <= nowEpoch)
                 ++due;
             if (sokolBacklog.size() - due > kMaxSokolHeld)
-                due = sokolBacklog.size() - kMaxSokolHeld;
+                due = std::min(sokolBacklog.size() - kMaxSokolHeld, ready);
+            if (sokolBacklog.size() > kMaxSokolBlobWait)  // loads never finish
+                due = sokolBacklog.size() - kMaxSokolBlobWait / 2;
             if (due > 0) {
                 // Oldest due packets first; only the last of `take` is drawn.
                 const size_t take = due > kMaxSokolBacklog ? due - kMaxSokolBacklog + 1 : 1;

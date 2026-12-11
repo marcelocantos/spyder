@@ -229,6 +229,19 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
                 if (cx->isGles && d.pixel_format == SG_PIXELFORMAT_BGRA8) {
                     d.pixel_format = SG_PIXELFORMAT_RGBA8;
                 }
+                // A format this sokol does not know, or a compressed format this
+                // GPU cannot sample, would abort inside sokol: refuse the image
+                // instead (ge 🎯T240).
+                const bool unknownFmt = int(d.pixel_format) < 0 ||
+                                        int(d.pixel_format) >= int(_SG_PIXELFORMAT_NUM);
+                const bool concrete = !unknownFmt && int(d.pixel_format) > int(SG_PIXELFORMAT_NONE);
+                if (unknownFmt || (concrete && sg_query_pixelformat(d.pixel_format).compressed &&
+                                   !sg_query_pixelformat(d.pixel_format).sample)) {
+                    SPDLOG_ERROR("SokolReplay: image srv id={} has pixel format {} this glass "
+                                 "cannot sample ({}x{}) — refused",
+                                 id, int(d.pixel_format), d.width, d.height);
+                    return false;
+                }
                 if (auto it = self->images_.find(id); it != self->images_.end()) {
                     sg_destroy_image(it->second);
                 }

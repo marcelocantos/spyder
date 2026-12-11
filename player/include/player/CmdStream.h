@@ -218,8 +218,17 @@ public:
     void markHeld(const Hash& h);
     // Forget `h` (server: peer reported it lost).
     void erase(const Hash& h);
-    // Make `h` resident: true if already in memory, else try the BlobStore.
+    // Make `h` resident: true if already in memory, else take a body a
+    // prefetch loaded, else load it from the BlobStore now.
     bool ensure(const Hash& h);
+    // Start loading `h` from the BlobStore on a worker thread, so a warm
+    // cold-frame (one whose BlobRefs the store holds) does not stall the
+    // render loop reading and decoding hundreds of MB. No-op when `h` is
+    // in memory, already queued, or there is no store.
+    void prefetch(const Hash& h);
+    // True while a prefetch of `h` is queued or running. Once it is false,
+    // ensure(h) does not touch the disk.
+    bool prefetching(const Hash& h) const;
     // Attach a durable store (player). Not owned; nullptr detaches.
     void setStore(BlobStore* store) { store_ = store; }
     BlobStore* store() const { return store_; }
@@ -264,6 +273,12 @@ private:
     std::unordered_map<HashKey, std::vector<uint8_t>, HashKeyHash> partials_;
     size_t totalBytes_ = 0;
     BlobStore* store_ = nullptr;
+    // Prefetch worker state (player only). Shared so Cache stays copyable;
+    // the worker stops when the last copy goes.
+    struct Prefetcher;
+    std::shared_ptr<Prefetcher> prefetcher_;
+    // Bodies the worker loaded, moved into map_ by ensure().
+    bool takePrefetched(const Hash& h);
     mutable std::mutex missingMu_;
     std::vector<Hash> missingList_;
     std::chrono::steady_clock::time_point resyncSince_{};

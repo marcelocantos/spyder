@@ -562,6 +562,7 @@ bool PlayerWireBridge::pump() {
                 uint32_t peekSeq = 0;
                 bool isFullSokol = false;
                 bool sawBlobOp = false;
+                std::vector<cmdstream::Hash> blobRefs;
                 while (peek.remain()) {
                     const uint16_t raw = peek.u16();
                     if (!peek.ok) break;
@@ -581,7 +582,7 @@ bool PlayerWireBridge::pump() {
                         continue;
                     }
                     if (op == cmdstream::Op::BlobRef) {
-                        (void)peek.hash();
+                        blobRefs.push_back(peek.hash());
                         sawBlobOp = true;
                         continue;
                     }
@@ -632,6 +633,14 @@ bool PlayerWireBridge::pump() {
                     pkt.arrivalSteadyUs = arrivalSteadyUs;
                     if (i_->perf) i_->perf->onArrival(arrivalUnixUs, data.size(), pkt.serverUs);
                     pkt.payload.assign(payload, payload + length);
+                    // BlobRefs the memory cache lacks start loading from the
+                    // durable store now, off the render thread; the render
+                    // loop holds the packet until they are resident.
+                    for (const auto& h : blobRefs) {
+                        if (i_->cmdCache.contains(h)) continue;
+                        i_->cmdCache.prefetch(h);
+                        pkt.blobRefs.push_back(h);
+                    }
                     {
                         std::lock_guard<std::mutex> lock(i_->frameMutex);
                         i_->sokolQueue.push_back(std::move(pkt));

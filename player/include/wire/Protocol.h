@@ -147,6 +147,11 @@ constexpr uint32_t kTexFmtNone  = 0;
 constexpr uint32_t kTexFmtAstc  = 1u << 0;  // ASTC 4x4 RGBA
 constexpr uint32_t kTexFmtEtc2  = 1u << 1;  // ETC2 RGBA8
 constexpr uint32_t kTexFmtEacR11 = 1u << 2; // EAC R11 (TilePyramid SDF)
+// ASTC 5x5 through 12x12, LDR, RGBA and sRGB (sokol SG_PIXELFORMAT_ASTC_5x4
+// … _12x12): every one sampleable on this glass. Players without it abort on
+// those sokol enums, so a server sends them only when this bit is set
+// (ge 🎯T240).
+constexpr uint32_t kTexFmtAstcLarge = 1u << 3;
 
 // PlayerCapabilities.streamFeatures bitmask (caps v2+, 🎯T204.9).
 // Player decodes SP2S Op::BlobEx / Op::BlobChunkEx (LZ4 bodies, flags byte).

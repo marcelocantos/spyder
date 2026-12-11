@@ -920,6 +920,15 @@ void SokolSurface::presentFrame(bool rendered) {
     m_->present(rendered);
 }
 
+
+// ge 🎯T240: kTexFmtAstcLarge only when every ASTC block size past 4x4 is
+// sampleable, so a server can use any of them.
+static bool allLargeAstcSampleable() {
+    for (int f = SG_PIXELFORMAT_ASTC_4x4_SRGBA + 1; f <= SG_PIXELFORMAT_ASTC_12x12_SRGBA; ++f)
+        if (!sg_query_pixelformat(static_cast<sg_pixel_format>(f)).sample) return false;
+    return true;
+}
+
 void SokolSurface::fillCapabilities(wire::PlayerCapabilities& out) const {
     out = wire::PlayerCapabilities{};
     out.magic = wire::kPlayerCapsMagic;
@@ -946,6 +955,7 @@ void SokolSurface::fillCapabilities(wire::PlayerCapabilities& out) const {
     if (sg_query_pixelformat(SG_PIXELFORMAT_ASTC_4x4_RGBA).sample) tex |= wire::kTexFmtAstc;
     if (sg_query_pixelformat(SG_PIXELFORMAT_ETC2_RGBA8).sample)    tex |= wire::kTexFmtEtc2;
     if (sg_query_pixelformat(SG_PIXELFORMAT_EAC_R11).sample)       tex |= wire::kTexFmtEacR11;
+    if (allLargeAstcSampleable())                                   tex |= wire::kTexFmtAstcLarge;
     out.textureFormats = tex;
 }
 

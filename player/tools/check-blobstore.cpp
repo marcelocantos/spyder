@@ -186,6 +186,44 @@ int main() {
         CHECK(cache.takeMissing().empty());
     }
 
+    // 2b. Prefetch: BlobRefs load on the cache's worker, not the decoding
+    //     thread. Once prefetching() is false the decode takes the loaded
+    //     body, and a hash the store lacks finishes as a miss.
+    {
+        auto store = DiskBlobStore::open(dir.string(), 64ull << 20);
+        CHECK(store);
+        Cache cache;
+        cache.setStore(store.get());
+        const Hash absent = hashBytes("nope", 4);
+        cache.prefetch(ha);
+        cache.prefetch(hb);
+        cache.prefetch(absent);
+        for (int i = 0; i < 2000 && (cache.prefetching(ha) || cache.prefetching(hb) ||
+                                     cache.prefetching(absent)); ++i)
+            usleep(1000);
+        CHECK(!cache.prefetching(ha) && !cache.prefetching(hb) && !cache.prefetching(absent));
+        CHECK(cache.size() == 0);  // nothing enters the memory map until decode
+        std::vector<uint8_t> p;
+        blobRef(p, ha);
+        blobRef(p, hb);
+        Reader r(&cache);
+        CHECK(r.decode(p, visitAll, nullptr));
+        CHECK(*cache.get(ha) == a && *cache.get(hb) == b);
+        std::vector<uint8_t> q;
+        blobRef(q, absent);
+        Reader r2(&cache);
+        CHECK(!r2.decode(q, visitAll, nullptr));  // a miss, as without prefetch
+        // A prefetch of a hash already in memory does nothing.
+        cache.prefetch(ha);
+        CHECK(!cache.prefetching(ha));
+        // ensure() during a prefetch waits for it instead of loading twice.
+        Cache c3;
+        c3.setStore(store.get());
+        c3.prefetch(hb);
+        CHECK(c3.ensure(hb) && *c3.get(hb) == b);
+        CHECK(!c3.prefetching(hb));
+    }
+
     // 3. Corrupt file on disk → load fails, file dropped, miss recorded,
     //    SP2R payload names the hash.
     {

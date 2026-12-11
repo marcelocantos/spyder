@@ -2198,6 +2198,16 @@ typedef enum sg_pixel_format {
 
     SG_PIXELFORMAT_ASTC_4x4_RGBA,
     SG_PIXELFORMAT_ASTC_4x4_SRGBA,
+    SG_PIXELFORMAT_ASTC_5x5_RGBA,
+    SG_PIXELFORMAT_ASTC_5x5_SRGBA,
+    SG_PIXELFORMAT_ASTC_6x6_RGBA,
+    SG_PIXELFORMAT_ASTC_6x6_SRGBA,
+    SG_PIXELFORMAT_ASTC_8x8_RGBA,
+    SG_PIXELFORMAT_ASTC_8x8_SRGBA,
+    SG_PIXELFORMAT_ASTC_10x10_RGBA,
+    SG_PIXELFORMAT_ASTC_10x10_SRGBA,
+    SG_PIXELFORMAT_ASTC_12x12_RGBA,
+    SG_PIXELFORMAT_ASTC_12x12_SRGBA,
 
     _SG_PIXELFORMAT_NUM,
     _SG_PIXELFORMAT_FORCE_U32 = 0x7FFFFFFF
@@ -6069,8 +6079,38 @@ inline int sg_append_buffer(sg_buffer buf_id, const sg_range& data) { return sg_
     #ifndef GL_COMPRESSED_RGBA_ASTC_4x4_KHR
     #define GL_COMPRESSED_RGBA_ASTC_4x4_KHR 0x93B0
     #endif
+    #ifndef GL_COMPRESSED_RGBA_ASTC_5x5_KHR
+    #define GL_COMPRESSED_RGBA_ASTC_5x5_KHR 0x93B2
+    #endif
+    #ifndef GL_COMPRESSED_RGBA_ASTC_6x6_KHR
+    #define GL_COMPRESSED_RGBA_ASTC_6x6_KHR 0x93B4
+    #endif
+    #ifndef GL_COMPRESSED_RGBA_ASTC_8x8_KHR
+    #define GL_COMPRESSED_RGBA_ASTC_8x8_KHR 0x93B7
+    #endif
+    #ifndef GL_COMPRESSED_RGBA_ASTC_10x10_KHR
+    #define GL_COMPRESSED_RGBA_ASTC_10x10_KHR 0x93BB
+    #endif
+    #ifndef GL_COMPRESSED_RGBA_ASTC_12x12_KHR
+    #define GL_COMPRESSED_RGBA_ASTC_12x12_KHR 0x93BD
+    #endif
     #ifndef GL_COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR
     #define GL_COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR 0x93D0
+    #endif
+    #ifndef GL_COMPRESSED_SRGB8_ALPHA8_ASTC_5x5_KHR
+    #define GL_COMPRESSED_SRGB8_ALPHA8_ASTC_5x5_KHR 0x93D2
+    #endif
+    #ifndef GL_COMPRESSED_SRGB8_ALPHA8_ASTC_6x6_KHR
+    #define GL_COMPRESSED_SRGB8_ALPHA8_ASTC_6x6_KHR 0x93D4
+    #endif
+    #ifndef GL_COMPRESSED_SRGB8_ALPHA8_ASTC_8x8_KHR
+    #define GL_COMPRESSED_SRGB8_ALPHA8_ASTC_8x8_KHR 0x93D7
+    #endif
+    #ifndef GL_COMPRESSED_SRGB8_ALPHA8_ASTC_10x10_KHR
+    #define GL_COMPRESSED_SRGB8_ALPHA8_ASTC_10x10_KHR 0x93DB
+    #endif
+    #ifndef GL_COMPRESSED_SRGB8_ALPHA8_ASTC_12x12_KHR
+    #define GL_COMPRESSED_SRGB8_ALPHA8_ASTC_12x12_KHR 0x93DD
     #endif
     #ifndef GL_DEPTH24_STENCIL8
     #define GL_DEPTH24_STENCIL8 0x88F0
@@ -8594,7 +8634,17 @@ _SOKOL_PRIVATE bool _sg_is_compressed_pixel_format(sg_pixel_format fmt) {
         case SG_PIXELFORMAT_EAC_RG11:
         case SG_PIXELFORMAT_EAC_RG11SN:
         case SG_PIXELFORMAT_ASTC_4x4_RGBA:
+        case SG_PIXELFORMAT_ASTC_5x5_RGBA:
+        case SG_PIXELFORMAT_ASTC_6x6_RGBA:
+        case SG_PIXELFORMAT_ASTC_8x8_RGBA:
+        case SG_PIXELFORMAT_ASTC_10x10_RGBA:
+        case SG_PIXELFORMAT_ASTC_12x12_RGBA:
         case SG_PIXELFORMAT_ASTC_4x4_SRGBA:
+        case SG_PIXELFORMAT_ASTC_5x5_SRGBA:
+        case SG_PIXELFORMAT_ASTC_6x6_SRGBA:
+        case SG_PIXELFORMAT_ASTC_8x8_SRGBA:
+        case SG_PIXELFORMAT_ASTC_10x10_SRGBA:
+        case SG_PIXELFORMAT_ASTC_12x12_SRGBA:
             return true;
         default:
             return false;
@@ -8686,6 +8736,19 @@ _SOKOL_PRIVATE int _sg_pixelformat_bytesize(sg_pixel_format fmt) {
 
 // return the texture block width/height of an image format
 _SOKOL_PRIVATE int _sg_block_dim(sg_pixel_format fmt) {
+    switch (fmt) {
+        case SG_PIXELFORMAT_ASTC_5x5_RGBA:
+        case SG_PIXELFORMAT_ASTC_5x5_SRGBA: return 5;
+        case SG_PIXELFORMAT_ASTC_6x6_RGBA:
+        case SG_PIXELFORMAT_ASTC_6x6_SRGBA: return 6;
+        case SG_PIXELFORMAT_ASTC_8x8_RGBA:
+        case SG_PIXELFORMAT_ASTC_8x8_SRGBA: return 8;
+        case SG_PIXELFORMAT_ASTC_10x10_RGBA:
+        case SG_PIXELFORMAT_ASTC_10x10_SRGBA: return 10;
+        case SG_PIXELFORMAT_ASTC_12x12_RGBA:
+        case SG_PIXELFORMAT_ASTC_12x12_SRGBA: return 12;
+        default: break;
+    }
     if (_sg_is_compressed_pixel_format(fmt)) {
         return 4;
     } else {
@@ -8719,7 +8782,17 @@ _SOKOL_PRIVATE int _sg_block_bytesize(sg_pixel_format fmt) {
         case SG_PIXELFORMAT_EAC_RG11:
         case SG_PIXELFORMAT_EAC_RG11SN:
         case SG_PIXELFORMAT_ASTC_4x4_RGBA:
+        case SG_PIXELFORMAT_ASTC_5x5_RGBA:
+        case SG_PIXELFORMAT_ASTC_6x6_RGBA:
+        case SG_PIXELFORMAT_ASTC_8x8_RGBA:
+        case SG_PIXELFORMAT_ASTC_10x10_RGBA:
+        case SG_PIXELFORMAT_ASTC_12x12_RGBA:
         case SG_PIXELFORMAT_ASTC_4x4_SRGBA:
+        case SG_PIXELFORMAT_ASTC_5x5_SRGBA:
+        case SG_PIXELFORMAT_ASTC_6x6_SRGBA:
+        case SG_PIXELFORMAT_ASTC_8x8_SRGBA:
+        case SG_PIXELFORMAT_ASTC_10x10_SRGBA:
+        case SG_PIXELFORMAT_ASTC_12x12_SRGBA:
             return 16;
         default:
             return _sg_pixelformat_bytesize(fmt);
@@ -9702,9 +9775,29 @@ _SOKOL_PRIVATE GLenum _sg_gl_teximage_format(sg_pixel_format fmt) {
         case SG_PIXELFORMAT_EAC_RG11SN:
             return GL_COMPRESSED_SIGNED_RG11_EAC;
         case SG_PIXELFORMAT_ASTC_4x4_RGBA:
+        case SG_PIXELFORMAT_ASTC_5x5_RGBA:
+        case SG_PIXELFORMAT_ASTC_6x6_RGBA:
+        case SG_PIXELFORMAT_ASTC_8x8_RGBA:
+        case SG_PIXELFORMAT_ASTC_10x10_RGBA:
+        case SG_PIXELFORMAT_ASTC_12x12_RGBA:
             return GL_COMPRESSED_RGBA_ASTC_4x4_KHR;
+            return GL_COMPRESSED_RGBA_ASTC_5x5_KHR;
+            return GL_COMPRESSED_RGBA_ASTC_6x6_KHR;
+            return GL_COMPRESSED_RGBA_ASTC_8x8_KHR;
+            return GL_COMPRESSED_RGBA_ASTC_10x10_KHR;
+            return GL_COMPRESSED_RGBA_ASTC_12x12_KHR;
         case SG_PIXELFORMAT_ASTC_4x4_SRGBA:
+        case SG_PIXELFORMAT_ASTC_5x5_SRGBA:
+        case SG_PIXELFORMAT_ASTC_6x6_SRGBA:
+        case SG_PIXELFORMAT_ASTC_8x8_SRGBA:
+        case SG_PIXELFORMAT_ASTC_10x10_SRGBA:
+        case SG_PIXELFORMAT_ASTC_12x12_SRGBA:
             return GL_COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR;
+            return GL_COMPRESSED_SRGB8_ALPHA8_ASTC_5x5_KHR;
+            return GL_COMPRESSED_SRGB8_ALPHA8_ASTC_6x6_KHR;
+            return GL_COMPRESSED_SRGB8_ALPHA8_ASTC_8x8_KHR;
+            return GL_COMPRESSED_SRGB8_ALPHA8_ASTC_10x10_KHR;
+            return GL_COMPRESSED_SRGB8_ALPHA8_ASTC_12x12_KHR;
         default:
             SOKOL_UNREACHABLE; return 0;
     }
@@ -9782,7 +9875,17 @@ _SOKOL_PRIVATE GLenum _sg_gl_teximage_internal_format(sg_pixel_format fmt) {
         case SG_PIXELFORMAT_EAC_RG11:           return GL_COMPRESSED_RG11_EAC;
         case SG_PIXELFORMAT_EAC_RG11SN:         return GL_COMPRESSED_SIGNED_RG11_EAC;
         case SG_PIXELFORMAT_ASTC_4x4_RGBA:      return GL_COMPRESSED_RGBA_ASTC_4x4_KHR;
+        case SG_PIXELFORMAT_ASTC_5x5_RGBA:      return GL_COMPRESSED_RGBA_ASTC_5x5_KHR;
+        case SG_PIXELFORMAT_ASTC_6x6_RGBA:      return GL_COMPRESSED_RGBA_ASTC_6x6_KHR;
+        case SG_PIXELFORMAT_ASTC_8x8_RGBA:      return GL_COMPRESSED_RGBA_ASTC_8x8_KHR;
+        case SG_PIXELFORMAT_ASTC_10x10_RGBA:      return GL_COMPRESSED_RGBA_ASTC_10x10_KHR;
+        case SG_PIXELFORMAT_ASTC_12x12_RGBA:      return GL_COMPRESSED_RGBA_ASTC_12x12_KHR;
         case SG_PIXELFORMAT_ASTC_4x4_SRGBA:     return GL_COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR;
+        case SG_PIXELFORMAT_ASTC_5x5_SRGBA:     return GL_COMPRESSED_SRGB8_ALPHA8_ASTC_5x5_KHR;
+        case SG_PIXELFORMAT_ASTC_6x6_SRGBA:     return GL_COMPRESSED_SRGB8_ALPHA8_ASTC_6x6_KHR;
+        case SG_PIXELFORMAT_ASTC_8x8_SRGBA:     return GL_COMPRESSED_SRGB8_ALPHA8_ASTC_8x8_KHR;
+        case SG_PIXELFORMAT_ASTC_10x10_SRGBA:     return GL_COMPRESSED_SRGB8_ALPHA8_ASTC_10x10_KHR;
+        case SG_PIXELFORMAT_ASTC_12x12_SRGBA:     return GL_COMPRESSED_SRGB8_ALPHA8_ASTC_12x12_KHR;
         default: SOKOL_UNREACHABLE; return 0;
     }
 }
@@ -9929,7 +10032,17 @@ _SOKOL_PRIVATE void _sg_gl_init_pixelformats_etc2(void) {
 
 _SOKOL_PRIVATE void _sg_gl_init_pixelformats_astc(void) {
      _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_4x4_RGBA]);
+     _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_5x5_RGBA]);
+     _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_6x6_RGBA]);
+     _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_8x8_RGBA]);
+     _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_10x10_RGBA]);
+     _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_12x12_RGBA]);
      _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_4x4_SRGBA]);
+     _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_5x5_SRGBA]);
+     _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_6x6_SRGBA]);
+     _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_8x8_SRGBA]);
+     _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_10x10_SRGBA]);
+     _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_12x12_SRGBA]);
 }
 
 _SOKOL_PRIVATE void _sg_gl_init_limits(void) {
@@ -10176,7 +10289,8 @@ _SOKOL_PRIVATE void _sg_gl_init_caps_gles3(void) {
                 has_bptc = true;
             } else if (strstr(ext, "_compressed_texture_etc")) {
                 has_etc2 = true;
-            } else if (strstr(ext, "_compressed_texture_astc")) {
+            } else if (strstr(ext, "_compressed_texture_astc") ||
+                       strstr(ext, "_texture_compression_astc_ldr")) {
                 has_astc = true;
             } else if (strstr(ext, "_color_buffer_float")) {
                 has_colorbuffer_float = true;
@@ -14796,7 +14910,17 @@ _SOKOL_PRIVATE MTLPixelFormat _sg_mtl_pixel_format(sg_pixel_format fmt) {
         case SG_PIXELFORMAT_EAC_RG11:               return MTLPixelFormatEAC_RG11Unorm;
         case SG_PIXELFORMAT_EAC_RG11SN:             return MTLPixelFormatEAC_RG11Snorm;
         case SG_PIXELFORMAT_ASTC_4x4_RGBA:          return MTLPixelFormatASTC_4x4_LDR;
+        case SG_PIXELFORMAT_ASTC_5x5_RGBA:          return MTLPixelFormatASTC_5x5_LDR;
+        case SG_PIXELFORMAT_ASTC_6x6_RGBA:          return MTLPixelFormatASTC_6x6_LDR;
+        case SG_PIXELFORMAT_ASTC_8x8_RGBA:          return MTLPixelFormatASTC_8x8_LDR;
+        case SG_PIXELFORMAT_ASTC_10x10_RGBA:          return MTLPixelFormatASTC_10x10_LDR;
+        case SG_PIXELFORMAT_ASTC_12x12_RGBA:          return MTLPixelFormatASTC_12x12_LDR;
         case SG_PIXELFORMAT_ASTC_4x4_SRGBA:         return MTLPixelFormatASTC_4x4_sRGB;
+        case SG_PIXELFORMAT_ASTC_5x5_SRGBA:         return MTLPixelFormatASTC_5x5_sRGB;
+        case SG_PIXELFORMAT_ASTC_6x6_SRGBA:         return MTLPixelFormatASTC_6x6_sRGB;
+        case SG_PIXELFORMAT_ASTC_8x8_SRGBA:         return MTLPixelFormatASTC_8x8_sRGB;
+        case SG_PIXELFORMAT_ASTC_10x10_SRGBA:         return MTLPixelFormatASTC_10x10_sRGB;
+        case SG_PIXELFORMAT_ASTC_12x12_SRGBA:         return MTLPixelFormatASTC_12x12_sRGB;
         default: return MTLPixelFormatInvalid;
     }
 }
@@ -15160,12 +15284,23 @@ _SOKOL_PRIVATE void _sg_mtl_init_caps(void) {
         _sg.limits.max_image_array_layers = 2 * 1024;
         _sg.limits.max_texture_bindings_per_stage = _sg_min(128, SG_MAX_VIEW_BINDSLOTS);
     #else
-        // FIXME: newer iOS devices support 16k textures
+        // Start with Apple2 limits; query newer GPU families below.
         _sg.limits.max_image_size_2d = 8 * 1024;
         _sg.limits.max_image_size_cube = 8 * 1024;
         _sg.limits.max_image_size_3d = 2 * 1024;
         _sg.limits.max_image_size_array = 8 * 1024;
         _sg.limits.max_image_array_layers = 2 * 1024;
+        // Apple3+ and Mac2 support 16k cubes (Apple Metal feature tables).
+        #if (__IPHONE_OS_VERSION_MAX_ALLOWED >= 130000)
+        if (@available(iOS 13.0, *)) {
+            if ([_sg.mtl.device supportsFamily:MTLGPUFamilyApple3] ||
+                [_sg.mtl.device supportsFamily:MTLGPUFamilyMac2]) {
+                _sg.limits.max_image_size_2d = 16 * 1024;
+                _sg.limits.max_image_size_cube = 16 * 1024;
+                _sg.limits.max_image_size_array = 16 * 1024;
+            }
+        }
+        #endif
         _sg.limits.max_texture_bindings_per_stage = _sg_min(96, SG_MAX_VIEW_BINDSLOTS); // since iPhone8
     #endif
     _sg.limits.max_storage_image_bindings_per_stage = _sg.limits.max_texture_bindings_per_stage;    // shared with texture bindings
@@ -15275,7 +15410,17 @@ _SOKOL_PRIVATE void _sg_mtl_init_caps(void) {
         _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_EAC_RG11]);
         _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_EAC_RG11SN]);
         _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_4x4_RGBA]);
+        _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_5x5_RGBA]);
+        _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_6x6_RGBA]);
+        _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_8x8_RGBA]);
+        _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_10x10_RGBA]);
+        _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_12x12_RGBA]);
         _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_4x4_SRGBA]);
+        _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_5x5_SRGBA]);
+        _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_6x6_SRGBA]);
+        _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_8x8_SRGBA]);
+        _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_10x10_SRGBA]);
+        _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_12x12_SRGBA]);
     #endif
     // ge patch (🎯T168): Apple-silicon Macs support ASTC/ETC2/EAC in Metal,
     // but the compile-time macOS/iOS split above predates Apple silicon and
@@ -15295,7 +15440,17 @@ _SOKOL_PRIVATE void _sg_mtl_init_caps(void) {
             _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_EAC_RG11]);
             _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_EAC_RG11SN]);
             _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_4x4_RGBA]);
+            _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_5x5_RGBA]);
+            _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_6x6_RGBA]);
+            _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_8x8_RGBA]);
+            _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_10x10_RGBA]);
+            _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_12x12_RGBA]);
             _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_4x4_SRGBA]);
+            _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_5x5_SRGBA]);
+            _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_6x6_SRGBA]);
+            _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_8x8_SRGBA]);
+            _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_10x10_SRGBA]);
+            _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_12x12_SRGBA]);
         }
     }
     #endif
@@ -17078,7 +17233,17 @@ _SOKOL_PRIVATE WGPUTextureFormat _sg_wgpu_textureformat(sg_pixel_format p) {
         case SG_PIXELFORMAT_EAC_RG11:       return WGPUTextureFormat_EACRG11Unorm;
         case SG_PIXELFORMAT_EAC_RG11SN:     return WGPUTextureFormat_EACRG11Snorm;
         case SG_PIXELFORMAT_ASTC_4x4_RGBA:  return WGPUTextureFormat_ASTC4x4Unorm;
+        case SG_PIXELFORMAT_ASTC_5x5_RGBA:  return WGPUTextureFormat_ASTC5x5Unorm;
+        case SG_PIXELFORMAT_ASTC_6x6_RGBA:  return WGPUTextureFormat_ASTC6x6Unorm;
+        case SG_PIXELFORMAT_ASTC_8x8_RGBA:  return WGPUTextureFormat_ASTC8x8Unorm;
+        case SG_PIXELFORMAT_ASTC_10x10_RGBA:  return WGPUTextureFormat_ASTC10x10Unorm;
+        case SG_PIXELFORMAT_ASTC_12x12_RGBA:  return WGPUTextureFormat_ASTC12x12Unorm;
         case SG_PIXELFORMAT_ASTC_4x4_SRGBA: return WGPUTextureFormat_ASTC4x4UnormSrgb;
+        case SG_PIXELFORMAT_ASTC_5x5_SRGBA: return WGPUTextureFormat_ASTC5x5UnormSrgb;
+        case SG_PIXELFORMAT_ASTC_6x6_SRGBA: return WGPUTextureFormat_ASTC6x6UnormSrgb;
+        case SG_PIXELFORMAT_ASTC_8x8_SRGBA: return WGPUTextureFormat_ASTC8x8UnormSrgb;
+        case SG_PIXELFORMAT_ASTC_10x10_SRGBA: return WGPUTextureFormat_ASTC10x10UnormSrgb;
+        case SG_PIXELFORMAT_ASTC_12x12_SRGBA: return WGPUTextureFormat_ASTC12x12UnormSrgb;
         default:
             SOKOL_UNREACHABLE;
             return WGPUTextureFormat_Force32;
@@ -17308,7 +17473,17 @@ _SOKOL_PRIVATE void _sg_wgpu_init_caps(void) {
 
     if (wgpuDeviceHasFeature(_sg.wgpu.dev, WGPUFeatureName_TextureCompressionASTC)) {
         _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_4x4_RGBA]);
+        _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_5x5_RGBA]);
+        _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_6x6_RGBA]);
+        _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_8x8_RGBA]);
+        _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_10x10_RGBA]);
+        _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_12x12_RGBA]);
         _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_4x4_SRGBA]);
+        _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_5x5_SRGBA]);
+        _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_6x6_SRGBA]);
+        _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_8x8_SRGBA]);
+        _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_10x10_SRGBA]);
+        _sg_pixelformat_sf(&_sg.formats[SG_PIXELFORMAT_ASTC_12x12_SRGBA]);
     }
 
     // see: https://github.com/gpuweb/gpuweb/issues/513
@@ -20356,7 +20531,17 @@ _SOKOL_PRIVATE VkFormat _sg_vk_format(sg_pixel_format fmt) {
         case SG_PIXELFORMAT_EAC_RG11:       return VK_FORMAT_EAC_R11G11_UNORM_BLOCK;
         case SG_PIXELFORMAT_EAC_RG11SN:     return VK_FORMAT_EAC_R11G11_SNORM_BLOCK;
         case SG_PIXELFORMAT_ASTC_4x4_RGBA:  return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+        case SG_PIXELFORMAT_ASTC_5x5_RGBA:  return VK_FORMAT_ASTC_5x5_UNORM_BLOCK;
+        case SG_PIXELFORMAT_ASTC_6x6_RGBA:  return VK_FORMAT_ASTC_6x6_UNORM_BLOCK;
+        case SG_PIXELFORMAT_ASTC_8x8_RGBA:  return VK_FORMAT_ASTC_8x8_UNORM_BLOCK;
+        case SG_PIXELFORMAT_ASTC_10x10_RGBA:  return VK_FORMAT_ASTC_10x10_UNORM_BLOCK;
+        case SG_PIXELFORMAT_ASTC_12x12_RGBA:  return VK_FORMAT_ASTC_12x12_UNORM_BLOCK;
         case SG_PIXELFORMAT_ASTC_4x4_SRGBA: return VK_FORMAT_ASTC_4x4_SRGB_BLOCK;
+        case SG_PIXELFORMAT_ASTC_5x5_SRGBA: return VK_FORMAT_ASTC_5x5_SRGB_BLOCK;
+        case SG_PIXELFORMAT_ASTC_6x6_SRGBA: return VK_FORMAT_ASTC_6x6_SRGB_BLOCK;
+        case SG_PIXELFORMAT_ASTC_8x8_SRGBA: return VK_FORMAT_ASTC_8x8_SRGB_BLOCK;
+        case SG_PIXELFORMAT_ASTC_10x10_SRGBA: return VK_FORMAT_ASTC_10x10_SRGB_BLOCK;
+        case SG_PIXELFORMAT_ASTC_12x12_SRGBA: return VK_FORMAT_ASTC_12x12_SRGB_BLOCK;
         default:                            return VK_FORMAT_UNDEFINED;
     };
 }
