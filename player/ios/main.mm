@@ -33,13 +33,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <os/log.h>
 #include <string>
 #include <condition_variable>
 #include <deque>
 #include <thread>
 
 // Logging sinks for physical-device diagnosis:
-//   1. NSLog → device syslog (spyder log / ios syslog)
+//   1. os_log (subsystem com.spyder.player, public) → unified log (spyder log)
 //   2. Documents/player.log — durable, pullable via house_arrest/AFC
 //   3. HTTP PUT to host:9999 — optional host-side capture (needs ATS)
 static std::string g_logHost = "192.168.1.217";
@@ -111,8 +112,20 @@ protected:
         spdlog::sinks::base_sink<Mutex>::formatter_->format(msg, formatted);
         std::string body = fmt::to_string(formatted);
 
-        // Always mirror to Apple unified logging (survives process death).
-        NSLog(@"%s", body.c_str());
+        // Mirror to Apple unified logging as public text, so spyder log (the
+        // os_trace relay) and Console show the line itself. NSLog's "%s" can
+        // reach a relay redacted as <private>.
+        static os_log_t log = os_log_create("com.spyder.player", "player");
+        os_log_type_t type = OS_LOG_TYPE_DEFAULT;
+        switch (msg.level) {
+        case spdlog::level::trace:
+        case spdlog::level::debug: type = OS_LOG_TYPE_DEBUG; break;
+        case spdlog::level::warn:
+        case spdlog::level::err: type = OS_LOG_TYPE_ERROR; break;
+        case spdlog::level::critical: type = OS_LOG_TYPE_FAULT; break;
+        default: break;
+        }
+        os_log_with_type(log, type, "%{public}s", body.c_str());
         appendFileLog(body);
         // Best-effort host HTTP via the single queued worker (never blocks
         // or allocates a thread on the logging thread).

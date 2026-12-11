@@ -101,3 +101,14 @@ func TestPullParityFrame_AndroidMissing(t *testing.T) {
 		t.Fatalf("want missing-file error, got %+v", res)
 	}
 }
+
+func TestLaunchPlayer_RejectsUnknownVariant(t *testing.T) {
+	h := newTestHandler(t)
+	res, err := h.handleLaunchPlayer(map[string]any{"device": "iPad", "variant": "sideways"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError || !strings.Contains(resultErrorText(t, res), "want portrait, landscape or any") {
+		t.Fatalf("got %+v", res)
+	}
+}

@@ -75,6 +75,10 @@ func (h *Handler) handleLaunchPlayer(args map[string]any) (*mcpgo.CallToolResult
 	owner := optString(args, "owner")
 	pathOverride := optString(args, "path")
 	touchProbe := optBoolArg(args, "touch_probe", false)
+	variantArg := strings.ToLower(optString(args, "variant"))
+	if variantArg != "" && variantArg != "portrait" && variantArg != "landscape" && variantArg != "any" {
+		return toolErr("launch_player: variant %q: want portrait, landscape or any", variantArg)
+	}
 	var paritySeq *int
 	if _, ok := args["parity_seq"]; ok {
 		n, err := requireInt(args, "parity_seq")
@@ -112,7 +116,14 @@ func (h *Handler) handleLaunchPlayer(args map[string]any) (*mcpgo.CallToolResult
 	}
 	h.playerForwards.replace(id, fwdCleanup)
 
-	variant := h.orientationVariant(serverName) // portrait|landscape|any
+	// portrait|landscape|any: the caller's choice, else what the server
+	// advertised in its sideband hello (🎯T100.4), else any. On an iPad in a
+	// windowing mode the Any player cannot rotate itself, so a landscape
+	// game needs the landscape variant (ge 🎯T204.8 iPad cell).
+	variant := h.orientationVariant(serverName)
+	if variantArg != "" {
+		variant = variantArg
+	}
 	path, err := resolvePlayerPathForDevice(platform, id, pathOverride, variant)
 	if err != nil {
 		h.playerForwards.cleanup(id)

@@ -33,6 +33,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -616,22 +617,48 @@ bool PlayerRender::replaySokolPackets(cmdstream::Cache* cache,
         if (isParityTarget) {
             const uint32_t capSeq = pkt.seq;
             i_->sokolSurface->captureNextFrame([capSeq](const uint8_t* rgba, int w, int h) {
-                std::error_code ec;
-                std::filesystem::create_directories(parityOutDir, ec);
-                const std::string path = std::string(parityOutDir) + "/player_" +
-                                         std::to_string(capSeq) + ".png";
-                SDL_Surface* surf = SDL_CreateSurfaceFrom(
-                    w, h, SDL_PIXELFORMAT_RGBA32, const_cast<uint8_t*>(rgba), w * 4);
-                if (surf) {
-                    if (IMG_SavePNG(surf, path.c_str())) {
-                        SPDLOG_INFO("ParityOracle: saved player frame seq={} ({}x{}) -> {}",
-                                    capSeq, w, h, path);
-                    } else {
-                        SPDLOG_ERROR("ParityOracle: IMG_SavePNG {} failed: {}",
-                                     path, SDL_GetError());
+                // Encoding a large frame as PNG takes seconds on a phone (17 s
+                // for 2560x1600 on a Pixel Tablet's debug build), so copy the
+                // pixels and encode on a thread of its own instead of stalling
+                // the render loop. The PNG is written under a temporary name and
+                // renamed into place, so pull_parity_frame never copies a
+                // partial file (ge 🎯T204.8).
+                std::vector<uint8_t> pixels(rgba, rgba + size_t(w) * size_t(h) * 4);
+                auto save = [capSeq, w, h, pixels = std::move(pixels)]() mutable {
+                    std::error_code ec;
+                    std::filesystem::create_directories(parityOutDir, ec);
+                    const std::string path = std::string(parityOutDir) + "/player_" +
+                                             std::to_string(capSeq) + ".png";
+                    const std::string tmp = path + ".part";
+                    SDL_Surface* surf = SDL_CreateSurfaceFrom(
+                        w, h, SDL_PIXELFORMAT_RGBA32, pixels.data(), w * 4);
+                    if (!surf) {
+                        SPDLOG_ERROR("ParityOracle: SDL_CreateSurfaceFrom: {}", SDL_GetError());
+                        return;
                     }
+                    const auto t0 = std::chrono::steady_clock::now();
+                    const bool saved = IMG_SavePNG(surf, tmp.c_str());
                     SDL_DestroySurface(surf);
-                }
+                    if (!saved) {
+                        SPDLOG_ERROR("ParityOracle: IMG_SavePNG {} failed: {}", tmp, SDL_GetError());
+                        return;
+                    }
+                    std::filesystem::rename(tmp, path, ec);
+                    if (ec) {
+                        SPDLOG_ERROR("ParityOracle: rename {} -> {}: {}", tmp, path, ec.message());
+                        return;
+                    }
+                    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                        std::chrono::steady_clock::now() - t0).count();
+                    SPDLOG_INFO("ParityOracle: saved player frame seq={} ({}x{}) -> {} "
+                                "(PNG encode {} ms)",
+                                capSeq, w, h, path, ms);
+                };
+#ifdef __EMSCRIPTEN__
+                save();  // the web glass has no threads to spare
+#else
+                std::thread(std::move(save)).detach();
+#endif
             });
         }
         SokolReplay::FrameInfo info{};
