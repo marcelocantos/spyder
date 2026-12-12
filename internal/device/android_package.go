@@ -34,7 +34,7 @@ func AndroidPackageState(ctx context.Context, id, bundleID string) (PackageState
 		return PackageState{}, fmt.Errorf("invalid bundle id %q", bundleID)
 	}
 	out, stderr, err := androidAdb(ctx, "-s", id, "shell",
-		`echo "tz=$(date +%z)"; dumpsys package `+bundleID+` | grep -E "^ *(Package \[|versionCode=|lastUpdateTime=)"`)
+		`echo "tz=$(date +%z)"; dumpsys package `+bundleID+` | grep -E "^ *(Package \[|versionCode=|lastUpdateTime=)"; true`)
 	if err != nil {
 		return PackageState{}, fmt.Errorf("adb: %s", truncate(strings.TrimSpace(string(stderr)+" "+err.Error()), 160))
 	}

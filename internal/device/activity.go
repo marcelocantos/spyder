@@ -40,7 +40,7 @@ type ActivityProber interface {
 }
 
 const androidActivityScript = `dumpsys power | grep -E "mWakefulness=|lastUserActivityTime="; ` +
-	`dumpsys window | grep -E "isKeyguardShowing="`
+	`dumpsys window | grep -E "isKeyguardShowing="; true`
 
 var userActivityAgo = regexp.MustCompile(`lastUserActivityTime=\d+ \((\d+) ms ago\)`)
 
