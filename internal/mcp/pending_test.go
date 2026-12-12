@@ -25,6 +25,7 @@ func TestPendingAction_RunsOnItsDeviceUnderReservation(t *testing.T) {
 		return nil
 	}}
 	h, store := newHandlerWithReservations(t, nil, stub)
+	h.SetLaunchRegistryPath(t.TempDir() + "/launched.json")
 	a := pending.Action{ID: "pa-1", Device: "Raspberry", DeviceID: "R5CR112X76K", Platform: "android",
 		Script: pendingShorthand, Params: map[string]string{"launch": "com.example.app"}}
 	out, err := h.RunPendingAction(context.Background(), a)
@@ -39,6 +40,9 @@ func TestPendingAction_RunsOnItsDeviceUnderReservation(t *testing.T) {
 	}
 	if _, ok := store.Get("Raspberry"); ok {
 		t.Fatal("reservation still held after the run")
+	}
+	if got := h.launched.OnDevice("R5CR112X76K"); len(got) != 0 {
+		t.Fatalf("idle policy still owns %v; the launched app should be handed over", got)
 	}
 }
 

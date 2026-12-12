@@ -75,6 +75,17 @@ func (h *Handler) RunPendingAction(ctx context.Context, a pending.Action) (strin
 		}
 		defer func() { _ = h.reservations.Release(a.Device, owner) }()
 	}
+	// Apps the action launches are for the person who plugged the device
+	// in: hand them over, so the idle policy (🎯T194.2) does not stop them
+	// ten minutes after the reservation ends.
+	before := h.launched.OnDevice(a.DeviceID)
+	defer func() {
+		for _, b := range h.launched.OnDevice(a.DeviceID) {
+			if !slices.Contains(before, b) {
+				h.launched.Forget(a.DeviceID, b)
+			}
+		}
+	}()
 	runCtx, cancel := context.WithTimeout(ctx, maxExecDuration)
 	defer cancel()
 	verbs := h.scopeVerbs(h.scriptVerbs(runCtx), a, owner)
