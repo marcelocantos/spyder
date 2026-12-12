@@ -69,7 +69,7 @@ export GOWORK
 # darwin is CGO_ENABLED=1 when a cgo file is selected; force it so a
 # parent shell with CGO_ENABLED=0 cannot silently drop SecItem*.
 bin/spyder: $(shell find . -name '*.go' -not -path './bin/*' -not -path './cmd/*' 2>/dev/null) go.mod go.sum internal/dashboard/index.html
-	CGO_ENABLED=1 go build -ldflags "-X main.version=dev $(STAMP_LDFLAGS)" -o bin/spyder .
+	PKG_CONFIG_PATH="$$(./scripts/sodium-pkgconfig.sh)" CGO_ENABLED=1 go build -ldflags "-X main.version=dev $(STAMP_LDFLAGS)" -o bin/spyder .
 
 # sign attaches a stable Developer ID Application (or fallback Apple
 # Development) identity and reverse-DNS identifiers so keychain ACLs do not

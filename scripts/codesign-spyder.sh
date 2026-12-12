@@ -26,6 +26,18 @@ if [[ ! -f "$BIN" ]]; then
   exit 1
 fi
 
+# A hardened binary signed with our Team ID cannot load a dylib signed by
+# anyone else: dyld kills it at launch ("different Team IDs"). v0.116.0
+# shipped that way. Refuse to sign anything linking Homebrew or
+# /usr/local libraries; link them statically (scripts/sodium-pkgconfig.sh).
+foreign=$(otool -L "$BIN" 2>/dev/null | awk 'NR > 1 && ($1 ~ "^/opt/homebrew/" || $1 ~ "^/usr/local/") { print $1 }')
+if [[ -n "$foreign" ]]; then
+  echo "codesign-spyder: $BIN links libraries it could not load once signed:" >&2
+  printf '  %s\n' $foreign >&2
+  echo 'codesign-spyder: build with PKG_CONFIG_PATH="$(scripts/sodium-pkgconfig.sh)" (make build does)' >&2
+  exit 1
+fi
+
 cert_ou() {
   security find-certificate -c "$1" -p 2>/dev/null |
     openssl x509 -noout -subject 2>/dev/null |
