@@ -1,0 +1,212 @@
+// Copyright 2026 Marcelo Cantos
+// SPDX-License-Identifier: Apache-2.0
+
+package mcp
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/marcelocantos/spyder/internal/device"
+	"github.com/marcelocantos/spyder/internal/pending"
+)
+
+const inUseInventory = `[
+  {"alias": "Fold", "platform": "android", "android_serial": "FOLDSERIAL", "attrs": {"availability": "personal-daily"}},
+  {"alias": "Lab", "platform": "android", "android_serial": "LABSERIAL"},
+  {"alias": "Pad", "platform": "ios", "ios_uuid": "00008103-001122334455667A", "attrs": {"availability": "personal-daily"}}
+]`
+
+// activityAdapter is a stub adapter that says what its people are doing
+// and records what it was asked to stop.
+type activityAdapter struct {
+	*stubAdapter
+	mu      sync.Mutex
+	act     device.Activity
+	err     error
+	stopped []string
+}
+
+func (a *activityAdapter) Activity(context.Context, string) (device.Activity, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.act, a.err
+}
+
+func (a *activityAdapter) set(act device.Activity, err error) {
+	a.mu.Lock()
+	a.act, a.err = act, err
+	a.mu.Unlock()
+}
+
+func (a *activityAdapter) stoppedApps() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.stopped)
+}
+
+func newInUseHandler(t *testing.T) (*Handler, *activityAdapter) {
+	t.Helper()
+	ad := &activityAdapter{stubAdapter: &stubAdapter{}}
+	ad.stubAdapter.terminateApp = func(_, bundle string) error {
+		ad.mu.Lock()
+		ad.stopped = append(ad.stopped, bundle)
+		ad.mu.Unlock()
+		return nil
+	}
+	h, _ := newHandlerWithReservations(t, ad, ad)
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".spyder", "inventory.json"), []byte(inUseInventory), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return h, ad
+}
+
+var (
+	awake   = device.Activity{ScreenOn: true, Unlocked: true, ForegroundKnown: true}
+	asleep  = device.Activity{ScreenOn: false, Unlocked: false, ForegroundKnown: true}
+	appName = "com.example.app"
+)
+
+func withForeground(a device.Activity, pkg string) device.Activity {
+	a.Foreground = pkg
+	return a
+}
+
+// Rule A: spyder never stops an app in use (🎯T315).
+func TestStopApps_NeverStopsAnAppInUse(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		device      string
+		act         device.Activity
+		err         error
+		battery     bool // the battery step-in, which may cut into anything
+		wantStopped bool
+	}{
+		{"the foreground app of a lab phone", "LABSERIAL", withForeground(awake, appName), nil, false, false},
+		{"another app is in front on a lab phone", "LABSERIAL", withForeground(awake, "com.other"), nil, false, true},
+		{"nobody at a lab phone", "LABSERIAL", asleep, nil, false, true},
+		{"personal phone, screen on and unlocked", "FOLDSERIAL", awake, nil, false, false},
+		{"personal phone, other app in front", "FOLDSERIAL", withForeground(awake, "com.other"), nil, false, false},
+		{"personal phone, screen off", "FOLDSERIAL", asleep, nil, false, true},
+		{"personal phone, cannot tell", "FOLDSERIAL", device.Activity{}, context.DeadlineExceeded, false, false},
+		{"personal iPad, unlocked", "00008103-001122334455667A", awake, nil, false, false},
+		{"personal iPad, locked", "00008103-001122334455667A", asleep, nil, false, true},
+		{"battery step-in stops even the foreground app", "FOLDSERIAL", withForeground(awake, appName), nil, true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, ad := newInUseHandler(t)
+			ad.set(c.act, c.err)
+			h.launched.Note(c.device, appName, time.Now().Add(-time.Hour))
+			h.stopApps(c.device, []string{appName}, "test", c.battery)
+			if got := slices.Contains(ad.stoppedApps(), appName); got != c.wantStopped {
+				t.Fatalf("stopped = %v, want %v", got, c.wantStopped)
+			}
+		})
+	}
+}
+
+// A lease ending on a device whose app is in use leaves the app alone,
+// and the idle sweep does too (the 08:23 incident).
+func TestLeaseReleaseAndIdleSweepSpareTheAppInUse(t *testing.T) {
+	h, ad := newInUseHandler(t)
+	ad.set(awake, nil)
+	h.launched.Note("FOLDSERIAL", appName, time.Now().Add(-time.Hour))
+	if _, err := h.reservations.Acquire("Fold", "hw-ptt", time.Hour, ""); err != nil {
+		t.Fatal(err)
+	}
+	if res, _ := h.handleRelease(map[string]any{"device": "Fold", "owner": "hw-ptt"}); res.IsError {
+		t.Fatalf("release failed: %v", res)
+	}
+	h.sweepIdle(time.Now().Add(time.Hour))
+	time.Sleep(200 * time.Millisecond) // stops run in the background
+	if got := ad.stoppedApps(); len(got) != 0 {
+		t.Fatalf("stopped %v on a personal phone in use", got)
+	}
+}
+
+func TestInstallBlocker(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name     string
+		act      device.Activity
+		lease    string
+		wantWait bool
+	}{
+		{"screen off", asleep, "", false},
+		{"locked", device.Activity{ScreenOn: true, Unlocked: false, ForegroundKnown: true}, "", false},
+		{"screen off with the app still in front", withForeground(asleep, appName), "", false},
+		{"on, unlocked, touched a moment ago", device.Activity{ScreenOn: true, Unlocked: true, InputIdle: 20 * time.Second, InputIdleKnown: true}, "", true},
+		{"on, unlocked, untouched for five minutes", device.Activity{ScreenOn: true, Unlocked: true, InputIdle: 5 * time.Minute, InputIdleKnown: true}, "", false},
+		{"on, unlocked, the app in front, untouched for an hour", withForeground(device.Activity{ScreenOn: true, Unlocked: true, InputIdle: time.Hour, InputIdleKnown: true, ForegroundKnown: true}, appName), "", true},
+		{"on, unlocked, input age unknown", awake, "", true},
+		{"asleep but an agent holds a lease", asleep, "hw-ptt", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, ad := newInUseHandler(t)
+			ad.set(c.act, nil)
+			if c.lease != "" {
+				if _, err := h.reservations.Acquire("Fold", c.lease, time.Hour, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			why, err := h.installBlocker(ctx, "Fold", "android", "FOLDSERIAL", []string{appName})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (why != "") != c.wantWait {
+				t.Fatalf("blocker = %q, want wait=%v", why, c.wantWait)
+			}
+		})
+	}
+	// A lease taken by spyder's own pending action does not block it.
+	h, ad := newInUseHandler(t)
+	ad.set(asleep, nil)
+	if _, err := h.reservations.Acquire("Fold", "pending:pa-x", time.Hour, ""); err != nil {
+		t.Fatal(err)
+	}
+	if why, _ := h.installBlocker(ctx, "Fold", "android", "FOLDSERIAL", []string{appName}); why != "" {
+		t.Fatalf("spyder's own lease blocked an install: %q", why)
+	}
+}
+
+func TestPendingIdleUsesTheInstallBlocker(t *testing.T) {
+	h, ad := newInUseHandler(t)
+	ad.set(awake, nil)
+	a := pending.Action{Device: "Fold", DeviceID: "FOLDSERIAL", Platform: "android", Params: map[string]string{"launch": appName}}
+	if ok, why, err := h.PendingIdle(context.Background(), a); ok || why == "" || err != nil {
+		t.Fatalf("idle = %v %q %v with the owner at the phone", ok, why, err)
+	}
+	ad.set(asleep, nil)
+	if ok, _, _ := h.PendingIdle(context.Background(), a); !ok {
+		t.Fatal("not idle with the screen off")
+	}
+}
+
+func TestLaunchBlocker(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		act   device.Activity
+		err   error
+		block bool
+	}{
+		{"the owner is in another app", withForeground(awake, "com.other"), nil, true},
+		{"locked: nothing to open it over", asleep, nil, true},
+		{"home screen", awake, nil, false},
+		{"the app itself is in front", withForeground(awake, appName), nil, false},
+		{"foreground unknown (iOS)", device.Activity{ScreenOn: true, Unlocked: true}, nil, true},
+		{"cannot tell", device.Activity{}, context.DeadlineExceeded, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, ad := newInUseHandler(t)
+			ad.set(c.act, c.err)
+			if got := h.launchBlocker(context.Background(), "Fold", appName); (got != "") != c.block {
+				t.Fatalf("launchBlocker = %q, want block=%v", got, c.block)
+			}
+		})
+	}
+}

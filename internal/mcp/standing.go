@@ -57,9 +57,16 @@ func (h *Handler) StandingArgs() standing.Args {
 		Probe:   h.probeStanding,
 		Last:    h.lastInstalled,
 		Busy:    h.standingBusy,
+		Idle:    h.standingIdle,
 		Install: h.installStanding,
 		Report:  h.reportStanding,
 	}
+}
+
+// standingIdle says whether the owner is away from the device.
+func (h *Handler) standingIdle(ctx context.Context, d standing.DeviceRef, bundleID string) (bool, string, error) {
+	why, err := h.installBlocker(ctx, d.Alias, d.Platform, d.ID, []string{bundleID})
+	return why == "", why, err
 }
 
 func (h *Handler) lastInstalled(d standing.DeviceRef, bundleID string) (standing.Ledger, bool) {
@@ -234,6 +241,7 @@ func (h *Handler) installStanding(ctx context.Context, o standing.Order, d stand
 	params := map[string]string{"install": b.Path}
 	if o.Launch {
 		params["launch"] = o.BundleID
+		params[launchGuardParam] = "1"
 	}
 	return h.RunPendingAction(ctx, pending.Action{
 		ID: "order-" + o.ID, Device: d.Alias, DeviceID: d.ID, Platform: d.Platform,
@@ -348,11 +356,23 @@ func (h *Handler) handleOrderAdd(args map[string]any) (*mcpgo.CallToolResult, er
 	req := standing.Request{
 		Name: optString(args, "name"), BundleID: bundle, Devices: refs,
 		Source: standing.Source{Glob: optString(args, "glob"), Command: optString(args, "command")},
-		Launch: optBoolArg(args, "launch", true), T3Thread: optString(args, "t3_thread"), WebhookURL: optString(args, "webhook_url"),
+		Launch: optBoolArg(args, "launch", true), When: optString(args, "when"), T3Thread: optString(args, "t3_thread"), WebhookURL: optString(args, "webhook_url"),
 	}
 	o, err := h.standing.Add(req)
 	if err != nil {
 		return toolErr("order_add: %v", err)
+	}
+	if optBoolArg(args, "adopt", false) {
+		// The caller says the devices already hold the current build (an
+		// iPad cannot tell spyder so): record it, so the order does not
+		// reinstall it and restart the app under someone's hands.
+		b, err := h.resolveStandingBuild(context.Background(), o)
+		if err != nil {
+			return toolErr("order_add: %s is registered but adopt found no build to record: %v", o.ID, err)
+		}
+		for _, d := range o.Devices {
+			h.ledger.note(d.ID, o.BundleID, b.Path)
+		}
 	}
 	return toolJSON(o)
 }
@@ -382,12 +402,14 @@ func (h *Handler) handleOrderRemove(args map[string]any) (*mcpgo.CallToolResult,
 func standingDefinitions() []mcpgo.Tool {
 	return []mcpgo.Tool{
 		mcpgo.NewTool("order_add",
-			mcpgo.WithDescription("Register a standing order (🎯T315): keep app `bundle_id` at its latest build on exactly the named `devices`. Spyder checks it whenever one of those devices becomes usable (connected, authorised, booted, unlocked) and every 30 s while it stays usable, so a build an agent just made reaches the device with no pending action and no plug-in. The latest build is the newest match of `glob` by build time (or the path `command` prints), and it installs only when the device is older: Android compares versionCode, then the build's age against the device's own install time; iOS compares against the build spyder last installed there. It never downgrades, installs each build once, and a failed install is reported to `t3_thread` / `webhook_url` and retried when the device next connects. Devices are named explicitly, never by platform or pattern: a device not listed is never touched. One order covers one platform and one app per device; an active pending action that installs the same app on the device goes first. Survives daemon restarts; list with `orders`, remove with `order_remove`."),
+			mcpgo.WithDescription("Register a standing order (🎯T315): keep app `bundle_id` at its latest build on exactly the named `devices`. Spyder checks it whenever one of those devices becomes usable (connected, authorised, booted, unlocked) and every 30 s while it stays usable, so a build an agent just made reaches the device with no pending action and no plug-in. The latest build is the newest match of `glob` by build time (or the path `command` prints), and it installs only when the device is older: Android compares versionCode, then the build's age against the device's own install time; iOS compares against the build spyder last installed there. It never downgrades, installs each build once, installs only while the owner is away (when=idle, the default), and a failed install is reported to `t3_thread` / `webhook_url` and retried when the device next connects. Devices are named explicitly, never by platform or pattern: a device not listed is never touched. One order covers one platform and one app per device; an active pending action that installs the same app on the device goes first. Survives daemon restarts; list with `orders`, remove with `order_remove`."),
 			mcpgo.WithString("bundle_id", mcpgo.Required(), mcpgo.Description("App bundle id / Android package")),
 			mcpgo.WithArray("devices", mcpgo.Required(), mcpgo.Description("Inventory aliases of the devices to keep updated; the complete list"), mcpgo.Items(map[string]any{"type": "string"})),
 			mcpgo.WithString("glob", mcpgo.Description("Absolute pattern for the build (.apk or .app); `*` matches within one path segment. The newest match by build time wins")),
 			mcpgo.WithString("command", mcpgo.Description("Instead of glob: an absolute executable and arguments (no shell) whose last output line is the build's path")),
-			mcpgo.WithBoolean("launch", mcpgo.Description("Launch the app after installing (default true)")),
+			mcpgo.WithString("when", mcpgo.Description("idle (default): install only while the owner is away from the device (no one else holds a lease, the screen is off or locked or untouched for 2 minutes, the app is not open on screen); usable: install as soon as the device is usable")),
+			mcpgo.WithBoolean("launch", mcpgo.Description("Open the app after installing (default true) — but only when the screen is on, unlocked and not showing another app; never over what the owner is doing, and never on iOS, which cannot say what is in front")),
+			mcpgo.WithBoolean("adopt", mcpgo.Description("Say the listed devices already hold the build the source finds now: record it as installed without touching them. For iOS, which cannot tell spyder what it holds; use it only when you know")),
 			mcpgo.WithString("name", mcpgo.Description("Short label used in reports")),
 			mcpgo.WithString("t3_thread", mcpgo.Description("T3 thread id to report installs and failures to")),
 			mcpgo.WithString("webhook_url", mcpgo.Description("Webhook to POST outcomes to (HTTPS, or loopback HTTP); never listed back"))),

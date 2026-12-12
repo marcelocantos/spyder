@@ -287,6 +287,15 @@ func (h *Handler) stopApps(id string, bundles []string, reason string, foregroun
 		stopped = append(stopped, bundle)
 	}
 	for _, b := range bundles {
+		// Only the battery step-in may cut into an app in use: it exists
+		// to save a device heading for empty. A lease ending or an idle
+		// clock is no reason to kill what someone is using (🎯T315).
+		if !foreground {
+			if why := h.appInUse(ctx, adapter, resolved, b); why != "" {
+				slog.Info("power: not stopping an app in use", "device", id, "bundle", b, "reason", why)
+				continue
+			}
+		}
 		stop(b)
 	}
 	if foreground && platform == "android" {

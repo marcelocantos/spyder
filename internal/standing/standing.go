@@ -57,6 +57,13 @@ var readyPoll = 3 * time.Second
 // failing install into a loop.
 var retryGap = time.Minute
 
+// What an install waits for. An order installs only when the owner is
+// away from the device unless it says otherwise.
+const (
+	WhenIdle   = "idle"   // usable and the owner is away (the default)
+	WhenUsable = "usable" // usable; installs even under the owner's hands
+)
+
 // Device states shown by `order list`.
 const (
 	StateWaiting   = "waiting for the device"
@@ -101,12 +108,14 @@ type Status struct {
 // Order is one standing order as listed. It omits the webhook URL, a
 // bearer credential.
 type Order struct {
-	ID         string            `json:"id"`
-	Name       string            `json:"name,omitempty"`
-	BundleID   string            `json:"bundle_id"`
-	Devices    []DeviceRef       `json:"devices"`
-	Source     Source            `json:"source"`
-	Launch     bool              `json:"launch"`
+	ID       string      `json:"id"`
+	Name     string      `json:"name,omitempty"`
+	BundleID string      `json:"bundle_id"`
+	Devices  []DeviceRef `json:"devices"`
+	Source   Source      `json:"source"`
+	Launch   bool        `json:"launch"`
+	// When is WhenIdle (the default) or WhenUsable.
+	When       string            `json:"when"`
 	T3Thread   string            `json:"t3_thread,omitempty"`
 	HasWebhook bool              `json:"has_webhook,omitempty"`
 	CreatedAt  time.Time         `json:"created_at"`
@@ -125,6 +134,7 @@ type Request struct {
 	Devices    []DeviceRef
 	Source     Source
 	Launch     bool
+	When       string
 	T3Thread   string
 	WebhookURL string
 }
@@ -183,6 +193,9 @@ type Args struct {
 	// Busy returns a reason when something else is about to install the
 	// app on the device (an active pending action), or "".
 	Busy func(d DeviceRef, bundleID string) string
+	// Idle reports whether the owner is away from the device, and if not,
+	// why. Orders with when=idle wait on it; nil means always away.
+	Idle func(ctx context.Context, d DeviceRef, bundleID string) (ok bool, reason string, err error)
 	// Install puts the build on the device, launching the app when the
 	// order says so, and records what it installed in the ledger.
 	Install func(ctx context.Context, o Order, d DeviceRef, b Build) (string, error)
@@ -268,6 +281,13 @@ func (m *Manager) Add(req Request) (Order, error) {
 	if err := req.Source.validate(); err != nil {
 		return Order{}, err
 	}
+	switch req.When {
+	case "":
+		req.When = WhenIdle
+	case WhenIdle, WhenUsable:
+	default:
+		return Order{}, fmt.Errorf("when must be %s or %s", WhenIdle, WhenUsable)
+	}
 	if req.T3Thread == "" && req.WebhookURL == "" {
 		return Order{}, errors.New("give t3_thread or webhook_url, so a failed install reaches someone")
 	}
@@ -279,7 +299,7 @@ func (m *Manager) Add(req Request) (Order, error) {
 	now := time.Now()
 	r := record{Order: Order{
 		ID: "so-" + strings.ToLower(rand.Text()[:8]), Name: req.Name, BundleID: req.BundleID, Devices: slices.Clone(req.Devices),
-		Source: req.Source, Launch: req.Launch, T3Thread: req.T3Thread, HasWebhook: req.WebhookURL != "", CreatedAt: now,
+		Source: req.Source, Launch: req.Launch, When: req.When, T3Thread: req.T3Thread, HasWebhook: req.WebhookURL != "", CreatedAt: now,
 		Status: map[string]Status{},
 	}, WebhookURL: req.WebhookURL}
 	m.mu.Lock()
@@ -570,6 +590,20 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 	if !install {
 		m.setStatus(o.ID, d, Status{State: StateUpToDate, Detail: why, Build: build.Path})
 		return
+	}
+	if o.When != WhenUsable && m.args.Idle != nil {
+		ok, reason, err := m.args.Idle(ctx, d, o.BundleID)
+		if ctx.Err() != nil {
+			return
+		}
+		switch {
+		case err != nil:
+			m.setStatus(o.ID, d, Status{State: StateDeferred, Detail: "cannot tell whether the owner is away: " + err.Error() + "; " + why, Build: build.Path})
+			return
+		case !ok:
+			m.setStatus(o.ID, d, Status{State: StateDeferred, Detail: "waiting until the owner is away (" + reason + "); " + why, Build: build.Path})
+			return
+		}
 	}
 	m.setStatus(o.ID, d, Status{State: StateInstall, Detail: why, Build: build.Path})
 	slog.Info("standing order: installing", "order", o.ID, "device", d.Alias, "build", build.Path, "why", why)

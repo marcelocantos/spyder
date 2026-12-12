@@ -45,7 +45,6 @@ import (
 	"github.com/marcelocantos/spyder/internal/notify"
 	"github.com/marcelocantos/spyder/internal/paths"
 	"github.com/marcelocantos/spyder/internal/pending"
-	"github.com/marcelocantos/spyder/internal/standing"
 	"github.com/marcelocantos/spyder/internal/pigeonback"
 	"github.com/marcelocantos/spyder/internal/playerweb"
 	"github.com/marcelocantos/spyder/internal/pool"
@@ -55,6 +54,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/rest"
 	"github.com/marcelocantos/spyder/internal/runs"
 	"github.com/marcelocantos/spyder/internal/simlease"
+	"github.com/marcelocantos/spyder/internal/standing"
 	"github.com/marcelocantos/spyder/internal/streamrelay"
 	"github.com/marcelocantos/spyder/internal/verify"
 	"github.com/marcelocantos/spyder/internal/wedge"
@@ -506,6 +506,7 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 		Path:   filepath.Join(paths.Base(), "pending.json"),
 		Wait:   notify.WaitDevice,
 		Ready:  device.Usable,
+		Idle:   handler.PendingIdle,
 		Run:    handler.RunPendingAction,
 		Report: handler.ReportPendingAction,
 	}); err != nil {

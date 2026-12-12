@@ -42,6 +42,32 @@ if params.get("launch"):
     emit(launch_app(bundle_id = params["launch"]))
 `
 
+// launchGuardParam, when set in an action's params, makes its launch_app
+// open the app only if nobody is at the device.
+const launchGuardParam = "launch_guard"
+
+// PendingIdle is pending.Args.Idle: an action with when=idle waits for
+// the owner to be away from the device.
+func (h *Handler) PendingIdle(ctx context.Context, a pending.Action) (bool, string, error) {
+	bundles := actionBundles(a)
+	why, err := h.installBlocker(ctx, a.Device, a.Platform, a.DeviceID, bundles)
+	return why == "", why, err
+}
+
+// actionBundles lists the apps an action replaces or opens.
+func actionBundles(a pending.Action) []string {
+	var out []string
+	if b := a.Params["launch"]; b != "" {
+		out = append(out, b)
+	}
+	if p := a.Params["install"]; p != "" {
+		if id, err := readBuildIdentity(p); err == nil && !slices.Contains(out, id.BundleID) {
+			out = append(out, id.BundleID)
+		}
+	}
+	return out
+}
+
 // SetPending attaches the pending-action manager. Its Args must use
 // h.RunPendingAction and h.ReportPendingAction.
 func (h *Handler) SetPending(m *pending.Manager) { h.pending = m }
@@ -82,10 +108,12 @@ func (h *Handler) RunPendingAction(ctx context.Context, a pending.Action) (strin
 	// Apps the action launches are for the person who plugged the device
 	// in: hand them over, so the idle policy (🎯T194.2) does not stop them
 	// ten minutes after the reservation ends.
+	// An app the action launched is never the idle sweep's to stop, even
+	// when an earlier agent's launch had already registered it.
 	before := h.launched.OnDevice(a.DeviceID)
 	defer func() {
 		for _, b := range h.launched.OnDevice(a.DeviceID) {
-			if !slices.Contains(before, b) {
+			if !slices.Contains(before, b) || b == a.Params["launch"] {
 				h.launched.Forget(a.DeviceID, b)
 			}
 		}
@@ -129,6 +157,13 @@ func (h *Handler) scopeVerbs(verbs map[string]toolFunc, a pending.Action, owner 
 			continue
 		}
 		verbs[name] = func(callArgs map[string]any) (*mcpgo.CallToolResult, error) {
+			if name == "launch_app" && a.Params[launchGuardParam] != "" {
+				// An install opens the app only when that takes nothing from
+				// the person at the device (🎯T315).
+				if why := h.launchBlocker(context.Background(), a.Device, optString(callArgs, "bundle_id")); why != "" {
+					return toolText("not launched: " + why)
+				}
+			}
 			if ref, ok := callArgs["device"].(string); ok && ref != "" {
 				if !h.sameDevice(ref, a) {
 					return toolErr("%s: pending action %s may only address %s, not %s", name, a.ID, a.Device, ref)
@@ -176,8 +211,11 @@ func (h *Handler) ReportPendingAction(ctx context.Context, r pending.Report) err
 
 // pendingReadyWord says what the action waited for.
 func pendingReadyWord(a pending.Action) string {
-	if a.When == pending.WhenUsable {
+	switch a.When {
+	case pending.WhenUsable:
 		return "usable (connected, authorised, booted and unlocked)"
+	case pending.WhenIdle:
+		return "idle (usable, and its owner is away)"
 	}
 	return "connected"
 }
@@ -295,6 +333,11 @@ func (h *Handler) handlePendingAdd(args map[string]any) (*mcpgo.CallToolResult, 
 		}
 		if launch != "" {
 			params["launch"] = launch
+			// On a device its owner carries, an install does not open the
+			// app over whatever they are doing.
+			if h.isPersonalDaily(entry.Alias) {
+				params[launchGuardParam] = "1"
+			}
 		}
 	}
 	var ttl time.Duration
@@ -353,7 +396,7 @@ func (h *Handler) handlePendingCancel(args map[string]any) (*mcpgo.CallToolResul
 func pendingDefinitions() []mcpgo.Tool {
 	return []mcpgo.Tool{
 		mcpgo.NewTool("pending_add",
-			mcpgo.WithDescription("Register a pending action (🎯T313, 🎯T314): a Starlark script spyder runs on `device` the next time it becomes usable (when=usable, the default: connected, authorised, booted and not locked behind a PIN, pattern, password or passcode) or connected (when=connected), or at once if it already is. With no script it only reports the transition, so no agent has to ask the owner whether a device is plugged in or unlocked; while connected but not usable, `pending` shows why under `blocked`. It runs inside the daemon with no agent awake, under a reservation on that device (waiting while another owner holds it), once, and reports done (with the script's output), failed (with the tool's own error) or expired to `t3_thread` (via `t3 thread send`) and/or `webhook_url`. The script sees only verbs that take a device; `device` and `owner` are filled in, and naming another device fails. Shorthand: `install` (absolute .apk/.ipa/.app path) and/or `launch` (bundle id) instead of a script. Survives daemon restarts; list with `pending`, cancel with `pending_cancel`."),
+			mcpgo.WithDescription("Register a pending action (🎯T313, 🎯T314): a Starlark script spyder runs on `device` the next time it becomes usable (when=usable, the default: connected, authorised, booted and not locked behind a PIN, pattern, password or passcode), idle (when=idle: usable and its owner is away, so an install never cuts into an app in use) or connected (when=connected), or at once if it already is. With no script it only reports the transition, so no agent has to ask the owner whether a device is plugged in or unlocked; while connected but not usable, `pending` shows why under `blocked`. It runs inside the daemon with no agent awake, under a reservation on that device (waiting while another owner holds it), once, and reports done (with the script's output), failed (with the tool's own error) or expired to `t3_thread` (via `t3 thread send`) and/or `webhook_url`. The script sees only verbs that take a device; `device` and `owner` are filled in, and naming another device fails. Shorthand: `install` (absolute .apk/.ipa/.app path) and/or `launch` (bundle id) instead of a script. Survives daemon restarts; list with `pending`, cancel with `pending_cancel`."),
 			mcpgo.WithString("device", mcpgo.Required(), mcpgo.Description("Inventory alias of an iOS or Android device")),
 			mcpgo.WithString("script", mcpgo.Description("Inline Starlark, as for app_exec; `params` is its global")),
 			mcpgo.WithString("script_path", mcpgo.Description("Script library name, bundled:name, or file path; resolved at registration")),
@@ -363,7 +406,7 @@ func pendingDefinitions() []mcpgo.Tool {
 			mcpgo.WithString("note", mcpgo.Description("One line saying what this is, used in the report")),
 			mcpgo.WithString("t3_thread", mcpgo.Description("T3 thread id to report to")),
 			mcpgo.WithString("webhook_url", mcpgo.Description("Webhook to POST the outcome to (HTTPS, or loopback HTTP); never listed back")),
-			mcpgo.WithString("when", mcpgo.Description("usable (default) or connected: what the device must reach before the action fires")),
+			mcpgo.WithString("when", mcpgo.Description("usable (default), idle or connected: what the device must reach before the action fires. idle also waits for the owner to be away: no one else holds a lease, the screen is off or locked (or untouched for 2 minutes), and the app being replaced is not open on screen")),
 			mcpgo.WithString("platform", mcpgo.Description("ios or android; checked against the inventory")),
 			mcpgo.WithString("ttl", mcpgo.Description("How long to wait for the device, default 24h, maximum 168h"))),
 		mcpgo.NewTool("pending", mcpgo.WithDescription("List pending actions, newest first, with state (waiting, running, done, failed, expired, cancelled), what each waits for (`when`), why a waiting one has not fired although its device is connected (`blocked`), output, error and whether the report was delivered.")),

@@ -34,7 +34,6 @@ import (
 	"github.com/marcelocantos/spyder/internal/network"
 	"github.com/marcelocantos/spyder/internal/notify"
 	"github.com/marcelocantos/spyder/internal/pending"
-	"github.com/marcelocantos/spyder/internal/standing"
 	"github.com/marcelocantos/spyder/internal/pigeonback"
 	"github.com/marcelocantos/spyder/internal/recording"
 	"github.com/marcelocantos/spyder/internal/requester"
@@ -42,6 +41,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/runs"
 	"github.com/marcelocantos/spyder/internal/selector"
 	"github.com/marcelocantos/spyder/internal/simlease"
+	"github.com/marcelocantos/spyder/internal/standing"
 	"github.com/marcelocantos/spyder/internal/usbspeed"
 	"github.com/marcelocantos/spyder/internal/vdevidle"
 	"github.com/marcelocantos/spyder/internal/verify"
@@ -70,8 +70,8 @@ type PoolManager interface {
 
 // Handler implements the spyder tool handler.
 type Handler struct {
-	notifications *notify.Manager  // attached by daemon Build; Run owns its lifecycle
-	pending       *pending.Manager // attached by daemon Build; RunPending owns its lifecycle (🎯T313)
+	notifications *notify.Manager   // attached by daemon Build; Run owns its lifecycle
+	pending       *pending.Manager  // attached by daemon Build; RunPending owns its lifecycle (🎯T313)
 	standing      *standing.Manager // standing orders (🎯T315); RunStanding owns its lifecycle
 	ledger        *buildLedger      // durable record of installed builds (🎯T315); nil-safe
 	devPolicy     *devpolicy.Controller

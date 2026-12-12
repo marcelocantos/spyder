@@ -68,6 +68,14 @@ to queue an action per build, and the owner never has to plug in twice.
   spyder order list      # per device: up to date, installed, failed (why), deferred, blocked
   spyder order remove so-xxxxxxxx
 
+When it installs: --when idle (the default) waits for the owner to be
+away. Nobody but spyder holds a lease on the device; the screen is off or
+locked, or on with no touch for 2 minutes; and the app is not open on
+screen. --when usable installs as soon as the device is usable. After an
+install the app is opened only if the screen is on, unlocked and not
+showing another app (never on iOS, which cannot say what is in front).
+The same --when idle works on 'pending add'.
+
 Devices are named explicitly, once each: an order never matches devices by
 platform or pattern, and a device not on the list is never touched. One
 order covers one platform (an APK and an iOS build are different

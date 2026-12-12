@@ -18,8 +18,8 @@ import (
 // runOrder adds, lists and removes standing orders (🎯T315).
 func runOrder(args []string) {
 	pf, ctx, cancel := setupCommand("order", args,
-		[]string{"--bundle-id", "--device", "--glob", "--command", "--name", "--t3-thread", "--webhook-url", "--launch"},
-		[]string{"--json"}, clitimeout.DefaultRead)
+		[]string{"--bundle-id", "--device", "--glob", "--command", "--when", "--name", "--t3-thread", "--webhook-url", "--launch"},
+		[]string{"--json", "--adopt"}, clitimeout.DefaultRead)
 	defer cancel()
 	sub := "list"
 	if len(pf.positional) > 0 {
@@ -32,10 +32,13 @@ func runOrder(args []string) {
 		dispatchAndExit(ctx, "order_remove", map[string]any{"id": pf.positional[1]}, true, false)
 	case sub == "add" && len(pf.positional) == 1:
 		a := map[string]any{}
-		for _, key := range []string{"bundle-id", "glob", "command", "name", "launch"} {
+		for _, key := range []string{"bundle-id", "glob", "command", "name", "launch", "when"} {
 			if v := pf.flags["--"+key]; v != "" {
 				a[strings.ReplaceAll(key, "-", "_")] = v
 			}
+		}
+		if pf.bools["--adopt"] {
+			a["adopt"] = true
 		}
 		devices := pf.repeats["--device"]
 		if len(devices) == 0 {
@@ -61,6 +64,6 @@ func runOrder(args []string) {
 		}
 		dispatchAndExit(ctx, "order_add", a, true, false)
 	default:
-		fatalUsage("order", fmt.Errorf("expected add --bundle-id ID --device ALIAS [--device ALIAS]... (--glob PATTERN | --command 'EXE ARGS') [--launch true|false] [--name TEXT] [--t3-thread ID] [--webhook-url URL|-], list, or remove ID"))
+		fatalUsage("order", fmt.Errorf("expected add --bundle-id ID --device ALIAS [--device ALIAS]... (--glob PATTERN | --command 'EXE ARGS') [--when idle|usable] [--launch true|false] [--adopt] [--name TEXT] [--t3-thread ID] [--webhook-url URL|-], list, or remove ID"))
 	}
 }

@@ -60,6 +60,7 @@ type world struct {
 	busy      string
 	installs  []string // device ids, one per install
 	failNext  bool
+	inUse     string // why the owner is not away; "" when away
 	reports   []Report
 	probes    map[string]int
 }
@@ -122,6 +123,11 @@ func (w *world) args(path string) *Args {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			return w.busy
+		},
+		Idle: func(context.Context, DeviceRef, string) (bool, string, error) {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			return w.inUse == "", w.inUse, nil
 		},
 		Install: func(_ context.Context, _ Order, d DeviceRef, b Build) (string, error) {
 			w.mu.Lock()
@@ -372,4 +378,38 @@ func TestPersistence(t *testing.T) {
 	if len(m3.List()) != 0 {
 		t.Fatal("removed order came back")
 	}
+}
+
+func TestInstallWaitsUntilTheOwnerIsAway(t *testing.T) {
+	w := newWorld()
+	w.set(func() { w.connected["FOLD"], w.usable["FOLD"], w.inUse = true, true, "the screen is on and unlocked" })
+	m, _ := start(t, w)
+	if _, err := m.Add(order(fold)); err != nil { // idle is the default
+		t.Fatal(err)
+	}
+	time.Sleep(120 * time.Millisecond)
+	if w.count() != 0 {
+		t.Fatal("installed under the owner's hands")
+	}
+	st := m.List()[0].Status["Fold"]
+	if st.State != StateDeferred || !strings.Contains(st.Detail, "screen is on") {
+		t.Fatalf("status = %+v", st)
+	}
+	if len(w.reports) != 0 {
+		t.Fatal("a deferred install was reported")
+	}
+	w.set(func() { w.inUse = "" }) // the screen locks
+	eventually(t, "install once the owner is away", func() bool { return w.count() == 1 })
+}
+
+func TestWhenUsableInstallsUnderTheOwnersHands(t *testing.T) {
+	w := newWorld()
+	w.set(func() { w.connected["FOLD"], w.usable["FOLD"], w.inUse = true, true, "in use" })
+	m, _ := start(t, w)
+	r := order(fold)
+	r.When = WhenUsable
+	if _, err := m.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "install", func() bool { return w.count() == 1 })
 }

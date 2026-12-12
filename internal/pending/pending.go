@@ -46,11 +46,18 @@ const (
 // locked or booting. A variable so tests can shorten it.
 var readyPoll = 3 * time.Second
 
+// idlePoll spaces probes of a usable device that someone is using.
+var idlePoll = 10 * time.Second
+
 // What an action waits for. WhenUsable is the default for new actions;
 // an action stored before 🎯T314 has no When and waits for a connection.
 const (
 	WhenConnected = "connected" // connected and authorised
 	WhenUsable    = "usable"    // also booted and not locked behind a credential
+	// WhenIdle also waits for the owner to be away (🎯T315): nobody else
+	// holds a lease, the screen is off or locked or untouched for a
+	// while, and the app is not open in front of someone.
+	WhenIdle = "idle"
 )
 
 // States. waiting and running are active; the rest are final.
@@ -70,7 +77,7 @@ type Action struct {
 	Device   string `json:"device"`
 	DeviceID string `json:"device_id"`
 	Platform string `json:"platform"`
-	// When is WhenConnected or WhenUsable; empty means WhenConnected.
+	// When is WhenConnected, WhenUsable or WhenIdle; empty means WhenConnected.
 	When string `json:"when,omitempty"`
 	// Script is empty for an action that only reports the transition.
 	Script string            `json:"script,omitempty"`
@@ -135,6 +142,9 @@ type Args struct {
 	// why. An error means the device could not be asked; the job goes
 	// back to waiting for it to connect.
 	Ready func(ctx context.Context, platform, id string) (ok bool, reason string, err error)
+	// Idle reports whether the owner is away from a usable device, and if
+	// not, why. Used by when=idle; nil means always idle.
+	Idle func(ctx context.Context, a Action) (ok bool, reason string, err error)
 	// Run executes the action's script on its device and returns the
 	// script's output, or the tool's own error.
 	Run func(ctx context.Context, a Action) (string, error)
@@ -191,9 +201,9 @@ func (m *Manager) Add(req Request) (Action, error) {
 	switch req.When {
 	case "":
 		req.When = WhenUsable
-	case WhenConnected, WhenUsable:
+	case WhenConnected, WhenUsable, WhenIdle:
 	default:
-		return Action{}, fmt.Errorf("when must be %s or %s", WhenUsable, WhenConnected)
+		return Action{}, fmt.Errorf("when must be %s, %s or %s", WhenUsable, WhenIdle, WhenConnected)
 	}
 	if req.T3Thread == "" && req.WebhookURL == "" {
 		return Action{}, errors.New("give t3_thread or webhook_url, so the outcome reaches someone")
@@ -321,8 +331,11 @@ func (m *Manager) job(ctx, daemon context.Context, id string) {
 	for {
 		waitCtx, cancel := context.WithDeadline(ctx, r.ExpiresAt)
 		err := m.args.Wait(waitCtx, r.Platform, r.DeviceID)
-		if err == nil && r.When == WhenUsable {
+		if err == nil && (r.When == WhenUsable || r.When == WhenIdle) {
 			err = m.awaitReady(waitCtx, id, r)
+		}
+		if err == nil && r.When == WhenIdle {
+			err = m.awaitIdle(waitCtx, id, r)
 		}
 		expired := errors.Is(waitCtx.Err(), context.DeadlineExceeded)
 		cancel()
@@ -334,8 +347,11 @@ func (m *Manager) job(ctx, daemon context.Context, id string) {
 		}
 		if expired {
 			why := "did not connect"
-			if r.When == WhenUsable {
+			switch r.When {
+			case WhenUsable:
 				why = "did not become usable"
+			case WhenIdle:
+				why = "did not become idle"
 			}
 			msg := fmt.Sprintf("%s %s before %s", r.Device, why, r.ExpiresAt.Format(time.RFC3339))
 			if cur, ok := m.get(id); ok && cur.Blocked != "" {
@@ -400,6 +416,34 @@ func (m *Manager) awaitReady(ctx context.Context, id string, r record) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(readyPoll):
+		}
+	}
+}
+
+// awaitIdle polls a usable device until its owner is away, recording why
+// not in the meantime. A device that cannot be asked sends the job back
+// to waiting for the device.
+func (m *Manager) awaitIdle(ctx context.Context, id string, r record) error {
+	if m.args.Idle == nil {
+		return nil
+	}
+	for {
+		ok, reason, err := m.args.Idle(ctx, r.Action)
+		if err != nil {
+			m.setBlocked(id, "cannot tell whether the owner is away: "+err.Error())
+			return fmt.Errorf("idle: %w", err)
+		}
+		if ok {
+			reason = ""
+		}
+		m.setBlocked(id, reason)
+		if ok {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(idlePoll):
 		}
 	}
 }

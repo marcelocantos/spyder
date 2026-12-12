@@ -26,6 +26,10 @@ type harness struct {
 	blocked  string
 	readyErr error
 	readies  int
+	// away is what Idle reports; awayWhy is its reason while not away.
+	away    bool
+	awayWhy string
+	idleErr error
 }
 
 func newHarness(t *testing.T, path string) *harness {
@@ -46,6 +50,11 @@ func newHarness(t *testing.T, path string) *harness {
 			defer h.mu.Unlock()
 			h.readies++
 			return h.blocked == "" && h.readyErr == nil, h.blocked, h.readyErr
+		},
+		Idle: func(ctx context.Context, a Action) (bool, string, error) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return h.away, h.awayWhy, h.idleErr
 		},
 		Run: func(ctx context.Context, a Action) (string, error) {
 			h.mu.Lock()
@@ -315,5 +324,56 @@ func TestNotifyOnlyActionNeedsNoScript(t *testing.T) {
 	req.When = "booted"
 	if _, err := h.m.Add(req); err == nil {
 		t.Fatal("unknown when accepted")
+	}
+}
+
+// when=idle waits for the owner to be away, and says why it has not
+// fired (🎯T315).
+func TestWhenIdleWaitsForTheOwnerToBeAway(t *testing.T) {
+	old, oldIdle := readyPoll, idlePoll
+	readyPoll, idlePoll = 5*time.Millisecond, 5*time.Millisecond
+	t.Cleanup(func() { readyPoll, idlePoll = old, oldIdle })
+	h := newHarness(t, filepath.Join(t.TempDir(), "pending.json"))
+	h.awayWhy = "the screen is on and unlocked"
+	close(h.connect)
+	h.start(t)
+	req := fold
+	req.When = WhenIdle
+	if _, err := h.m.Add(req); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	h.mu.Lock()
+	ran := len(h.ran)
+	h.mu.Unlock()
+	got := h.m.List()[0]
+	if ran != 0 || got.State != StateWaiting || got.Blocked != "the screen is on and unlocked" {
+		t.Fatalf("ran=%d action=%+v", ran, got)
+	}
+	// The owner locks the screen: it fires once.
+	h.mu.Lock()
+	h.away, h.awayWhy = true, ""
+	h.mu.Unlock()
+	if r := h.report(t); r.Action.State != StateDone {
+		t.Fatalf("report %+v", r.Action)
+	}
+	if len(h.ran) != 1 {
+		t.Fatalf("ran %d times", len(h.ran))
+	}
+}
+
+// A when=usable action does not consult Idle at all.
+func TestWhenUsableIgnoresIdle(t *testing.T) {
+	h := newHarness(t, filepath.Join(t.TempDir(), "pending.json"))
+	h.awayWhy = "in use"
+	close(h.connect)
+	h.start(t)
+	req := fold
+	req.When = WhenUsable
+	if _, err := h.m.Add(req); err != nil {
+		t.Fatal(err)
+	}
+	if r := h.report(t); r.Action.State != StateDone {
+		t.Fatalf("report %+v", r.Action)
 	}
 }

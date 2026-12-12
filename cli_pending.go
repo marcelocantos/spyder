@@ -84,6 +84,6 @@ func runPending(args []string) {
 		}
 		dispatchAndExit(ctx, "pending_add", a, true, false)
 	default:
-		fatalUsage("pending", fmt.Errorf("expected add DEVICE [--when usable|connected] [--install PATH [--launch BUNDLE] | --launch BUNDLE | --script SRC|- | --script-path P], list, or cancel ID"))
+		fatalUsage("pending", fmt.Errorf("expected add DEVICE [--when usable|idle|connected] [--install PATH [--launch BUNDLE] | --launch BUNDLE | --script SRC|- | --script-path P], list, or cancel ID"))
 	}
 }
