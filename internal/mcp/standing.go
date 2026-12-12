@@ -1,0 +1,398 @@
+// Copyright 2026 Marcelo Cantos
+// SPDX-License-Identifier: Apache-2.0
+
+// Standing orders (🎯T315): "keep this app at its latest build on these
+// devices". internal/standing owns the record, the per-device watch and
+// the decision; this file wires it to the inventory, the build ledger,
+// the pending-action runner (which supplies the reservation, the device
+// scoping and the launch hand-over) and the report channels.
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/marcelocantos/spyder/internal/device"
+	"github.com/marcelocantos/spyder/internal/pending"
+	"github.com/marcelocantos/spyder/internal/standing"
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
+)
+
+const (
+	// standingCommandTimeout bounds a resolver command.
+	standingCommandTimeout = 20 * time.Second
+	// standingProbeTimeout bounds one question to a device.
+	standingProbeTimeout = 20 * time.Second
+)
+
+// SetStanding attaches the standing-order manager. Its Args must come
+// from StandingArgs.
+func (h *Handler) SetStanding(m *standing.Manager) { h.standing = m }
+
+// SetBuildLedger attaches the durable record of installed builds.
+func (h *Handler) SetBuildLedger(path string) { h.ledger = openBuildLedger(path) }
+
+// RunStanding runs the standing-order watchers until ctx ends.
+func (h *Handler) RunStanding(ctx context.Context) {
+	if h.standing != nil {
+		h.standing.Run(ctx)
+	}
+}
+
+// StandingArgs returns the handler-backed half of the manager's wiring;
+// the caller adds Path, Wait and Ready.
+func (h *Handler) StandingArgs() standing.Args {
+	return standing.Args{
+		Resolve: h.resolveStandingBuild,
+		Probe:   h.probeStanding,
+		Last:    h.lastInstalled,
+		Busy:    h.standingBusy,
+		Install: h.installStanding,
+		Report:  h.reportStanding,
+	}
+}
+
+func (h *Handler) lastInstalled(d standing.DeviceRef, bundleID string) (standing.Ledger, bool) {
+	e, ok := h.ledger.last(d.ID, bundleID)
+	return standing.Ledger{Fingerprint: e.Fingerprint, BuiltAt: e.BuiltAt}, ok
+}
+
+// --- finding the latest build ------------------------------------------
+
+// buildIdentity is what a build says it is.
+type buildIdentity struct {
+	BundleID    string
+	VersionCode string
+}
+
+// identityCache remembers what a build is by fingerprint, so a check of
+// an unchanged build never runs aapt or plutil again.
+var identityCache = struct {
+	mu sync.Mutex
+	m  map[string]buildIdentity
+}{m: map[string]buildIdentity{}}
+
+func readBuildIdentity(path string) (buildIdentity, error) {
+	fp, err := artifactFingerprint(path)
+	if err != nil {
+		return buildIdentity{}, err
+	}
+	identityCache.mu.Lock()
+	id, ok := identityCache.m[fp]
+	identityCache.mu.Unlock()
+	if ok {
+		return id, nil
+	}
+	switch platformForArtifact(path) {
+	case "android":
+		a, err := device.ReadAPKIdentity(path)
+		if err != nil {
+			return buildIdentity{}, err
+		}
+		id = buildIdentity{BundleID: a.Package, VersionCode: a.VersionCode}
+	case "ios":
+		id.BundleID, err = iosBundleIDFromApp(path)
+		if err != nil {
+			return buildIdentity{}, err
+		}
+	default:
+		return buildIdentity{}, fmt.Errorf("%s is not an .apk or .app", path)
+	}
+	identityCache.mu.Lock()
+	identityCache.m[fp] = id
+	identityCache.mu.Unlock()
+	return id, nil
+}
+
+// resolveStandingBuild finds the order's latest build: the newest
+// artifact its source yields, by build time, that is the order's app and
+// installs on the order's platform.
+func (h *Handler) resolveStandingBuild(ctx context.Context, o standing.Order) (standing.Build, error) {
+	platform := o.Devices[0].Platform
+	var candidates []string
+	switch {
+	case o.Source.Glob != "":
+		matches, err := filepath.Glob(o.Source.Glob)
+		if err != nil {
+			return standing.Build{}, err
+		}
+		candidates = matches
+	case o.Source.Command != "":
+		fields := strings.Fields(o.Source.Command)
+		cctx, cancel := context.WithTimeout(ctx, standingCommandTimeout)
+		defer cancel()
+		var stderr bytes.Buffer
+		cmd := exec.CommandContext(cctx, fields[0], fields[1:]...)
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			return standing.Build{}, fmt.Errorf("source command: %v %s", err, truncateStr(stderr.String(), 200))
+		}
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		candidates = []string{strings.TrimSpace(lines[len(lines)-1])}
+	}
+	type cand struct {
+		path  string
+		built time.Time
+	}
+	var found []cand
+	for _, c := range candidates {
+		if platformForArtifact(c) != platform || !filepath.IsAbs(c) {
+			continue
+		}
+		built, err := artifactBuiltAt(c)
+		if err != nil {
+			continue
+		}
+		found = append(found, cand{c, built})
+	}
+	if len(found) == 0 {
+		return standing.Build{}, errors.New("the source found no build")
+	}
+	slices.SortFunc(found, func(a, b cand) int {
+		if c := b.built.Compare(a.built); c != 0 {
+			return c
+		}
+		return strings.Compare(a.path, b.path)
+	})
+	var wrong string
+	for _, c := range found {
+		id, err := readBuildIdentity(c.path)
+		if err != nil {
+			return standing.Build{}, fmt.Errorf("read %s: %w", c.path, err)
+		}
+		if id.BundleID != o.BundleID {
+			wrong = id.BundleID
+			continue
+		}
+		fp, err := artifactFingerprint(c.path)
+		if err != nil {
+			return standing.Build{}, err
+		}
+		return standing.Build{Path: c.path, BundleID: id.BundleID, VersionCode: id.VersionCode, BuiltAt: c.built, Fingerprint: fp}, nil
+	}
+	return standing.Build{}, fmt.Errorf("the source's builds are for %s, not %s", wrong, o.BundleID)
+}
+
+// --- the device ----------------------------------------------------------
+
+func (h *Handler) probeStanding(ctx context.Context, d standing.DeviceRef, bundleID string) (standing.Installed, error) {
+	ctx, cancel := context.WithTimeout(ctx, standingProbeTimeout)
+	defer cancel()
+	switch d.Platform {
+	case "android":
+		st, err := device.AndroidPackageState(ctx, d.ID, bundleID)
+		return standing.Installed{Present: st.Present, VersionCode: st.VersionCode, UpdatedAt: st.UpdatedAt}, err
+	case "ios":
+		if h.ios == nil {
+			return standing.Installed{}, errors.New("iOS adapter unavailable")
+		}
+		// iOS does not say when an app was installed or give a
+		// comparable build number, so presence is all it adds to the ledger.
+		_, installed, err := h.ios.ResolveExecutable(d.ID, bundleID)
+		return standing.Installed{Present: installed}, err
+	}
+	return standing.Installed{}, fmt.Errorf("unsupported platform %q", d.Platform)
+}
+
+// standingBusy says when a pending action is about to install the app on
+// the device. The order leaves the install to it, and finds the ledger
+// updated afterwards.
+func (h *Handler) standingBusy(d standing.DeviceRef, bundleID string) string {
+	if h.pending == nil {
+		return ""
+	}
+	for _, a := range h.pending.List() {
+		install := a.Params["install"]
+		if !a.Active() || a.DeviceID != d.ID || install == "" {
+			continue
+		}
+		if a.Params["launch"] == bundleID {
+			return "pending action " + a.ID + " installs " + filepath.Base(install) + " first"
+		}
+		if id, err := readBuildIdentity(install); err == nil && id.BundleID == bundleID {
+			return "pending action " + a.ID + " installs " + filepath.Base(install) + " first"
+		}
+	}
+	return ""
+}
+
+// installStanding installs the build the way a pending action does:
+// under a reservation on the device, scoped to it, with the launched app
+// handed over. install_app records it in the build ledger.
+func (h *Handler) installStanding(ctx context.Context, o standing.Order, d standing.DeviceRef, b standing.Build) (string, error) {
+	params := map[string]string{"install": b.Path}
+	if o.Launch {
+		params["launch"] = o.BundleID
+	}
+	return h.RunPendingAction(ctx, pending.Action{
+		ID: "order-" + o.ID, Device: d.Alias, DeviceID: d.ID, Platform: d.Platform,
+		Script: pendingShorthand, Params: params, Note: "standing order " + o.ID,
+	})
+}
+
+// --- reporting -------------------------------------------------------------
+
+func (h *Handler) reportStanding(ctx context.Context, r standing.Report) error {
+	var errs []error
+	if r.Order.T3Thread != "" {
+		if err := t3ThreadSend(r.Order.T3Thread, standingMessage(r)); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if r.WebhookURL != "" {
+		if err := postStandingWebhook(ctx, r); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func standingMessage(r standing.Report) string {
+	what := r.Order.Name
+	if what == "" {
+		what = r.Order.BundleID
+	}
+	if r.State == standing.StateFailed {
+		return fmt.Sprintf("spyder: standing order %s could not update %s on %s (%s): %s\nIt retries when the device next connects, or when a newer build appears.",
+			r.Order.ID, what, r.Device.Alias, filepath.Base(r.Build.Path), r.Error)
+	}
+	msg := fmt.Sprintf("spyder: standing order %s updated %s on %s to %s.", r.Order.ID, what, r.Device.Alias, filepath.Base(r.Build.Path))
+	if r.Output != "" {
+		msg += "\n\nOutput:\n" + r.Output
+	}
+	return msg
+}
+
+func postStandingWebhook(ctx context.Context, r standing.Report) error {
+	body, err := json.Marshal(map[string]any{
+		"event_id": r.Order.ID + ":" + r.Device.ID + ":" + r.Build.Fingerprint + ":" + r.State,
+		"event":    "order." + r.State, "order": r.Order.ID, "device": r.Device.Alias, "build": r.Build.Path, "error": r.Error, "output": r.Output,
+	})
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, pendingWebhookTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.WebhookURL, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("webhook: %w", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("webhook: HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func truncateStr(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}
+
+// --- verbs -----------------------------------------------------------------
+
+func (h *Handler) handleOrderAdd(args map[string]any) (*mcpgo.CallToolResult, error) {
+	if h.standing == nil {
+		return toolErr("standing orders unavailable; check daemon startup log")
+	}
+	bundle, err := requireString(args, "bundle_id")
+	if err != nil {
+		return nil, err
+	}
+	names := optStringList(args, "devices")
+	if len(names) == 0 {
+		return toolErr("devices is required: name each device by its inventory alias. An order never matches devices by platform or pattern")
+	}
+	if h.inventory == nil {
+		return toolErr("inventory unavailable")
+	}
+	var refs []standing.DeviceRef
+	for _, name := range names {
+		entry, ok := h.inventory.Lookup(name)
+		if !ok {
+			return toolErr("unknown device %q; use an inventory alias", name)
+		}
+		ref := standing.DeviceRef{Alias: entry.Alias, Platform: entry.Platform}
+		switch entry.Platform {
+		case "ios":
+			ref.ID = entry.IOSUUID
+		case "android":
+			ref.ID = entry.AndroidSerial
+		default:
+			return toolErr("standing orders need iOS or Android devices; %s is %s", name, entry.Platform)
+		}
+		if ref.ID == "" {
+			return toolErr("%s has no hardware id in the inventory", name)
+		}
+		refs = append(refs, ref)
+	}
+	req := standing.Request{
+		Name: optString(args, "name"), BundleID: bundle, Devices: refs,
+		Source: standing.Source{Glob: optString(args, "glob"), Command: optString(args, "command")},
+		Launch: optBoolArg(args, "launch", true), T3Thread: optString(args, "t3_thread"), WebhookURL: optString(args, "webhook_url"),
+	}
+	o, err := h.standing.Add(req)
+	if err != nil {
+		return toolErr("order_add: %v", err)
+	}
+	return toolJSON(o)
+}
+
+func (h *Handler) handleOrders(_ map[string]any) (*mcpgo.CallToolResult, error) {
+	if h.standing == nil {
+		return toolErr("standing orders unavailable; check daemon startup log")
+	}
+	return toolJSON(h.standing.List())
+}
+
+func (h *Handler) handleOrderRemove(args map[string]any) (*mcpgo.CallToolResult, error) {
+	if h.standing == nil {
+		return toolErr("standing orders unavailable; check daemon startup log")
+	}
+	id, err := requireString(args, "id")
+	if err != nil {
+		return nil, err
+	}
+	o, err := h.standing.Remove(id)
+	if err != nil {
+		return toolErr("order_remove: %v", err)
+	}
+	return toolJSON(o)
+}
+
+func standingDefinitions() []mcpgo.Tool {
+	return []mcpgo.Tool{
+		mcpgo.NewTool("order_add",
+			mcpgo.WithDescription("Register a standing order (🎯T315): keep app `bundle_id` at its latest build on exactly the named `devices`. Spyder checks it whenever one of those devices becomes usable (connected, authorised, booted, unlocked) and every 30 s while it stays usable, so a build an agent just made reaches the device with no pending action and no plug-in. The latest build is the newest match of `glob` by build time (or the path `command` prints), and it installs only when the device is older: Android compares versionCode, then the build's age against the device's own install time; iOS compares against the build spyder last installed there. It never downgrades, installs each build once, and a failed install is reported to `t3_thread` / `webhook_url` and retried when the device next connects. Devices are named explicitly, never by platform or pattern: a device not listed is never touched. One order covers one platform and one app per device; an active pending action that installs the same app on the device goes first. Survives daemon restarts; list with `orders`, remove with `order_remove`."),
+			mcpgo.WithString("bundle_id", mcpgo.Required(), mcpgo.Description("App bundle id / Android package")),
+			mcpgo.WithArray("devices", mcpgo.Required(), mcpgo.Description("Inventory aliases of the devices to keep updated; the complete list"), mcpgo.Items(map[string]any{"type": "string"})),
+			mcpgo.WithString("glob", mcpgo.Description("Absolute pattern for the build (.apk or .app); `*` matches within one path segment. The newest match by build time wins")),
+			mcpgo.WithString("command", mcpgo.Description("Instead of glob: an absolute executable and arguments (no shell) whose last output line is the build's path")),
+			mcpgo.WithBoolean("launch", mcpgo.Description("Launch the app after installing (default true)")),
+			mcpgo.WithString("name", mcpgo.Description("Short label used in reports")),
+			mcpgo.WithString("t3_thread", mcpgo.Description("T3 thread id to report installs and failures to")),
+			mcpgo.WithString("webhook_url", mcpgo.Description("Webhook to POST outcomes to (HTTPS, or loopback HTTP); never listed back"))),
+		mcpgo.NewTool("orders", mcpgo.WithDescription("List standing orders with, per device, what the last check found: waiting for the device, blocked (why), up to date, deferred to a pending action, installing, installed, failed (with the error) or no build found; plus the build considered, installs so far and whether the report was delivered.")),
+		mcpgo.NewTool("order_remove", mcpgo.WithDescription("Remove a standing order. What it already installed stays installed."),
+			mcpgo.WithString("id", mcpgo.Required(), mcpgo.Description("Standing order id"))),
+	}
+}

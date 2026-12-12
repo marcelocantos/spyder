@@ -45,6 +45,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/notify"
 	"github.com/marcelocantos/spyder/internal/paths"
 	"github.com/marcelocantos/spyder/internal/pending"
+	"github.com/marcelocantos/spyder/internal/standing"
 	"github.com/marcelocantos/spyder/internal/pigeonback"
 	"github.com/marcelocantos/spyder/internal/playerweb"
 	"github.com/marcelocantos/spyder/internal/pool"
@@ -149,6 +150,10 @@ func Run(ctx context.Context, cfg Config) error {
 		pendingCtx, stopPending := context.WithCancel(ctx)
 		go func() { mcpHandler.RunPending(pendingCtx); close(pendingDone) }()
 		defer func() { stopPending(); <-pendingDone }()
+		standingDone := make(chan struct{})
+		standingCtx, stopStanding := context.WithCancel(ctx)
+		go func() { mcpHandler.RunStanding(standingCtx); close(standingDone) }()
+		defer func() { stopStanding(); <-standingDone }()
 	}
 
 	// Bundled go-ios tunnel daemon. Spawned as a child process so its
@@ -507,6 +512,18 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 		slog.Error("pending actions unavailable", "error", err)
 	} else {
 		handler.SetPending(pend)
+	}
+	// Standing orders (🎯T315) and the durable record of installed builds
+	// they and pending actions share.
+	handler.SetBuildLedger(filepath.Join(paths.Base(), "installed-builds.json"))
+	standingArgs := handler.StandingArgs()
+	standingArgs.Path = filepath.Join(paths.Base(), "orders.json")
+	standingArgs.Wait = notify.WaitDevice
+	standingArgs.Ready = device.Usable
+	if orders, err := standing.Open(&standingArgs); err != nil {
+		slog.Error("standing orders unavailable", "error", err)
+	} else {
+		handler.SetStanding(orders)
 	}
 	handler.SetVerifyStateDir(paths.VerifyDir())
 	// Simulator leases (🎯T188); Run starts the reaper.

@@ -1,0 +1,117 @@
+// Copyright 2026 Marcelo Cantos
+// SPDX-License-Identifier: Apache-2.0
+
+package mcp
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/marcelocantos/spyder/internal/pending"
+	"github.com/marcelocantos/spyder/internal/standing"
+)
+
+func writeApp(t *testing.T, dir, name, bundle string, built time.Time) string {
+	t.Helper()
+	app := filepath.Join(dir, name, "App.app")
+	if err := os.MkdirAll(app, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plist := `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>` + bundle + `</string></dict></plist>`
+	f := filepath.Join(app, "Info.plist")
+	if err := os.WriteFile(f, []byte(plist), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{f, app} {
+		if err := os.Chtimes(p, built, built); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return app
+}
+
+func TestResolveStandingBuildPicksNewestOfTheAppOnThePlatform(t *testing.T) {
+	root := t.TempDir()
+	now := time.Now()
+	writeApp(t, root, "old", "com.example.app", now.Add(-2*time.Hour))
+	want := writeApp(t, root, "new", "com.example.app", now.Add(-time.Hour))
+	writeApp(t, root, "other", "com.example.other", now) // newest, but another app
+	o := standing.Order{
+		BundleID: "com.example.app", Source: standing.Source{Glob: filepath.Join(root, "*", "App.app")},
+		Devices: []standing.DeviceRef{{Alias: "Pippa", Platform: "ios", ID: "P"}},
+	}
+	b, err := (&Handler{}).resolveStandingBuild(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Path != want || b.BundleID != "com.example.app" || b.Fingerprint == "" {
+		t.Fatalf("build = %+v, want %s", b, want)
+	}
+	// An order for an Android device ignores .app bundles.
+	o.Devices[0].Platform = "android"
+	if _, err := (&Handler{}).resolveStandingBuild(context.Background(), o); err == nil {
+		t.Fatal("an Android order resolved an iOS build")
+	}
+}
+
+func TestBuildLedgerPersistsAndTellsBuildsApart(t *testing.T) {
+	root := t.TempDir()
+	app := writeApp(t, root, "a", "com.example.app", time.Now().Add(-time.Hour))
+	path := filepath.Join(root, "ledger.json")
+	l := openBuildLedger(path)
+	l.note("DEV", "com.example.app", app)
+
+	got, ok := openBuildLedger(path).last("DEV", "com.example.app")
+	if !ok || got.Path != app || got.BuiltAt.IsZero() {
+		t.Fatalf("reloaded ledger = %+v ok=%v", got, ok)
+	}
+	if _, ok := openBuildLedger(path).last("OTHER", "com.example.app"); ok {
+		t.Fatal("ledger leaked across devices")
+	}
+	// A rebuild changes the fingerprint.
+	now := time.Now()
+	f := filepath.Join(app, "Info.plist")
+	if err := os.Chtimes(f, now, now); err != nil {
+		t.Fatal(err)
+	}
+	fp, _ := artifactFingerprint(app)
+	if fp == got.Fingerprint {
+		t.Fatal("a rebuilt app kept its fingerprint")
+	}
+	var nilLedger *buildLedger
+	nilLedger.note("DEV", "x", app) // must not panic
+}
+
+func TestStandingDefersToAPendingInstall(t *testing.T) {
+	root := t.TempDir()
+	app := writeApp(t, root, "a", "com.example.app", time.Now())
+	m, err := pending.Open(&pending.Args{Path: filepath.Join(root, "p.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{pending: m}
+	act, err := m.Add(pending.Request{Device: "Pippa", DeviceID: "P", Platform: "ios", T3Thread: "t", Params: map[string]string{"install": app, "launch": "com.example.app"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pippa := standing.DeviceRef{Alias: "Pippa", Platform: "ios", ID: "P"}
+	if why := h.standingBusy(pippa, "com.example.app"); !strings.Contains(why, act.ID) {
+		t.Fatalf("busy = %q", why)
+	}
+	if why := h.standingBusy(standing.DeviceRef{Alias: "Jevons", Platform: "ios", ID: "J"}, "com.example.app"); why != "" {
+		t.Fatalf("another device is busy: %q", why)
+	}
+	if why := h.standingBusy(pippa, "com.example.unrelated"); why != "" {
+		t.Fatalf("another app is busy: %q", why)
+	}
+	if _, err := m.Cancel(act.ID); err != nil {
+		t.Fatal(err)
+	}
+	if why := h.standingBusy(pippa, "com.example.app"); why != "" {
+		t.Fatalf("a cancelled action still holds the device: %q", why)
+	}
+}

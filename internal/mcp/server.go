@@ -34,6 +34,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/network"
 	"github.com/marcelocantos/spyder/internal/notify"
 	"github.com/marcelocantos/spyder/internal/pending"
+	"github.com/marcelocantos/spyder/internal/standing"
 	"github.com/marcelocantos/spyder/internal/pigeonback"
 	"github.com/marcelocantos/spyder/internal/recording"
 	"github.com/marcelocantos/spyder/internal/requester"
@@ -71,6 +72,8 @@ type PoolManager interface {
 type Handler struct {
 	notifications *notify.Manager  // attached by daemon Build; Run owns its lifecycle
 	pending       *pending.Manager // attached by daemon Build; RunPending owns its lifecycle (🎯T313)
+	standing      *standing.Manager // standing orders (🎯T315); RunStanding owns its lifecycle
+	ledger        *buildLedger      // durable record of installed builds (🎯T315); nil-safe
 	devPolicy     *devpolicy.Controller
 	mu            sync.Mutex
 	inventory     *inventory.Store
@@ -457,6 +460,7 @@ func (h *Handler) installOn(ctx context.Context, adapter device.Adapter, id, pat
 		}
 	}
 	h.artifacts.note(id, bundleID, path)
+	h.ledger.note(id, bundleID, path)
 	installed := []string{filepath.Base(path)}
 	if len(obbs) == 0 {
 		return installed, nil
@@ -970,6 +974,9 @@ func (h *Handler) toolHandlers() map[string]toolFunc {
 		"pending_add":            h.handlePendingAdd,
 		"pending":                h.handlePendingList,
 		"pending_cancel":         h.handlePendingCancel,
+		"order_add":              h.handleOrderAdd,
+		"orders":                 h.handleOrders,
+		"order_remove":           h.handleOrderRemove,
 		"resolve":                h.handleResolve,
 		"device_state":           h.handleDeviceState,
 		"battery_history":        h.handleBatteryHistory,
@@ -1159,6 +1166,7 @@ func legacyDefinitions() []mcpgo.Tool {
 	defs = append(defs, agentDefinitions()...)
 	defs = append(defs, notificationDefinitions()...)
 	defs = append(defs, pendingDefinitions()...)
+	defs = append(defs, standingDefinitions()...)
 	defs = append(defs, simLeaseDefinitions()...)
 	defs = append(defs, pigeonDefinitions()...)
 	return append(defs, verifyDefinitions()...)

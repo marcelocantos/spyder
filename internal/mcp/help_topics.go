@@ -54,6 +54,48 @@ emit(pending_add(device="Fold", script='emit(is_running(bundle_id=params["app"])
     params={"app":"com.example.app"}, t3_thread=params["thread"]))
 emit(pending())
 `,
+	"orders": `orders — keep an app at its latest build on named devices (🎯T315)
+
+A pending action installs one build, once. A standing order is a rule that
+outlives builds: whenever a listed device becomes usable (connected,
+authorised, booted, unlocked), and every 30 s while it stays usable, spyder
+finds the latest build and installs it if the device is older. Nobody has
+to queue an action per build, and the owner never has to plug in twice.
+
+  spyder order add --bundle-id com.canticode.orthograph --device Fold \
+      --glob '/Users/me/.t3/worktrees/orthograph/*/android/app/build/outputs/apk/debug/app-debug*.apk' \
+      --name Orthograph --t3-thread THREAD
+  spyder order list      # per device: up to date, installed, failed (why), deferred, blocked
+  spyder order remove so-xxxxxxxx
+
+Devices are named explicitly, once each: an order never matches devices by
+platform or pattern, and a device not on the list is never touched. One
+order covers one platform (an APK and an iOS build are different
+artifacts) and one app per device.
+
+The latest build is the newest match of --glob by build time (the newest
+file of a bundle for an .app), or the path --command prints (an absolute
+executable, run without a shell). Only builds of the order's bundle id
+count. It installs only when the device is older:
+  - not installed: install.
+  - versionCode differs: higher installs, lower never does.
+  - Android, equal versionCode: install if the build is newer than the
+    device's own lastUpdateTime for the app.
+  - iOS (no install time): install if the build is newer than the build
+    spyder last installed there, or if spyder never installed one.
+spyder records every install it makes (agent, pending action or order) in
+~/.spyder/installed-builds.json, so one build installs once and a second
+connect does nothing. If a pending action is about to install the same
+app on the device, the order waits for it and then finds the ledger
+updated. A failed install is reported to the thread/webhook and shown
+under 'failed' in 'order list'; it is retried when the device next
+connects or a newer build appears, never in a loop.
+
+recipes:
+emit(order_add(bundle_id="com.example.app", devices=["Fold"],
+    glob="/abs/builds/*/app-debug-*.apk", t3_thread=params["thread"]))
+emit(orders())
+`,
 	"notifications": `notifications — resume T3 Code threads on Spyder events
 
 1. In T3 Code call schedule_task with bindToCurrentThread=True,
