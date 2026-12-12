@@ -57,7 +57,7 @@ func init() {
 	cliCommands = []cliCommand{
 		{"devices", "spyder devices [--platform ios|android|all] [--json]", runDevices},
 		{"notify", "spyder notify subscribe EVENTS --webhook-url URL|- [--match FIELD=VALUE]... [--recurring] [--ttl 24h] | connected DEVICE --webhook-url URL|- [--platform ios|android] | events | publish custom.NAME [--data FIELD=VALUE]... [--device DEVICE] | list | cancel ID", runNotify},
-		{"pending", "spyder pending add DEVICE (--install PATH [--launch BUNDLE] | --script SRC|- | --script-path P) [--param KEY=VALUE]... [--note TEXT] [--t3-thread ID] [--webhook-url URL|-] [--ttl 24h] | list | cancel ID", runPending},
+		{"pending", "spyder pending add DEVICE [--when usable|connected] [--install PATH [--launch BUNDLE] | --script SRC|- | --script-path P] [--param KEY=VALUE]... [--note TEXT] [--t3-thread ID] [--webhook-url URL|-] [--ttl 24h] | list | cancel ID", runPending},
 		{"resolve", "spyder resolve (<name>|--on PREDICATE) [--json]", runResolve},
 		{"device-state", "spyder device-state <device> [--json]", runDeviceState},
 		{"battery-history", "spyder battery-history [--since -24h] [--until now] [--device ALIAS] [--bucket-s N] [--sample] [--json]", runBatteryHistory},

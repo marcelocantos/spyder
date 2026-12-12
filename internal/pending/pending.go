@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package pending holds actions that run on a device the next time it
-// connects (🎯T313): "when the Fold is plugged in, install this build,
-// launch it and tell that thread". The daemon holds them durably, so no
-// agent has to stay awake. The package owns the record, its lifecycle
+// connects (🎯T313) or becomes usable (🎯T314): "when the Fold is plugged
+// in, install this build, launch it and tell that thread", or "tell me
+// when the A9 is unlocked". The daemon holds them durably, so no agent
+// has to stay awake and nobody has to report a device's state by hand. The package owns the record, its lifecycle
 // and persistence; waiting for the device, running the script and
 // delivering the report are supplied by the caller.
 package pending
@@ -41,6 +42,17 @@ const (
 	reportBackoff  = 2 * time.Second
 )
 
+// readyPoll spaces readiness probes while a connected device is still
+// locked or booting. A variable so tests can shorten it.
+var readyPoll = 3 * time.Second
+
+// What an action waits for. WhenUsable is the default for new actions;
+// an action stored before 🎯T314 has no When and waits for a connection.
+const (
+	WhenConnected = "connected" // connected and authorised
+	WhenUsable    = "usable"    // also booted and not locked behind a credential
+)
+
 // States. waiting and running are active; the rest are final.
 const (
 	StateWaiting   = "waiting"
@@ -54,17 +66,23 @@ const (
 // Action is one pending action as listed. It omits the webhook URL:
 // T3 webhook URLs are bearer credentials.
 type Action struct {
-	ID       string            `json:"id"`
-	Device   string            `json:"device"`
-	DeviceID string            `json:"device_id"`
-	Platform string            `json:"platform"`
-	Script   string            `json:"script"`
-	Params   map[string]string `json:"params,omitempty"`
+	ID       string `json:"id"`
+	Device   string `json:"device"`
+	DeviceID string `json:"device_id"`
+	Platform string `json:"platform"`
+	// When is WhenConnected or WhenUsable; empty means WhenConnected.
+	When string `json:"when,omitempty"`
+	// Script is empty for an action that only reports the transition.
+	Script string            `json:"script,omitempty"`
+	Params map[string]string `json:"params,omitempty"`
 	// Note is the registrar's one-line description, used in the report.
-	Note       string     `json:"note,omitempty"`
-	T3Thread   string     `json:"t3_thread,omitempty"`
-	HasWebhook bool       `json:"has_webhook,omitempty"`
-	State      string     `json:"state"`
+	Note       string `json:"note,omitempty"`
+	T3Thread   string `json:"t3_thread,omitempty"`
+	HasWebhook bool   `json:"has_webhook,omitempty"`
+	State      string `json:"state"`
+	// Blocked says why a waiting action has not fired although its
+	// device is connected, such as "locked behind a PIN".
+	Blocked    string     `json:"blocked,omitempty"`
 	CreatedAt  time.Time  `json:"created_at"`
 	ExpiresAt  time.Time  `json:"expires_at"`
 	StartedAt  *time.Time `json:"started_at,omitempty"`
@@ -90,6 +108,7 @@ type Request struct {
 	Device     string
 	DeviceID   string
 	Platform   string
+	When       string
 	Script     string
 	Params     map[string]string
 	Note       string
@@ -112,6 +131,10 @@ type Args struct {
 	// Wait returns when the device is connected and authorised,
 	// including when it already is. It returns promptly when ctx ends.
 	Wait func(ctx context.Context, platform, id string) error
+	// Ready reports whether a connected device is usable, and if not,
+	// why. An error means the device could not be asked; the job goes
+	// back to waiting for it to connect.
+	Ready func(ctx context.Context, platform, id string) (ok bool, reason string, err error)
 	// Run executes the action's script on its device and returns the
 	// script's output, or the tool's own error.
 	Run func(ctx context.Context, a Action) (string, error)
@@ -145,7 +168,7 @@ func Open(args *Args) (*Manager, error) {
 		m.records = map[string]record{}
 	}
 	for id, r := range m.records {
-		if id != r.ID || r.Script == "" || r.DeviceID == "" {
+		if id != r.ID || r.DeviceID == "" {
 			return nil, fmt.Errorf("invalid pending action %q", id)
 		}
 		if r.State == StateRunning {
@@ -165,8 +188,12 @@ func (m *Manager) Add(req Request) (Action, error) {
 	if req.Platform != "ios" && req.Platform != "android" {
 		return Action{}, errors.New("platform must be ios or android")
 	}
-	if strings.TrimSpace(req.Script) == "" {
-		return Action{}, errors.New("script is required")
+	switch req.When {
+	case "":
+		req.When = WhenUsable
+	case WhenConnected, WhenUsable:
+	default:
+		return Action{}, fmt.Errorf("when must be %s or %s", WhenUsable, WhenConnected)
 	}
 	if req.T3Thread == "" && req.WebhookURL == "" {
 		return Action{}, errors.New("give t3_thread or webhook_url, so the outcome reaches someone")
@@ -186,7 +213,7 @@ func (m *Manager) Add(req Request) (Action, error) {
 	now := time.Now()
 	r := record{Action: Action{
 		ID: "pa-" + strings.ToLower(rand.Text()[:10]), Device: req.Device, DeviceID: req.DeviceID, Platform: req.Platform,
-		Script: req.Script, Params: maps.Clone(req.Params), Note: req.Note, T3Thread: req.T3Thread,
+		When: req.When, Script: req.Script, Params: maps.Clone(req.Params), Note: req.Note, T3Thread: req.T3Thread,
 		HasWebhook: req.WebhookURL != "", State: StateWaiting, CreatedAt: now, ExpiresAt: now.Add(ttl),
 	}, WebhookURL: req.WebhookURL}
 	m.mu.Lock()
@@ -294,6 +321,9 @@ func (m *Manager) job(ctx, daemon context.Context, id string) {
 	for {
 		waitCtx, cancel := context.WithDeadline(ctx, r.ExpiresAt)
 		err := m.args.Wait(waitCtx, r.Platform, r.DeviceID)
+		if err == nil && r.When == WhenUsable {
+			err = m.awaitReady(waitCtx, id, r)
+		}
 		expired := errors.Is(waitCtx.Err(), context.DeadlineExceeded)
 		cancel()
 		if err == nil && !expired {
@@ -303,7 +333,15 @@ func (m *Manager) job(ctx, daemon context.Context, id string) {
 			return // cancelled, or the daemon is stopping
 		}
 		if expired {
-			m.finish(daemon, id, StateExpired, "", fmt.Sprintf("%s did not connect before %s", r.Device, r.ExpiresAt.Format(time.RFC3339)))
+			why := "did not connect"
+			if r.When == WhenUsable {
+				why = "did not become usable"
+			}
+			msg := fmt.Sprintf("%s %s before %s", r.Device, why, r.ExpiresAt.Format(time.RFC3339))
+			if cur, ok := m.get(id); ok && cur.Blocked != "" {
+				msg += " (last seen: " + cur.Blocked + ")"
+			}
+			m.finish(daemon, id, StateExpired, "", msg)
 			return
 		}
 		slog.Warn("pending action: device wait failed; retrying", "id", id, "device", r.Device, "error", err)
@@ -326,7 +364,7 @@ func (m *Manager) job(ctx, daemon context.Context, id string) {
 	m.records[id] = r
 	_ = m.saveLocked()
 	m.mu.Unlock()
-	slog.Info("pending action: device connected; running", "id", id, "device", r.Device)
+	slog.Info("pending action: device ready; running", "id", id, "device", r.Device, "when", r.When)
 
 	out, err := m.args.Run(ctx, r.Action)
 	if daemon.Err() != nil {
@@ -340,6 +378,47 @@ func (m *Manager) job(ctx, daemon context.Context, id string) {
 		return
 	}
 	m.finish(daemon, id, StateDone, out, "")
+}
+
+// awaitReady polls a connected device until it is usable, recording why
+// it is not in the meantime. It returns an error when the device cannot
+// be asked (it went away) or ctx ends.
+func (m *Manager) awaitReady(ctx context.Context, id string, r record) error {
+	for {
+		ok, reason, err := m.args.Ready(ctx, r.Platform, r.DeviceID)
+		if err != nil {
+			return fmt.Errorf("readiness: %w", err)
+		}
+		if ok {
+			reason = ""
+		}
+		m.setBlocked(id, reason)
+		if ok {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(readyPoll):
+		}
+	}
+}
+
+// setBlocked records why a waiting action has not fired, saving only
+// when that changes.
+func (m *Manager) setBlocked(id, reason string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.records[id]
+	if !ok || r.State != StateWaiting || r.Blocked == reason {
+		return
+	}
+	if reason != "" {
+		slog.Info("pending action: device connected but not usable", "id", id, "device", r.Device, "reason", reason)
+	}
+	r.Blocked = reason
+	m.records[id] = r
+	_ = m.saveLocked()
 }
 
 func (m *Manager) get(id string) (record, bool) {

@@ -57,6 +57,10 @@ func (h *Handler) RunPending(ctx context.Context) {
 // reservation (waiting while another owner holds it), and the script can
 // address only that device.
 func (h *Handler) RunPendingAction(ctx context.Context, a pending.Action) (string, error) {
+	if strings.TrimSpace(a.Script) == "" {
+		// A notify-only action: the transition is the news (🎯T314).
+		return a.Device + " is " + pendingReadyWord(a) + ".", nil
+	}
 	owner := "pending:" + a.ID
 	if h.reservations != nil {
 		for {
@@ -170,18 +174,34 @@ func (h *Handler) ReportPendingAction(ctx context.Context, r pending.Report) err
 	return errors.Join(errs...)
 }
 
+// pendingReadyWord says what the action waited for.
+func pendingReadyWord(a pending.Action) string {
+	if a.When == pending.WhenUsable {
+		return "usable (connected, authorised, booted and unlocked)"
+	}
+	return "connected"
+}
+
 func pendingMessage(a pending.Action) string {
 	var b strings.Builder
 	what := a.Note
 	if what == "" {
 		what = "pending action " + a.ID
 	}
-	switch a.State {
-	case pending.StateDone:
+	notifyOnly := strings.TrimSpace(a.Script) == ""
+	switch {
+	case notifyOnly && a.State == pending.StateDone:
+		fmt.Fprintf(&b, "spyder: %s is %s now (%s)", a.Device, pendingReadyWord(a), a.ID)
+		if a.Note != "" {
+			fmt.Fprintf(&b, ": %s", a.Note)
+		}
+		b.WriteString(".")
+		return b.String()
+	case a.State == pending.StateDone:
 		fmt.Fprintf(&b, "spyder: %s on %s is done (%s).", what, a.Device, a.ID)
-	case pending.StateFailed:
+	case a.State == pending.StateFailed:
 		fmt.Fprintf(&b, "spyder: %s on %s failed (%s): %s", what, a.Device, a.ID, a.Error)
-	case pending.StateExpired:
+	case a.State == pending.StateExpired:
 		fmt.Fprintf(&b, "spyder: %s expired without running (%s): %s", what, a.ID, a.Error)
 	default:
 		fmt.Fprintf(&b, "spyder: %s on %s is %s (%s).", what, a.Device, a.State, a.ID)
@@ -277,9 +297,6 @@ func (h *Handler) handlePendingAdd(args map[string]any) (*mcpgo.CallToolResult, 
 			params["launch"] = launch
 		}
 	}
-	if script == "" {
-		return toolErr("give script, script_path, or install/launch")
-	}
 	var ttl time.Duration
 	if v := optString(args, "ttl"); v != "" {
 		if ttl, err = time.ParseDuration(v); err != nil {
@@ -287,7 +304,7 @@ func (h *Handler) handlePendingAdd(args map[string]any) (*mcpgo.CallToolResult, 
 		}
 	}
 	a, err := h.pending.Add(pending.Request{
-		Device: entry.Alias, DeviceID: id, Platform: platform, Script: script, Params: params,
+		Device: entry.Alias, DeviceID: id, Platform: platform, When: optString(args, "when"), Script: script, Params: params,
 		Note: optString(args, "note"), T3Thread: optString(args, "t3_thread"), WebhookURL: optString(args, "webhook_url"), TTL: ttl,
 	})
 	if err != nil {
@@ -336,7 +353,7 @@ func (h *Handler) handlePendingCancel(args map[string]any) (*mcpgo.CallToolResul
 func pendingDefinitions() []mcpgo.Tool {
 	return []mcpgo.Tool{
 		mcpgo.NewTool("pending_add",
-			mcpgo.WithDescription("Register a pending action (🎯T313): a Starlark script spyder runs on `device` the next time it connects (Android: authorised; an unauthorised device keeps it waiting), or at once if it is connected now. It runs inside the daemon with no agent awake, under a reservation on that device (waiting while another owner holds it), once, and reports done (with the script's output), failed (with the tool's own error) or expired to `t3_thread` (via `t3 thread send`) and/or `webhook_url`. The script sees only verbs that take a device; `device` and `owner` are filled in, and naming another device fails. Shorthand: `install` (absolute .apk/.ipa/.app path) and/or `launch` (bundle id) instead of a script. Survives daemon restarts; list with `pending`, cancel with `pending_cancel`."),
+			mcpgo.WithDescription("Register a pending action (🎯T313, 🎯T314): a Starlark script spyder runs on `device` the next time it becomes usable (when=usable, the default: connected, authorised, booted and not locked behind a PIN, pattern, password or passcode) or connected (when=connected), or at once if it already is. With no script it only reports the transition, so no agent has to ask the owner whether a device is plugged in or unlocked; while connected but not usable, `pending` shows why under `blocked`. It runs inside the daemon with no agent awake, under a reservation on that device (waiting while another owner holds it), once, and reports done (with the script's output), failed (with the tool's own error) or expired to `t3_thread` (via `t3 thread send`) and/or `webhook_url`. The script sees only verbs that take a device; `device` and `owner` are filled in, and naming another device fails. Shorthand: `install` (absolute .apk/.ipa/.app path) and/or `launch` (bundle id) instead of a script. Survives daemon restarts; list with `pending`, cancel with `pending_cancel`."),
 			mcpgo.WithString("device", mcpgo.Required(), mcpgo.Description("Inventory alias of an iOS or Android device")),
 			mcpgo.WithString("script", mcpgo.Description("Inline Starlark, as for app_exec; `params` is its global")),
 			mcpgo.WithString("script_path", mcpgo.Description("Script library name, bundled:name, or file path; resolved at registration")),
@@ -346,9 +363,10 @@ func pendingDefinitions() []mcpgo.Tool {
 			mcpgo.WithString("note", mcpgo.Description("One line saying what this is, used in the report")),
 			mcpgo.WithString("t3_thread", mcpgo.Description("T3 thread id to report to")),
 			mcpgo.WithString("webhook_url", mcpgo.Description("Webhook to POST the outcome to (HTTPS, or loopback HTTP); never listed back")),
+			mcpgo.WithString("when", mcpgo.Description("usable (default) or connected: what the device must reach before the action fires")),
 			mcpgo.WithString("platform", mcpgo.Description("ios or android; checked against the inventory")),
 			mcpgo.WithString("ttl", mcpgo.Description("How long to wait for the device, default 24h, maximum 168h"))),
-		mcpgo.NewTool("pending", mcpgo.WithDescription("List pending actions, newest first, with state (waiting, running, done, failed, expired, cancelled), output, error and whether the report was delivered.")),
+		mcpgo.NewTool("pending", mcpgo.WithDescription("List pending actions, newest first, with state (waiting, running, done, failed, expired, cancelled), what each waits for (`when`), why a waiting one has not fired although its device is connected (`blocked`), output, error and whether the report was delivered.")),
 		mcpgo.NewTool("pending_cancel", mcpgo.WithDescription("Cancel a waiting or running pending action. A running script is interrupted; what it already did on the device stays done."),
 			mcpgo.WithString("id", mcpgo.Required(), mcpgo.Description("Pending action id"))),
 	}

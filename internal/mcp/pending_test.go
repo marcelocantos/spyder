@@ -94,7 +94,7 @@ func TestPendingAction_ReportsToThreadAndWebhook(t *testing.T) {
 	defer srv.Close()
 
 	h := newTestHandler(t)
-	a := pending.Action{ID: "pa-4", Device: "Fold", State: pending.StateDone, Note: "install Orthograph", T3Thread: "thread-x", Output: "installed"}
+	a := pending.Action{ID: "pa-4", Device: "Fold", Script: "emit(1)", State: pending.StateDone, Note: "install Orthograph", T3Thread: "thread-x", Output: "installed"}
 	if err := h.ReportPendingAction(context.Background(), pending.Report{Action: a, WebhookURL: srv.URL}); err != nil {
 		t.Fatal(err)
 	}
@@ -134,5 +134,23 @@ func TestPendingAdd_ValidatesAndUsesInventory(t *testing.T) {
 		if !r.IsError || !strings.Contains(resultText(t, &r), want) {
 			t.Errorf("%v: %s, want error containing %q", args, resultText(t, &r), want)
 		}
+	}
+}
+
+// An action with no script reports the transition itself (🎯T314).
+func TestPendingAction_NotifyOnlyReportsTheTransition(t *testing.T) {
+	h, _ := newHandlerWithReservations(t, nil, &stubAdapter{})
+	a := pending.Action{ID: "pa-5", Device: "A9 tablet", DeviceID: "R8YY104M39Z", Platform: "android", When: pending.WhenUsable, Note: "the regression can resume"}
+	out, err := h.RunPendingAction(context.Background(), a)
+	if err != nil || !strings.Contains(out, "A9 tablet is usable") {
+		t.Fatalf("out %q err %v", out, err)
+	}
+	if got, held := h.reservations.Get("A9 tablet"); held {
+		t.Fatalf("notify-only action took a lease: %+v", got)
+	}
+	a.State, a.Output = pending.StateDone, out
+	msg := pendingMessage(a)
+	if msg != "spyder: A9 tablet is usable (connected, authorised, booted and unlocked) now (pa-5): the regression can resume." {
+		t.Fatalf("message %q", msg)
 	}
 }

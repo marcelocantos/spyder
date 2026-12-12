@@ -500,6 +500,7 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 	if pend, err := pending.Open(&pending.Args{
 		Path:   filepath.Join(paths.Base(), "pending.json"),
 		Wait:   notify.WaitDevice,
+		Ready:  device.Usable,
 		Run:    handler.RunPendingAction,
 		Report: handler.ReportPendingAction,
 	}); err != nil {

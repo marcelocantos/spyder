@@ -17,28 +17,36 @@ import (
 // runnable (TestExec_HelpTopics* and the seed-compile test guard the
 // verbs they reference).
 var helpTopics = map[string]string{
-	"pending": `pending — act on a device the next time it connects (🎯T313)
+	"pending": `pending — act on a device the next time it is usable (🎯T313, 🎯T314)
 
-pending_add registers a Starlark script that spyder runs once, inside the
-daemon, when the device next connects (an unauthorised Android device
-keeps it waiting), then reports to a T3 thread and/or webhook. No agent
-needs to stay awake.
+pending_add registers an action that spyder runs once, inside the daemon,
+when the device next becomes usable: connected, authorised, booted and not
+locked behind a PIN, pattern, password or passcode. --when connected fires
+on connection alone (an unauthorised Android device still keeps it
+waiting). It then reports to a T3 thread and/or webhook. No agent needs to
+stay awake, and none needs to ask the owner whether a device is plugged
+in or unlocked: register an action with no script and spyder tells the
+thread when it is.
 
+  spyder pending add "A9 tablet" --note "resume the regression"   # just tell me
   spyder pending add Fold --install /abs/app-debug.apk --launch com.example.app \
       --note "install the new build" --ttl 24h          # reports to $T3CODE_THREAD_ID
   spyder pending add Fold --script-path my_check --param build=42 --t3-thread THREAD
-  spyder pending list
+  spyder pending list        # "blocked" says why a connected device has not fired
   spyder pending cancel pa-xxxxxxxxxx
 
-The script runs under a reservation on that device (it waits while another
+A script runs under a reservation on that device (it waits while another
 owner holds it) and sees only verbs that take a device; device and owner
 are filled in, and naming another device fails. Outcomes: done (with the
-script's output), failed (with the tool's own error), expired. A daemon
-restart keeps the action; one cut off mid-run runs again on the next
-connect.
+script's output), failed (with the tool's own error), expired (naming
+what held it, such as the lock). A daemon restart keeps the action; one
+cut off mid-run runs again when the device is next ready.
 
 recipes:
-# Install and launch a build when the Fold is next plugged in.
+# Tell this thread when the A9 is unlocked, instead of asking the owner.
+emit(pending_add(device="A9 tablet", note="the A9 regression can resume",
+    t3_thread=params["thread"]))
+# Install and launch a build when the Fold is next plugged in and unlocked.
 emit(pending_add(device="Fold", install=params["apk"], launch="com.example.app",
     note="install the new build", t3_thread=params["thread"], ttl="24h"))
 # A custom script; params reach it as its own params global.

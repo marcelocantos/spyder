@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +21,11 @@ type harness struct {
 	ran     []string
 	reports chan Report
 	runErr  error
+	// blocked is what Ready reports; empty means usable. readyErr
+	// makes Ready fail as if the device went away.
+	blocked  string
+	readyErr error
+	readies  int
 }
 
 func newHarness(t *testing.T, path string) *harness {
@@ -34,6 +40,12 @@ func newHarness(t *testing.T, path string) *harness {
 			case <-ctx.Done():
 				return ctx.Err()
 			}
+		},
+		Ready: func(ctx context.Context, platform, id string) (bool, string, error) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			h.readies++
+			return h.blocked == "" && h.readyErr == nil, h.blocked, h.readyErr
 		},
 		Run: func(ctx context.Context, a Action) (string, error) {
 			h.mu.Lock()
@@ -173,7 +185,6 @@ func TestSurvivesRestartAndHidesTheWebhook(t *testing.T) {
 func TestAddValidates(t *testing.T) {
 	h := newHarness(t, filepath.Join(t.TempDir(), "pending.json"))
 	for name, mutate := range map[string]func(*Request){
-		"no script":      func(r *Request) { r.Script = " " },
 		"no report":      func(r *Request) { r.T3Thread = "" },
 		"bad platform":   func(r *Request) { r.Platform = "desktop" },
 		"plain http":     func(r *Request) { r.WebhookURL = "http://example.test/hook" },
@@ -185,5 +196,124 @@ func TestAddValidates(t *testing.T) {
 		if _, err := h.m.Add(req); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func init() { readyPoll = 10 * time.Millisecond }
+
+func (h *harness) set(f func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	f()
+}
+
+func (h *harness) ranCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.ran)
+}
+
+// A connected device locked behind a PIN holds the action, says why,
+// and fires it the moment the owner unlocks (🎯T314).
+func TestFiresWhenTheDeviceBecomesUsable(t *testing.T) {
+	h := newHarness(t, filepath.Join(t.TempDir(), "pending.json"))
+	h.blocked = "locked behind a PIN, pattern or password"
+	close(h.connect)
+	h.start(t)
+	a, err := h.m.Add(fold)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.When != WhenUsable {
+		t.Fatalf("when = %q, want the usable default", a.When)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got, _ := h.m.get(a.ID)
+		if got.Blocked == h.blocked {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("blocked = %q, want the lock reason", got.Blocked)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := h.ranCount(); n != 0 {
+		t.Fatalf("ran %d times while locked", n)
+	}
+	h.set(func() { h.blocked = "" })
+	r := h.report(t)
+	if r.Action.State != StateDone || r.Action.Blocked != "" || h.ranCount() != 1 {
+		t.Fatalf("report = %+v, ran %d", r.Action, h.ranCount())
+	}
+}
+
+// When the readiness probe cannot reach the device, the job waits for
+// it to connect again rather than firing or failing.
+func TestUnreachableDeviceGoesBackToWaiting(t *testing.T) {
+	h := newHarness(t, filepath.Join(t.TempDir(), "pending.json"))
+	h.readyErr = errors.New("device unauthorized")
+	close(h.connect)
+	h.start(t)
+	if _, err := h.m.Add(fold); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := h.ranCount(); n != 0 {
+		t.Fatalf("ran %d times on an unreachable device", n)
+	}
+	h.set(func() { h.readyErr = nil })
+	if r := h.report(t); r.Action.State != StateDone {
+		t.Fatalf("state = %s", r.Action.State)
+	}
+}
+
+func TestExpiryNamesWhatHeldTheAction(t *testing.T) {
+	h := newHarness(t, filepath.Join(t.TempDir(), "pending.json"))
+	h.blocked = "locked behind a passcode"
+	close(h.connect)
+	h.start(t)
+	req := fold
+	req.TTL = 1100 * time.Millisecond
+	if _, err := h.m.Add(req); err != nil {
+		t.Fatal(err)
+	}
+	r := h.report(t)
+	if r.Action.State != StateExpired || !strings.Contains(r.Action.Error, "did not become usable") || !strings.Contains(r.Action.Error, "locked behind a passcode") {
+		t.Fatalf("report = %s: %s", r.Action.State, r.Action.Error)
+	}
+}
+
+// WhenConnected skips the readiness probe; so does an action stored
+// before When existed.
+func TestConnectedActionsSkipTheReadinessProbe(t *testing.T) {
+	h := newHarness(t, filepath.Join(t.TempDir(), "pending.json"))
+	h.blocked = "locked behind a PIN, pattern or password"
+	close(h.connect)
+	h.start(t)
+	req := fold
+	req.When = WhenConnected
+	if _, err := h.m.Add(req); err != nil {
+		t.Fatal(err)
+	}
+	if r := h.report(t); r.Action.State != StateDone {
+		t.Fatalf("state = %s", r.Action.State)
+	}
+	if h.readies != 0 {
+		t.Fatalf("readiness probed %d times", h.readies)
+	}
+}
+
+func TestNotifyOnlyActionNeedsNoScript(t *testing.T) {
+	h := newHarness(t, filepath.Join(t.TempDir(), "pending.json"))
+	req := fold
+	req.Script = ""
+	if _, err := h.m.Add(req); err != nil {
+		t.Fatalf("notify-only action refused: %v", err)
+	}
+	req.When = "booted"
+	if _, err := h.m.Add(req); err == nil {
+		t.Fatal("unknown when accepted")
 	}
 }
