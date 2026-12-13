@@ -39,6 +39,13 @@ func TestParseTimeArg(t *testing.T) {
 			tolerance: 100 * time.Millisecond,
 		},
 		{
+			// battery-history --since 72h put the window three days ahead.
+			name:      "bare duration is a lookback",
+			in:        "72h",
+			wantNear:  now.Add(-72 * time.Hour),
+			tolerance: 100 * time.Millisecond,
+		},
+		{
 			name:      "compound duration",
 			in:        "-1h30m",
 			wantNear:  now.Add(-90 * time.Minute),

@@ -201,6 +201,13 @@ func parseTimeArg(s string) (time.Time, error) {
 		return time.Now(), nil
 	}
 	if d, err := time.ParseDuration(s); err == nil {
+		// A bare duration is a lookback: "72h" means 72 hours ago, as
+		// "-72h" does. Every caller asks about the past (log and battery
+		// windows), and reading "72h" as three days ahead gave an empty
+		// window. An explicit "+" still means ahead.
+		if d > 0 && !strings.HasPrefix(s, "+") {
+			d = -d
+		}
 		return time.Now().Add(d), nil
 	}
 	t, err := time.Parse(time.RFC3339, s)
@@ -361,6 +368,7 @@ func (h *Handler) listDevicesUncached(platform string) devicesSnapshot {
 	h.annotateLAN(devices)
 	for i := range devices {
 		devices[i].Logcat = h.logcatStatusFor(devices[i].UUID)
+		devices[i].StayAwake = h.stayAwakeStatusFor(devices[i].UUID)
 	}
 	return devicesSnapshot{devices: devices, errors: perAdapterErrors, at: time.Now()}
 }
@@ -537,6 +545,7 @@ func (h *Handler) handleDeviceState(args map[string]any) (*mcpgo.CallToolResult,
 	}
 	state.LAN = h.lanStatusFor(id)
 	state.Logcat = h.logcatStatusFor(id)
+	state.StayAwake = h.stayAwakeStatusFor(id)
 	return toolJSON(state)
 }
 
@@ -1090,7 +1099,7 @@ func (h *Handler) resolveReserveDevice(args map[string]any) (string, *mcpgo.Call
 	}
 
 	// Build candidate list from live devices + inventory entries.
-	candidates := h.buildCandidates(sel.Platform)
+	candidates := h.selectorCandidates(sel)
 	// Leave out devices admission would refuse (🎯T194.4).
 	if !optBoolArg(args, "force", false) {
 		kept := candidates[:0]
@@ -1115,6 +1124,22 @@ func (h *Handler) resolveReserveDevice(args map[string]any) (string, *mcpgo.Call
 		return alias, nil
 	}
 	return info.UUID, nil
+}
+
+// selectorCandidates is buildCandidates without the owner's personal
+// devices (availability personal-daily, or tagged personal): a selector
+// such as "any Android" must never lease the owner's own phone. A
+// personal device is reserved only by naming it.
+func (h *Handler) selectorCandidates(sel selector.Selector) []selector.Candidate {
+	all := h.buildCandidates(sel.Platform)
+	kept := all[:0]
+	for _, c := range all {
+		if c.Entry.Attrs["availability"] == personalDaily || containsString(c.Entry.Tags, "personal") {
+			continue
+		}
+		kept = append(kept, c)
+	}
+	return kept
 }
 
 // buildCandidates assembles a []selector.Candidate from the live device
@@ -1273,12 +1298,30 @@ func (h *Handler) handleReserve(args map[string]any) (*mcpgo.CallToolResult, err
 	}
 	ttl := time.Duration(optNumber(args, "ttl_seconds")) * time.Second
 	note := optString(args, "note")
+	if optString(args, "ticket") != "" {
+		return h.reserveQueued(args, owner, ttl, note)
+	}
 
+	// Waiters already in the queue get any free device they accept
+	// before this caller looks (first come, first served).
+	h.serveQueue()
+	res := h.reserveNow(args, owner, ttl, note)
+	if res == nil || !res.IsError {
+		return res, nil
+	}
+	if optNumber(args, "wait_seconds") > 0 {
+		return h.reserveQueued(args, owner, ttl, note)
+	}
+	return res, nil
+}
+
+// reserveNow reserves without waiting.
+func (h *Handler) reserveNow(args map[string]any, owner string, ttl time.Duration, note string) *mcpgo.CallToolResult {
 	h.mu.Lock()
 	dev, errRes := h.resolveReserveDevice(args)
 	h.mu.Unlock()
 	if errRes != nil {
-		return errRes, nil
+		return errRes
 	}
 
 	// Admission (🎯T194.4): refuse a device that cannot run or is about
@@ -1287,41 +1330,51 @@ func (h *Handler) handleReserve(args map[string]any) (*mcpgo.CallToolResult, err
 		held, isHeld := h.reservations.Get(dev)
 		if !isHeld || held.Owner != owner {
 			if why := h.leaseRefusal(h.deviceIDForRef(dev)); why != "" {
-				return toolErr("needs_setup: %s: %s. Pass force=true to reserve anyway.", dev, why)
+				res, _ := toolErr("needs_setup: %s: %s. Pass force=true to reserve anyway, or wait_seconds to queue for it.", dev, why)
+				return res
 			}
 		}
 	}
 
 	r, err := h.reservations.Acquire(dev, owner, ttl, note)
 	if err != nil {
-		return toolErr("%v", err)
+		msg := err.Error()
+		if n := h.resvQueue().Wants(h.canonicalDevice(dev)); n > 0 {
+			msg += fmt.Sprintf("; %d waiting in the queue for it", n)
+		}
+		res, _ := toolErr("%s. Pass wait_seconds to queue for it (first come, first served).", msg)
+		return res
 	}
+	h.openRunOnReserve(dev, owner, note, args)
+	res, _ := toolJSON(r)
+	return res
+}
 
-	// Ensure a run is open for this (device, owner). Best-effort;
-	// reservation acquisition is already committed.
-	if h.runs != nil {
-		canonical := h.canonicalDevice(dev)
-		existing, lerr := h.runs.Active(canonical, owner)
-		switch {
-		case lerr != nil:
-			slog.Error("runs: active lookup on reserve failed",
-				"device", canonical, "owner", owner, "error", lerr)
-		case existing == nil:
-			p := h.runOpenParams(dev, canonical, owner, note, args, true)
-			if _, err := h.runs.OpenWith(p); err != nil {
-				slog.Error("runs: open on reserve failed",
-					"device", canonical, "owner", owner, "error", err)
-			}
-		case hasProvenanceArgs(args):
-			p := h.runOpenParams(dev, canonical, owner, note, args, true)
-			if err := h.runs.UpdateProvenance(existing.ID, p); err != nil {
-				slog.Error("runs: provenance update on reserve failed",
-					"run", existing.ID, "error", err)
-			}
+// openRunOnReserve ensures a run is open for this (device, owner).
+// Best-effort; the reservation is already committed.
+func (h *Handler) openRunOnReserve(dev, owner, note string, args map[string]any) {
+	if h.runs == nil {
+		return
+	}
+	canonical := h.canonicalDevice(dev)
+	existing, lerr := h.runs.Active(canonical, owner)
+	switch {
+	case lerr != nil:
+		slog.Error("runs: active lookup on reserve failed",
+			"device", canonical, "owner", owner, "error", lerr)
+	case existing == nil:
+		p := h.runOpenParams(dev, canonical, owner, note, args, true)
+		if _, err := h.runs.OpenWith(p); err != nil {
+			slog.Error("runs: open on reserve failed",
+				"device", canonical, "owner", owner, "error", err)
+		}
+	case hasProvenanceArgs(args):
+		p := h.runOpenParams(dev, canonical, owner, note, args, true)
+		if err := h.runs.UpdateProvenance(existing.ID, p); err != nil {
+			slog.Error("runs: provenance update on reserve failed",
+				"run", existing.ID, "error", err)
 		}
 	}
-
-	return toolJSON(r)
 }
 
 func (h *Handler) handleRelease(args map[string]any) (*mcpgo.CallToolResult, error) {
@@ -1350,6 +1403,10 @@ func (h *Handler) handleRelease(args map[string]any) (*mcpgo.CallToolResult, err
 	if err := h.reservations.Release(dev, owner); err != nil {
 		return toolErr("%v", err)
 	}
+	// A teardown may have cleared stay-awake (🎯T318): put it back before
+	// the next holder starts. The store observer does this too; this
+	// covers a handler whose hooks are not installed yet.
+	h.kickStayAwake(dev)
 	h.playerForwards.cleanup(canonical)
 	h.playerForwards.cleanup(dev)
 

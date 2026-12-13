@@ -48,11 +48,13 @@ type Normalizer func(ref string) string
 // persistence.
 type Store struct {
 	onChange func(string, Reservation)
-	mu       sync.Mutex
-	path     string
-	now      func() time.Time
-	norm     Normalizer
-	state    map[string]Reservation // canonical device → reservation
+	// observers are extra lifecycle observers (AddOnChange).
+	observers []func(string, Reservation)
+	mu        sync.Mutex
+	path      string
+	now       func() time.Time
+	norm      Normalizer
+	state     map[string]Reservation // canonical device → reservation
 	// readOnly keeps the file as it was found (WithoutPersistence).
 	readOnly bool
 	// hostHold, while live, refuses every device (HoldHost).
@@ -69,9 +71,22 @@ func (s *Store) SetOnChange(fn func(string, Reservation)) {
 	s.onChange = fn
 	s.mu.Unlock()
 }
+
+// AddOnChange installs a further lifecycle observer beside the one
+// SetOnChange installs, under the same rules: it runs under the store
+// lock and must not re-enter the store or perform I/O.
+func (s *Store) AddOnChange(fn func(string, Reservation)) {
+	s.mu.Lock()
+	s.observers = append(s.observers, fn)
+	s.mu.Unlock()
+}
+
 func (s *Store) changedLocked(kind string, r Reservation) {
 	if s.onChange != nil {
 		s.onChange(kind, r)
+	}
+	for _, fn := range s.observers {
+		fn(kind, r)
 	}
 }
 

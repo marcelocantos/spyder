@@ -405,7 +405,16 @@ release(device="iPad", owner="tiltbuggy")
 
 # fuzzy hold: any idle iPad
 reserve(selector="{\"platform\":\"ios\",\"model_family\":\"ipad\"}",
-        owner="tiltbuggy")`,
+        owner="tiltbuggy")
+
+# wait in line (first come, first served) for up to 45 minutes
+r = reserve(device="A23", owner="tiltbuggy", wait_seconds=2700)
+for _ in range(200):  # each call holds up to 20s
+    if not r.get("queued"):
+        break
+    r = reserve(device="A23", owner="tiltbuggy", ticket=r["ticket"])
+# who is waiting for what?
+reservation_queue()`,
 
 	"scripts": `scripts — durable Starlark library (🎯T108/🎯T120)
 

@@ -14,6 +14,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/lanprobe"
 	"github.com/marcelocantos/spyder/internal/logcatbuf"
 	"github.com/marcelocantos/spyder/internal/network"
+	"github.com/marcelocantos/spyder/internal/stayawake"
 )
 
 // Info summarises a single connected device.
@@ -64,6 +65,9 @@ type Info struct {
 	// Logcat is what spyder did to an Android device's logcat buffers on
 	// its current boot (🎯T284).
 	Logcat *logcatbuf.Status `json:"logcat_buffer,omitempty"`
+	// StayAwake is spyder's hold on a lab Android device's stay-awake
+	// setting (🎯T318); nil on devices spyder does not manage.
+	StayAwake *stayawake.Status `json:"stay_awake,omitempty"`
 }
 
 // LogFilter restricts which log lines are returned by LogRange or LogStream.
@@ -126,6 +130,9 @@ type State struct {
 	// Logcat is what spyder did to an Android device's logcat buffers on
 	// its current boot (🎯T284).
 	Logcat *logcatbuf.Status `json:"logcat_buffer,omitempty"`
+	// StayAwake is spyder's hold on a lab Android device's stay-awake
+	// setting (🎯T318); nil on devices spyder does not manage.
+	StayAwake *stayawake.Status `json:"stay_awake,omitempty"`
 	// Posture is a foldable's fold state and displays (🎯T296); absent on
 	// devices that do not fold.
 	Posture *PostureStatus `json:"posture,omitempty"`

@@ -360,3 +360,7 @@ func trimTrailingZeros(parts []string) []string {
 	}
 	return parts[:i]
 }
+
+// Match reports whether c satisfies sel, ignoring whether it is reserved,
+// or the first predicate it fails.
+func Match(sel Selector, c Candidate) (bool, string) { return matchCandidate(sel, c) }
