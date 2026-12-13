@@ -340,6 +340,7 @@ func AVDDelete(name string) error {
 // runCapture runs cmd with args, returning stdout bytes on success or a
 // combined error (stderr included) on failure.
 func runCapture(name string, args ...string) ([]byte, error) {
+	// Lifecycle mutations go through the device package.
 	if name == "xcrun" && (len(args) < 2 || args[0] != "simctl" || args[1] != "list") {
 		return nil, device.ErrOutsideStage
 	}

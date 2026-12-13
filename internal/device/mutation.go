@@ -264,7 +264,7 @@ func mutatingAdb(ctx context.Context, what string, args ...string) ([]byte, []by
 	if Unattended(ctx) && (!inventory.StableAndroidID(id) || !matchesWrite(what, args[2:])) {
 		return nil, nil, ErrOutsideStage
 	}
-	c := adbCommand{command: command{ctx, id, action, what}, args: append([]string(nil), args...)}
+	c := newAdbCommand(command{ctx, id, action, what}, args)
 	p, err := c.authorize()
 	if err != nil {
 		return nil, nil, err
@@ -300,11 +300,6 @@ func matchesWrite(what string, args []string) bool {
 	return false
 }
 
-type adbCommand struct {
-	command
-	args []string
-}
-
 // The unattended read surface is closed. Never pass a caller's arbitrary
 // shell string through the interactive read helper.
 func adbProbe(ctx context.Context, args ...string) ([]byte, []byte, error) {
@@ -331,7 +326,7 @@ func adbProbe(ctx context.Context, args ...string) ([]byte, []byte, error) {
 			}
 		}
 	}
-	c := adbCommand{command: command{ctx: ctx, operation: "probe"}, args: append([]string(nil), args...)}
+	c := newAdbCommand(command{ctx: ctx, operation: "probe"}, args)
 	return c.send(c.ticket())
 }
 

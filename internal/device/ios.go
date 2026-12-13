@@ -1282,10 +1282,10 @@ func (a *IOSAdapter) StageLaunch(ctx context.Context, id, bundleID string, env m
 		cleanup: func() { l.Release(); endLease() },
 		commit: func(ctx context.Context) error {
 			var err error
-			if Unattended(ctx) || ctx.Done() != nil {
+			if Unattended(ctx) {
 				_, err = launchAppserviceContext(ctx, id, l.Conn, bundleID, args, envArg, appserviceLaunchRetryDelays)
 			} else {
-				_, err = launchViaAppservice(l.Conn, bundleID, args, envArg)
+				_, err = launchViaAppservice(ctx, id, l.Conn, bundleID, args, envArg)
 			}
 			if err == nil {
 				return nil
@@ -1477,8 +1477,13 @@ type appserviceLaunchConn interface {
 	LaunchApp(bundleID string, args []interface{}, env map[string]interface{}, options map[string]interface{}, terminateExisting bool) (int, error)
 }
 
-func launchViaAppservice(conn appserviceLaunchConn, bundleID string, args []interface{}, env map[string]interface{}) (int, error) {
-	return launchViaAppserviceRetry(conn, bundleID, args, env, appserviceLaunchRetryDelays, time.Sleep)
+func launchViaAppservice(ctx context.Context, id string, conn appserviceLaunchConn, bundleID string, args []interface{}, env map[string]interface{}) (int, error) {
+	return launchViaAppserviceRetry(ctx, id, conn, bundleID, args, env, appserviceLaunchRetryDelays, func(d time.Duration) {
+		select {
+		case <-ctx.Done():
+		case <-time.After(d):
+		}
+	})
 }
 
 // appserviceLaunchRetryDelays bounds the retries of a launch that CoreDevice
@@ -1506,9 +1511,12 @@ func isTransientAppserviceLaunchError(err error) bool {
 	return cde.Domain == "com.apple.dt.CoreDeviceError" && cde.Code == 10004
 }
 
-func launchViaAppserviceRetry(conn appserviceLaunchConn, bundleID string, args []interface{}, env map[string]interface{}, delays []time.Duration, sleep func(time.Duration)) (int, error) {
+func launchViaAppserviceRetry(ctx context.Context, id string, conn appserviceLaunchConn, bundleID string, args []interface{}, env map[string]interface{}, delays []time.Duration, sleep func(time.Duration)) (int, error) {
+	if Unattended(ctx) {
+		return 0, ErrOutsideStage
+	}
 	attempt := func() (int, error) {
-		c := command{ctx: context.Background(), action: "launch", operation: "launch"}
+		c := command{ctx, id, "launch", "launch"}
 		p, err := c.authorize()
 		if err != nil {
 			return 0, err

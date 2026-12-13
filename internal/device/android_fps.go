@@ -39,20 +39,29 @@ type androidAdbHook func(ctx context.Context, args ...string) (stdout, stderr []
 // raw adb runner: the OS call is a method on an authorised command.
 var androidAdb androidAdbHook
 
+type adbCommand struct {
+	command
+	cmd            *exec.Cmd
+	stdout, stderr bytes.Buffer
+}
+
+// Resolve adb and assemble its argument vector before observing activity.
+func newAdbCommand(c command, args []string) *adbCommand {
+	a := &adbCommand{command: c, cmd: exec.CommandContext(c.ctx, "adb", args...)}
+	a.cmd.Stdout, a.cmd.Stderr = &a.stdout, &a.stderr
+	a.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	a.cmd.WaitDelay = 2 * time.Second
+	return a
+}
 func (c *adbCommand) send(p *permit) ([]byte, []byte, error) {
 	if err := c.consume(p); err != nil {
 		return nil, nil, err
 	}
 	if androidAdb != nil {
-		return androidAdb(c.ctx, c.args...)
+		return androidAdb(c.ctx, c.cmd.Args[1:]...)
 	}
-	var outBuf, errBuf bytes.Buffer
-	cmd := exec.CommandContext(c.ctx, "adb", c.args...)
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	err := cmd.Run()
-	return outBuf.Bytes(), errBuf.Bytes(), err
+	err := c.cmd.Run()
+	return c.stdout.Bytes(), c.stderr.Bytes(), err
 }
 
 func androidAdbBG(args ...string) (stdout, stderr []byte, err error) {

@@ -871,14 +871,15 @@ func (h *Handler) prepareAppChannel(ctx context.Context, env map[string]string, 
 		*acquired = l
 	}
 	if usbAndroid && (created || !device.Unattended(ctx)) {
-		if err := reverseAppChannel(ctx, deviceID, l.Port); err != nil {
+		reverse, remove := reverseAppChannel, unreverseAppChannel
+		if err := reverse(ctx, deviceID, l.Port); err != nil {
 			// Never fall back to an exposed LAN socket on a failed USB mapping.
 			return nil, fmt.Errorf("appchannel: USB reverse: %w", err)
 		}
 		h.noteReverse(deviceID, l.Port, true)
 		l.SetCleanup(func() {
 			h.noteReverse(deviceID, l.Port, false)
-			_ = unreverseAppChannel(deviceID, l.Port)
+			_ = remove(deviceID, l.Port)
 		})
 	}
 	if env == nil {

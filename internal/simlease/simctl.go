@@ -182,8 +182,9 @@ func simUptimes(ctx context.Context) map[string]time.Duration {
 		err error
 	}
 	done := make(chan result, 1)
+	probe := uptimePS
 	go func() {
-		out, err := uptimePS(ctx)
+		out, err := probe(ctx)
 		done <- result{out, err}
 	}()
 	select {

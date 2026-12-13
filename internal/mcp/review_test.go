@@ -1323,7 +1323,8 @@ func TestRemovingAnOrderDuringChannelSetupDoesNotLaunch(t *testing.T) {
 		<-let
 		return nil
 	}
-	unreverseAppChannel = func(string, int) error { return nil }
+	removed := make(chan struct{})
+	unreverseAppChannel = func(string, int) error { close(removed); return nil }
 	r := w.request()
 	r.When, r.Warn, r.Launch = standing.WhenUsable, nil, true
 	o, err := w.m.Add(r)
@@ -1339,7 +1340,11 @@ func TestRemovingAnOrderDuringChannelSetupDoesNotLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(let)
-	time.Sleep(300 * time.Millisecond)
+	select {
+	case <-removed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled launch did not unwind its USB reverse")
+	}
 	for _, call := range w.calls.all() {
 		if strings.HasPrefix(call, "launch ") {
 			t.Fatalf("a removed order launched its app: %v", w.calls.all())

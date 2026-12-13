@@ -7,9 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/danielpaulus/go-ios/ios"
 	"strings"
 	"time"
+
+	"github.com/danielpaulus/go-ios/ios"
 )
 
 // Usable reports whether a connected device can be driven now: booted
