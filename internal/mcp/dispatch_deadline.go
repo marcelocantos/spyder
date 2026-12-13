@@ -80,7 +80,7 @@ var toolDeadlineByName = func() map[string]func() time.Duration {
 		"notify_when_connected", "notifications", "notification_cancel",
 		"notification_subscribe", "notification_events", "event_publish",
 		"pending_add", "pending", "pending_cancel", "order_add", "orders", "order_remove",
-		"reservations", "runs_list", "runs_show",
+		"reservations", "reservation_queue", "runs_list", "runs_show",
 		"pair_status", "pair_confirm", "pairings", "pairing_revoke",
 		"app_channel_list", "app_channel_diagnose", "agent_status", "idle_halt")
 	add(func() time.Duration { return DeadlineDeviceOp },

@@ -72,7 +72,7 @@ func init() {
 		{"uninstall", "spyder uninstall <device> <bundle-id> [--as OWNER]", runUninstall},
 		{"deploy", "spyder deploy (<device>|--all-physical) <path> [part...] [--bundle-id ID] [--as OWNER]  (an APK takes its OBB files along; refuses stream player — use launch-player)", runDeploy},
 		{"launch-player", "spyder launch-player <device> [--server NAME] [--path PATH] [--as OWNER]", runLaunchPlayer},
-		{"reserve", "spyder reserve (<device>|--on PREDICATE|--selector JSON|--platform PLATFORM [--model FAMILY] [--tag TAG]...) [--as OWNER] [--ttl SECONDS] [--note TEXT]", runReserve},
+		{"reserve", "spyder reserve (<device>|--on PREDICATE|--selector JSON|--platform PLATFORM [--model FAMILY] [--tag TAG]...) [--as OWNER] [--ttl SECONDS] [--note TEXT] [--wait DURATION]", runReserve},
 		{"release", "spyder release <device> [--as OWNER]", runRelease},
 		{"renew", "spyder renew <device> [--as OWNER] [--ttl SECONDS]", runRenew},
 		{"reservations", "spyder reservations [--json]", runReservations},
@@ -1135,7 +1135,7 @@ func runReserve(args []string) {
 	}
 
 	pf, ctx, cancel := setupCommand("reserve", filteredArgs,
-		[]string{"--as", "--ttl", "--note", "--selector", "--on", "--platform", "--model"},
+		[]string{"--as", "--ttl", "--note", "--selector", "--on", "--platform", "--model", "--wait"},
 		nil,
 		clitimeout.DefaultReserve,
 	)
@@ -1218,7 +1218,68 @@ func runReserve(args []string) {
 	if v := pf.flags["--note"]; v != "" {
 		a["note"] = v
 	}
+	if v := pf.flags["--wait"]; v != "" {
+		wait, perr := time.ParseDuration(v)
+		if perr != nil || wait <= 0 {
+			fatalUsage("reserve", fmt.Errorf("--wait: want a positive duration such as 45m, got %q", v))
+		}
+		cancel()
+		reserveWaiting(a, wait, verbose(pf))
+		return
+	}
 	dispatchAndExit(ctx, "reserve", a, false, !verbose(pf))
+}
+
+// reservePollTimeout bounds one reserve call while queued: the daemon
+// holds each call up to 20s.
+const reservePollTimeout = 45 * time.Second
+
+// reserveWaiting queues for a device (first come, first served) and
+// prints the caller's place on stderr whenever it changes, until the
+// reservation is granted or wait runs out.
+func reserveWaiting(a map[string]any, wait time.Duration, loud bool) {
+	a["wait_seconds"] = int(wait.Seconds())
+	last := ""
+	for {
+		ctx, cancel := clitimeout.Context(reservePollTimeout)
+		res, err := postTool(ctx, "reserve", a)
+		cancel()
+		if err != nil {
+			cliexit.Errorf(daemonExitCode(err), "spyder reserve: %v", err)
+		}
+		if res.IsError {
+			renderResult(res, false, false)
+			return
+		}
+		var st struct {
+			Queued   bool   `json:"queued"`
+			Ticket   string `json:"ticket"`
+			Want     string `json:"want"`
+			Position int    `json:"position"`
+			Waiting  int    `json:"waiting"`
+			Estimate *int   `json:"estimated_wait_seconds"`
+			Blocked  string `json:"blocked"`
+		}
+		if json.Unmarshal([]byte(res.firstText()), &st) != nil || !st.Queued {
+			if last != "" {
+				fmt.Fprintln(os.Stderr, "spyder reserve: granted")
+			}
+			renderResult(res, false, !loud)
+			return
+		}
+		a["ticket"] = st.Ticket
+		line := fmt.Sprintf("queued for %s: position %d of %d", st.Want, st.Position, st.Waiting)
+		if st.Estimate != nil {
+			line += fmt.Sprintf(", about %s", (time.Duration(*st.Estimate) * time.Second).Round(time.Minute))
+		}
+		if st.Blocked != "" {
+			line += " (" + st.Blocked + ")"
+		}
+		if line != last {
+			fmt.Fprintln(os.Stderr, "spyder reserve: "+line)
+			last = line
+		}
+	}
 }
 
 func runRelease(args []string) {

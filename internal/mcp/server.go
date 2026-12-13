@@ -209,6 +209,15 @@ type Handler struct {
 	lan    *lanState
 	logcat *logcatBuffers // 🎯T284
 
+	// Stay-awake on lab Android devices (🎯T318) and the reservation
+	// queue. Lazily built; see stayAwake and resvQueue.
+	stayAwakeOnce sync.Once
+	stayAwakeSt   *stayAwakeState
+	leaseHookOnce sync.Once
+	resvQOnce     sync.Once
+	resvQ         *reservations.Queue
+	serveMu       sync.Mutex // one queue Serve at a time
+
 	// reverses are the adb reverse mappings spyder made for app
 	// channels, restored after an adb server restart (🎯T194.5).
 	reverseMu sync.Mutex
@@ -1095,6 +1104,7 @@ func (h *Handler) toolHandlers() map[string]toolFunc {
 		"release":           h.handleRelease,
 		"renew":             h.handleRenew,
 		"reservations":      h.handleReservations,
+		"reservation_queue": h.handleReservationQueue,
 		// --- pigeon player binding (🎯T93.2) ---
 		"pair_player":    h.handlePairPlayer,
 		"pair_status":    h.handlePairStatus,
@@ -1518,7 +1528,7 @@ func allBaseDefinitions() []mcpgo.Tool {
 		),
 
 		mcpgo.NewTool("reserve",
-			mcpgo.WithDescription("Acquire an exclusive reservation on a device so parallel sessions won't interrupt mutating operations (screenshot, launch/terminate). Default TTL is 3600s, max 86400s. Same-owner re-acquires renew in place.\n\nSupply exactly one of device (literal pin) or selector (fuzzy match). The selector is a JSON object with optional fields: platform (required within selector), model_family, os_min, os_max, orientation_capable, tags, attrs. Example: {\"platform\":\"ios\",\"model_family\":\"ipad\"}. The server resolves the selector against live devices and inventory, preferring idle physical devices over sims/emus, and returns a reservation bound to a concrete UUID — the caller never needs to know which device was picked.\n\nAdmission (🎯T194.4): reserve refuses, with an error starting `needs_setup:`, a device whose lock screen is up behind a PIN/pattern/password, a device held for recharge (it reached 10% while falling and is not yet back to 30%), an Android device with no validated network (airplane mode, Wi-Fi off), or a device with no power source below 30%. A renewal by the current holder is never refused; a selector skips refused devices. Pass force=true to reserve anyway."),
+			mcpgo.WithDescription("Acquire an exclusive reservation on a device so parallel sessions won't interrupt mutating operations (screenshot, launch/terminate). Default TTL is 3600s, max 86400s. Same-owner re-acquires renew in place.\n\nSupply exactly one of device (literal pin) or selector (fuzzy match). The selector is a JSON object with optional fields: platform (required within selector), model_family, os_min, os_max, orientation_capable, tags, attrs. Example: {\"platform\":\"ios\",\"model_family\":\"ipad\"}. The server resolves the selector against live devices and inventory, preferring idle physical devices over sims/emus, and returns a reservation bound to a concrete UUID — the caller never needs to know which device was picked.\n\nAdmission (🎯T194.4): reserve refuses, with an error starting `needs_setup:`, a device whose lock screen is up behind a PIN/pattern/password, a device held for recharge (it reached 10% while falling and is not yet back to 30%), an Android device with no validated network (airplane mode, Wi-Fi off), or a device with no power source below 30%. A renewal by the current holder is never refused; a selector skips refused devices. Pass force=true to reserve anyway.\n\nA selector never picks the owner's personal devices (inventory availability personal-daily, or tagged personal); reserve one only by naming it.\n\nQueue: pass wait_seconds to wait for a taken or refused device instead of failing. Waiters are served first come, first served, per device (or per selector): a device that comes free is granted inside spyder to the earliest waiter that accepts it, so polling outside the queue cannot jump it. Each call waits up to 20s, then returns either the reservation (with queued_seconds) or {queued:true, ticket, position, waiting, estimated_wait_seconds, blocked, deadline}; call reserve again with the same owner and that ticket to keep your place. A waiter that does not call for 90s is dropped; a granted device not claimed within 2 minutes passes to the next waiter. `spyder reserve --wait 45m` does the loop for you and prints your place."),
 			mcpgo.WithString("device",
 				mcpgo.Description("Device alias or UUID (literal pin; mutually exclusive with selector)"),
 			),
@@ -1537,6 +1547,12 @@ func allBaseDefinitions() []mcpgo.Tool {
 			),
 			mcpgo.WithBoolean("force",
 				mcpgo.Description("Reserve even when admission would refuse the device (locked, offline, held for recharge, unpowered and low)."),
+			),
+			mcpgo.WithNumber("wait_seconds",
+				mcpgo.Description("Queue for the device when it is taken or refused, for up to this many seconds in all (first come, first served). The call returns within about 20s with the reservation or a ticket and queue position; call again with the ticket."),
+			),
+			mcpgo.WithString("ticket",
+				mcpgo.Description("Queue ticket from an earlier reserve call with wait_seconds; pass it, with the same owner and device or selector, to keep your place."),
 			),
 			mcpgo.WithString("script_path",
 				mcpgo.Description("Run provenance: the .star script this session will drive (library name, bundled:name, or path). Its git commit/branch/dirty state is recorded in the run manifest."),
@@ -1597,6 +1613,10 @@ func allBaseDefinitions() []mcpgo.Tool {
 
 		mcpgo.NewTool("reservations",
 			mcpgo.WithDescription("List all active reservations across all devices. Read-only."),
+		),
+
+		mcpgo.NewTool("reservation_queue",
+			mcpgo.WithDescription("List callers waiting in the reservation queue, in order: owner, what they want, their position among waiters competing for the same devices, what blocks them, and their deadline. Read-only."),
 		),
 
 		mcpgo.NewTool("reservation_status",

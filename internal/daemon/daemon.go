@@ -34,6 +34,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/datalock"
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/goios"
+	"github.com/marcelocantos/spyder/internal/health"
 	"github.com/marcelocantos/spyder/internal/hostguard"
 	"github.com/marcelocantos/spyder/internal/hostwifi"
 	"github.com/marcelocantos/spyder/internal/inventory"
@@ -243,6 +244,11 @@ func Run(ctx context.Context, cfg Config) error {
 		// 🎯T284: large logcat buffers on Android devices, re-applied
 		// after each reboot.
 		go mcpHandler.StartLogcatBuffers(ctx)
+		// 🎯T318: hold stay-awake on lab Android devices, whatever a
+		// run's teardown does, and say who cleared it.
+		mcpHandler.SetStayAwakeNotifier(health.NewMacOSNotifier())
+		mcpHandler.SetStayAwakeStatePath(filepath.Join(paths.Base(), "stay-awake.json"))
+		go mcpHandler.StartStayAwake(ctx)
 		// 🎯T194.5: keep the adb server up and restore app-channel
 		// reverse mappings when something (Unity's exit) kills it.
 		if adb, err := exec.LookPath("adb"); err == nil {
