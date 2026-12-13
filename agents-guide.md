@@ -154,13 +154,20 @@ are classified by format (iOS UDID vs. Android serial) and passed through.
 
 ### Android wireless debugging (🎯T196)
 
-Pair the device with this host once and turn on Wireless debugging on
-the same LAN. Spyder discovers the device's Android TLS connection
-service and reconnects after adb restarts. Use the usual inventory alias
-for state, screenshots, app listings and interactive deploys. A live USB
-connection takes priority. A verified Wi-Fi connection appears with the
-same UUID and `wireless_adb: true` when USB is absent. A device whose
-serial cannot be verified remains visible by its raw transport name.
+Set the inventory entry's `android_serial` to the hardware serial, pair
+wireless debugging with this host, and connect the phone over authorized
+USB once while Spyder is running. Spyder seeds a random key over USB and
+keeps its local copy under ~/.spyder/wireless, separate from the public
+inventory. If Android clears /data/local/tmp or the host loses its key,
+reconnect USB to enroll again.
+
+With Wireless debugging on and the phone on the same LAN, Spyder discovers
+its TLS connection service and reconnects after adb restarts. Every new
+network attachment must report the expected serial and answer a fresh
+challenge using the USB key. Offline and unverified network rows are
+hidden. A live USB connection takes priority. Otherwise the same alias
+and UUID appear with `wireless_adb: true`. Use the alias for state,
+screenshots, app listings and interactive deploys.
 
 Standing orders and pending actions still require USB on Android. adb
 can recycle transport numbers across server restarts between the last

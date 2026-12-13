@@ -4,15 +4,18 @@
 package adbserver
 
 import (
+	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marcelocantos/spyder/internal/inventory"
 )
 
-func TestWirelessDiscoveryReconnect(t *testing.T) {
+func wirelessFixture(t *testing.T) func(string, string) {
 	dir := t.TempDir()
 	t.Setenv("SPYDER_DATA_DIR", dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -24,17 +27,54 @@ func TestWirelessDiscoveryReconnect(t *testing.T) {
 	}
 	write("inventory.json", `[{"alias":"Fold","platform":"android","android_serial":"PHONE"}]`)
 	write("adb", `#!/bin/sh
+echo "$*" >> "$SPYDER_DATA_DIR/log"
 case "$1" in
  mdns) cat "$SPYDER_DATA_DIR/services";;
  devices) cat "$SPYDER_DATA_DIR/devices";;
  connect)
   echo "$2" >> "$SPYDER_DATA_DIR/attempts"
-  echo "$2 device transport_id:3" > "$SPYDER_DATA_DIR/devices";;
- -s|-t) echo PHONE;;
+  case "$2" in 192.168.1.9:*) n=9;; *) n=3;; esac
+  echo "$2 device transport_id:$n" >> "$SPYDER_DATA_DIR/devices";;
+ disconnect)
+  echo "$2" >> "$SPYDER_DATA_DIR/rejected"
+  grep -v "^$2 " "$SPYDER_DATA_DIR/devices" > "$SPYDER_DATA_DIR/tmp"
+  mv "$SPYDER_DATA_DIR/tmp" "$SPYDER_DATA_DIR/devices";;
+ -s|-t)
+  case "$4" in
+   getprop) case "$2" in 8) exec sleep 10;; 6) echo WRONG;; *) echo PHONE;; esac;;
+   umask*) test "$1 $2" = "-s PHONE" || exit 1; cat > "$SPYDER_DATA_DIR/key";;
+   '{ printf '*)
+    test "$2" != 9 || exit 1
+    set -- $4
+    { printf %s "$4" | tr -d ';'; cat "$SPYDER_DATA_DIR/key"; } | shasum -a 256;;
+   *) exit 1;;
+  esac;;
  *) exit 1;;
 esac
 `)
+	inv := inventory.New()
+	for _, row := range ParseTransports("PHONE device transport_id:8\nPHONE offline usb:1 transport_id:1\n192.168.1.2:1234 device usb:2 transport_id:3\n") {
+		if _, err := EnrollUSB(t.Context(), "adb", inv, row); err == nil {
+			t.Fatalf("enrolled %+v", row)
+		}
+	}
+	usb := ParseTransports("PHONE device usb:1 transport_id:1")[0]
+	if _, err := EnrollUSB(t.Context(), "adb", inv, usb); err != nil {
+		t.Fatal(err)
+	}
+	key, err := loadKey("PHONE")
+	raw, _ := os.ReadFile(filepath.Join(dir, "log"))
+	if err != nil || strings.Contains(string(raw), key) {
+		t.Fatal("missing key or exposed in argv")
+	}
+	write("log", "")
 	write("devices", "")
+	return write
+}
+
+func TestWirelessDiscoveryReconnect(t *testing.T) {
+	write := wirelessFixture(t)
+	dir := os.Getenv("SPYDER_DATA_DIR")
 	const valid = "adb-PHONE-xyz _adb-tls-connect._tcp. 192.168.1.2:12345\n"
 	write("services", valid+valid+strings.ReplaceAll(valid, "1.2:", "1.4:")+
 		"adb-PHONE-abc _adb-tls-pairing._tcp. 192.168.1.2:9876\n"+
@@ -49,7 +89,7 @@ esac
 	connect(ctx, "adb", inv, found)
 	write("devices", "") // server lost every attachment
 	connect(ctx, "adb", inv, found)
-	write("devices", "adb-PHONE-xyz._adb-tls-connect._tcp device transport_id:9\n")
+	write("devices", "adb-PHONE-xyz._adb-tls-connect._tcp device transport_id:4\n")
 	connect(ctx, "adb", inv, found)
 	write("devices", "")
 	write("services", strings.ReplaceAll(valid, "12345", "12346"))
@@ -57,5 +97,74 @@ esac
 	attempts, err := os.ReadFile(filepath.Join(dir, "attempts"))
 	if err != nil || string(attempts) != "192.168.1.2:12345\n192.168.1.2:12345\n192.168.1.2:12346\n" {
 		t.Fatalf("connections %q: %v", attempts, err)
+	}
+}
+
+func TestWirelessCopiedSerialCannotSuppressGenuinePhone(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		write := wirelessFixture(t)
+		const fake = "192.168.1.9:12345"
+		const real = "192.168.1.2:12345"
+		if existing {
+			write("devices", fake+" device transport_id:9\n")
+		}
+		connect(t.Context(), "adb", inventory.New(), []service{{"adb-PHONE-xyz", fake}, {"adb-PHONE-xyz", real}})
+		bad, err := os.ReadFile(filepath.Join(os.Getenv("SPYDER_DATA_DIR"), "rejected"))
+		if err != nil || string(bad) != fake+"\n" {
+			t.Fatalf("existing=%t rejected %q %v", existing, bad, err)
+		}
+		if got := strings.Join(Select(t.Context(), "PHONE"), " "); got != "-t 3" {
+			t.Fatalf("real device blocked: %s", got)
+		}
+	}
+}
+
+func TestWirelessProbeIsolationAndCache(t *testing.T) {
+	write := wirelessFixture(t)
+	write("devices", "192.168.1.8:12345 device transport_id:8\n192.168.1.2:12345 device transport_id:3\n")
+	c, server := net.Pipe()
+	done := make(chan struct{})
+	go func() { defer close(done); drain(c, true) }()
+	defer func() { server.Close(); <-done; c.Close() }()
+	change := func() {
+		before := attachments.Load()
+		if _, err := server.Write([]byte("0000")); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(time.Second)
+		for attachments.Load() == before {
+			if time.Now().After(deadline) {
+				t.Fatal("track-devices frame not consumed")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	change()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	for range 2 {
+		if got := strings.Join(Select(ctx, "PHONE"), " "); got != "-t 3" {
+			t.Fatalf("hung sibling blocked %s", got)
+		}
+	}
+	log, _ := os.ReadFile(filepath.Join(os.Getenv("SPYDER_DATA_DIR"), "log"))
+	if strings.Count(string(log), "devices -l") != 1 || strings.Count(string(log), "-t 3 shell getprop") != 1 {
+		t.Fatalf("repeated probes: %s", log)
+	}
+	write("devices", "PHONE device usb:1 transport_id:1\n192.168.1.2:12345 device transport_id:3\n")
+	change()
+	if got := strings.Join(Select(t.Context(), "PHONE"), " "); got != "-s PHONE" {
+		t.Fatal(got)
+	}
+	write("devices", "192.168.1.2:12345 device transport_id:3\n")
+	change()
+	if got := strings.Join(Select(t.Context(), "PHONE"), " "); got != "-t 3" {
+		t.Fatal(got)
+	}
+	server.Close()
+	<-done
+	write("key", "different device on reused number")
+	if got := strings.Join(Select(t.Context(), "PHONE"), " "); got != "-s PHONE" {
+		t.Fatal("reused identity after server exit")
 	}
 }

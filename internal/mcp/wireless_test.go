@@ -6,12 +6,17 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/marcelocantos/spyder/internal/adbserver"
 	"github.com/marcelocantos/spyder/internal/device"
+	"github.com/marcelocantos/spyder/internal/inventory"
+	"github.com/marcelocantos/spyder/internal/standing"
 )
 
 func TestWirelessAliasAndSubmission(t *testing.T) {
@@ -29,7 +34,11 @@ func TestWirelessAliasAndSubmission(t *testing.T) {
 echo "$*" >> "$SPYDER_DATA_DIR/log"
 case "$*" in
  'devices -l') cat "$SPYDER_DATA_DIR/devices";;
- '-t 7 shell getprop ro.serialno') cat "$SPYDER_DATA_DIR/serial";;
+ '-s PHONE shell getprop ro.serialno'|'-t 7 shell getprop ro.serialno') cat "$SPYDER_DATA_DIR/serial";;
+ '-s PHONE shell umask '*) cat > "$SPYDER_DATA_DIR/key";;
+ *' shell { printf '*) set -- $4; { printf %s "$4" | tr -d ';'; cat "$SPYDER_DATA_DIR/key"; } | shasum -a 256;;
+ '-s PHONE shell echo '*boot_completed*) grep -q '^PHONE device' "$SPYDER_DATA_DIR/devices" || exit 1; echo boot_completed=1;;
+ '-t 7 shell echo '*boot_completed*) echo boot_completed=1;;
  '-t 7 shell pm list packages -3') echo package:com.example.wifi;;
  '-s PHONE shell pm list packages -3') grep -q '^PHONE device' "$SPYDER_DATA_DIR/devices" || exit 1; echo package:com.example.usb;;
  '-t 7 shell am force-stop com.example.app') exit 0;;
@@ -42,6 +51,9 @@ esac
 	const mdns = "adb-PHONE-abc._adb-tls-connect._tcp device transport_id:7\n"
 	const usb = "PHONE device usb:1 transport_id:2\n"
 	write("serial", "PHONE")
+	if _, err := adbserver.EnrollUSB(t.Context(), "adb", inventory.New(), adbserver.ParseTransports(usb)[0]); err != nil {
+		t.Fatal(err)
+	}
 	h := NewHandler()
 	h.readUSBCensus = func() ([]byte, error) { return nil, nil }
 	check := func(rows, want string, wireless bool) {
@@ -56,6 +68,7 @@ esac
 			t.Fatalf("list_apps %q: %v", rows, resultText(t, &r))
 		}
 	}
+	check(usb+strings.Replace(wifi, "device", "offline", 1), "com.example.usb", false)
 	check(usb+wifi, "com.example.usb", false)
 	check(wifi+usb, "com.example.usb", false)
 	check("PHONE offline transport_id:2\n"+wifi, "com.example.wifi", true)
@@ -69,6 +82,72 @@ esac
 	if got := h.lanTargets(""); len(got) != 0 {
 		t.Fatalf("wireless device admitted to USB probes: %+v", got)
 	}
+	for name, ready := range map[string]func(context.Context, string, string) (bool, string, error){
+		"pending when usable":               device.Usable,
+		"standing orders and idle installs": device.Reachable,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if ok, _, err := ready(device.WithInteractive(t.Context()), "android", "PHONE"); err != nil || !ok {
+				t.Fatalf("fixture not usable on wifi: %v", err)
+			}
+			if ok, _, err := ready(t.Context(), "android", "PHONE"); err == nil || ok {
+				t.Fatalf("USB absent but ready: %v", err)
+			}
+		})
+	}
+	t.Run("standing watcher returns to waiting after unplug", func(t *testing.T) {
+		write("devices", usb+wifi)
+		args := h.StandingArgs()
+		args.Path = filepath.Join(dir, "orders.json")
+		args.Interval = time.Millisecond
+		args.Ready = device.Reachable
+		waiting := make(chan struct{})
+		first := true
+		args.Wait = func(ctx context.Context, platform, id string) error {
+			if first {
+				first = false
+				return nil
+			}
+			close(waiting)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		args.Resolve = func(context.Context, standing.Order) (standing.Build, error) {
+			if err := os.WriteFile(filepath.Join(dir, "devices"), []byte(wifi), 0600); err != nil {
+				t.Error(err)
+			}
+			return standing.Build{}, errors.New("no build")
+		}
+		m, err := standing.Open(&args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = m.Add(standing.Request{BundleID: "com.example.app", Devices: []standing.DeviceRef{{ID: "PHONE", Platform: "android", Alias: "Fold"}}, Source: standing.Source{Glob: "/b/*.apk"}, T3Thread: "fixture"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		done := make(chan struct{})
+		go func() { defer close(done); m.Run(ctx) }()
+		defer func() { cancel(); <-done }()
+		select {
+		case <-waiting:
+			if st := m.List()[0].Status["Fold"]; st.State != standing.StateWaiting {
+				t.Fatalf("after unplug: %+v", st)
+			}
+		case <-ctx.Done():
+			t.Fatal("standing watcher never returned to USB wait")
+		}
+	})
+	t.Run("automatic power policy", func(t *testing.T) {
+		write("log", "")
+		h.stopTracked("PHONE", nil, "critical", true)
+		_, _ = h.stateForBattery("PHONE")
+		log, _ := os.ReadFile(filepath.Join(dir, "log"))
+		if !strings.Contains(string(log), "-s PHONE shell dumpsys activity") || !strings.Contains(string(log), "-s PHONE shell dumpsys battery") || strings.Contains(string(log), "-t 7") {
+			t.Fatalf("routes: %s", log)
+		}
+	})
 	// Interactive writes use the same selector as reads. An unattended
 	// submission must never use the network even with a valid stage guard.
 	terminate := func(ctx context.Context) error {
@@ -97,6 +176,9 @@ esac
 		if !r.IsError {
 			t.Fatal("wrong serial accepted")
 		}
+		if raw := dispatchJSON(t, h, "list_apps", map[string]any{"device": strings.Fields(row)[0]}); !raw.IsError || !strings.Contains(resultText(t, &raw), "unverified wireless") {
+			t.Fatal("unverified direct endpoint not refused")
+		}
 		if err := terminate(device.WithInteractive(t.Context())); err == nil {
 			t.Fatal("wrong device received mutation")
 		}
@@ -106,7 +188,7 @@ esac
 		}
 		listed := dispatchJSON(t, NewHandler(), "devices", map[string]any{"platform": "android"})
 		var devices []device.Info
-		if err := json.Unmarshal([]byte(resultText(t, &listed)), &devices); err != nil || len(devices) != 1 || devices[0].Alias != "" || devices[0].UUID == "PHONE" {
+		if err := json.Unmarshal([]byte(resultText(t, &listed)), &devices); err != nil || len(devices) != 0 {
 			t.Fatalf("unverified endpoint: %+v %v", devices, err)
 		}
 	}

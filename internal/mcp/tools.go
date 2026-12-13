@@ -541,7 +541,7 @@ func (h *Handler) handleDeviceState(args map[string]any) (*mcpgo.CallToolResult,
 }
 
 func (h *Handler) handleScreenshot(args map[string]any) (*mcpgo.CallToolResult, error) {
-	return h.handleScreenshotContext(context.Background(), args)
+	return h.handleScreenshotContext(device.WithInteractive(context.Background()), args)
 }
 
 func (h *Handler) handleScreenshotContext(ctx context.Context, args map[string]any) (*mcpgo.CallToolResult, error) {
@@ -1656,6 +1656,9 @@ func (h *Handler) resolveAdapter(ref string) (device.Adapter, string, string, er
 		}
 		return h.ios, "ios", id, nil
 	case "android":
+		if entry.AndroidSerial != "" && !inventory.StableAndroidID(entry.AndroidSerial) {
+			return nil, "", "", fmt.Errorf("inventory entry %q uses a wireless address; set its Android hardware serial and connect USB once", ref)
+		}
 		return h.android, "android", entry.AndroidSerial, nil
 	case "desktop":
 		// The executable path is the desktop "device id" (🎯T85).

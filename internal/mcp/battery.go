@@ -182,7 +182,11 @@ func (h *Handler) listMobileDevices() ([]device.Info, error) {
 		if err != nil {
 			slog.Warn("battery: android list failed", "error", err)
 		} else {
-			devices = append(devices, ds...)
+			for _, d := range ds {
+				if !d.WirelessADB {
+					devices = append(devices, d)
+				}
+			}
 		}
 	}
 	if inv != nil {
@@ -202,7 +206,12 @@ func (h *Handler) stateForBattery(id string) (device.State, error) {
 	if err != nil {
 		return device.State{}, err
 	}
-	st, err := adapter.State(resolved)
+	var st device.State
+	if android, ok := adapter.(*device.AndroidAdapter); ok {
+		st, err = android.StateContext(context.Background(), resolved)
+	} else {
+		st, err = adapter.State(resolved)
+	}
 	if err == nil && st.Power != nil {
 		p := *st.Power
 		h.powerMu.Lock()

@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"image/png"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +21,8 @@ import (
 	"github.com/marcelocantos/spyder/internal/adbserver"
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/inventory"
+	"github.com/marcelocantos/spyder/internal/pending"
+	"github.com/marcelocantos/spyder/internal/requester"
 	"github.com/marcelocantos/spyder/internal/usbmuxstub"
 )
 
@@ -67,6 +71,60 @@ func TestWirelessAlias_Live(t *testing.T) {
 	t.Setenv("SPYDER_IDLE_HALT", "off")
 	t.Setenv("SPYDER_IOS_TUNNEL_BINARY", filepath.Join(dir, "no-ios"))
 	t.Setenv("SPYDER_PIGEON_RELAY", "")
+	t.Setenv(requester.ThreadEnv, "")
+	realADB, err := exec.LookPath("adb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	usbRows, err := adbserver.Census(t.Context(), realADB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var usb adbserver.Transport
+	for _, row := range usbRows {
+		if row.Name == serial && row.USB && row.Online {
+			usb = row
+		}
+	}
+	devicePath, err := adbserver.EnrollUSB(t.Context(), realADB, inventory.New(), usb)
+	if devicePath != "" {
+		remove := exec.Command(realADB, "-s", serial, "shell", "rm", "-f", devicePath)
+		remove.Env = os.Environ()
+		defer func() {
+			if err := remove.Run(); err != nil {
+				t.Errorf("remove test marker: %v", err)
+			}
+		}()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Log("USB enrollment verified on reserved ASUS")
+	// Exercise the real daemon, including the race between a successful
+	// wait-for-device on USB and a readiness probe after unplugging. Let
+	// just that first wait see the host server. All other commands see
+	// the private server which has no access to USB devices.
+	if os.Getenv("ADB_SERVER_SOCKET") != "" || os.Getenv("ANDROID_ADB_SERVER_PORT") != "" {
+		t.Fatal("need default USB server")
+	}
+	t.Setenv("TEST_REAL_ADB", realADB)
+	const shim = `#!/bin/sh
+set -eu
+if [ "$*" = "-s $SPYDER_LIVE_WIFI_SERIAL wait-for-device" ]; then
+  if [ ! -f "$SPYDER_DATA_DIR/attached" ]; then
+    env -u ADB_SERVER_SOCKET -u ANDROID_ADB_SERVER_PORT "$TEST_REAL_ADB" "$@"
+    touch "$SPYDER_DATA_DIR/attached"
+    n=0; while [ ! -f "$SPYDER_DATA_DIR/unplugged" ]; do n=$((n+1)); [ "$n" -lt 900 ] || exit 1; sleep 0.1; done
+    exit 0
+  fi
+  touch "$SPYDER_DATA_DIR/waiting-again"
+fi
+exec "$TEST_REAL_ADB" "$@"
+`
+	if err := os.WriteFile(filepath.Join(dir, "adb"), []byte(shim), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("ADB_MDNS_AUTO_CONNECT", "0")
 	t.Setenv("ADB_SERVER_SOCKET", "tcp:127.0.0.1:"+adbPort)
 	t.Setenv("ANDROID_ADB_SERVER_PORT", adbPort)
@@ -111,6 +169,21 @@ func TestWirelessAlias_Live(t *testing.T) {
 	cli("reserve", alias, "--as", owner, "--ttl", "300")
 	defer cli("release", alias, "--as", owner)
 	t.Logf("reserved %s on %s", alias, addr)
+	hook := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("pending action unexpectedly fired") }))
+	defer hook.Close()
+	cli("pending", "add", alias, "--when", "usable", "--check", "is_running", "--bundle-id", "com.android.settings", "--webhook-url", hook.URL, "--ttl", "2m")
+	waitMarker := func(name string) {
+		t.Helper()
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Fatalf("pending action did not reach %s", name)
+	}
+	waitMarker("attached")
 	check := func() {
 		t.Helper()
 		deadline := time.Now().Add(45 * time.Second)
@@ -167,6 +240,16 @@ func TestWirelessAlias_Live(t *testing.T) {
 		t.Logf("%s: one wireless row, battery=%d%% apps=%d screenshot=%v", alias, *state.BatteryLevel, len(apps), img.Bounds().Size())
 	}
 	check()
+	if err := os.WriteFile(filepath.Join(dir, "unplugged"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	waitMarker("waiting-again")
+	var actions []pending.Action
+	if err := json.Unmarshal(cli("pending", "list"), &actions); err != nil || len(actions) != 1 || actions[0].DeviceID != serial || actions[0].State != pending.StateWaiting || actions[0].Attempts != 0 {
+		t.Fatalf("after USB loss: %+v %v", actions, err)
+	}
+	t.Log("pending when=usable returned to wait-for-device with zero attempts after USB loss on verified Wi-Fi")
+	cli("pending", "cancel", actions[0].ID)
 	stop()
 	server()
 	check()

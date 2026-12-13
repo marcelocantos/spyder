@@ -11,6 +11,8 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/grandcat/zeroconf"
@@ -28,7 +30,8 @@ const (
 // store it in the inventory, a reservation, a build ledger or an order.
 type Transport struct {
 	Name, Number, Model string
-	Online              bool
+	Online, USB         bool
+	frame               *attachmentFrame
 }
 
 func ParseTransports(out string) []Transport {
@@ -42,6 +45,8 @@ func ParseTransports(out string) []Transport {
 		for _, field := range f[2:] {
 			k, v, _ := strings.Cut(field, ":")
 			switch k {
+			case "usb":
+				t.USB = v != ""
 			case "model":
 				t.Model = v
 			case "device":
@@ -77,21 +82,66 @@ func run(ctx context.Context, adb string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// Serial asks this attachment, even when an address or service name was
-// verified before. A DNS-SD instance is a hint, never proof of identity.
+// Each track-devices frame (and EOF) retires the entire cache. A slow
+// verification can only populate its original frame. No tracker means no
+// caching, including for CLI callers and unmonitored custom adb servers.
+type attachmentFrame struct {
+	verified sync.Map // Transport -> inventory serial
+	routes   sync.Map // inventory serial -> selected Transport
+}
+
+var attachments atomic.Pointer[attachmentFrame]
+
+// Census captures the generation before reading adb transport numbers.
+func Census(ctx context.Context, adb string) ([]Transport, error) {
+	frame := attachments.Load()
+	raw, err := run(ctx, adb, "devices", "-l")
+	if err != nil {
+		return nil, err
+	}
+	rows := ParseTransports(raw)
+	for i := range rows {
+		rows[i].frame = frame
+	}
+	return rows, nil
+}
+
+// Serial binds a network attachment to a USB-enrolled inventory device.
+// Neither an advertised service name nor ro.serialno alone is evidence.
 func (t Transport) Serial(ctx context.Context, inv *inventory.Store) string {
+	return t.serial(ctx, "adb", inv)
+}
+
+func (t Transport) serial(ctx context.Context, adb string, inv *inventory.Store) string {
 	if !t.Wireless() {
 		return t.Name
 	}
 	if !t.Online || t.Number == "" {
 		return ""
 	}
-	id, err := run(ctx, "adb", "-t", t.Number, "shell", "getprop", "ro.serialno")
+	if t.frame != nil {
+		if t.frame != attachments.Load() {
+			return ""
+		}
+		if id, ok := t.frame.verified.Load(t); ok && known(inv, id.(string)) {
+			return id.(string)
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
+	defer cancel()
+	id, err := run(ctx, adb, "-t", t.Number, "shell", "getprop", "ro.serialno")
 	if err != nil || !known(inv, id) {
 		return ""
 	}
 	if strings.Contains(strings.ToLower(t.Name), "_adb-tls-") && !strings.HasPrefix(t.Name, "adb-"+id+"-") {
 		return ""
+	}
+	key, err := loadKey(id)
+	if err != nil || !prove(ctx, adb, t, key) || (t.frame != nil && t.frame != attachments.Load()) {
+		return ""
+	}
+	if t.frame != nil {
+		t.frame.verified.Store(t, id)
 	}
 	return id
 }
@@ -105,24 +155,27 @@ func known(inv *inventory.Store, id string) bool {
 }
 
 // EndpointID lets an explicitly named wireless attachment share its
-// hardware's reservation and lifecycle gate. Leave unknown addresses raw.
-func EndpointID(ctx context.Context, inv *inventory.Store, ref string) string {
+// hardware's reservation and lifecycle gate. Never fall through to -s
+// with an unverified network address.
+func EndpointID(ctx context.Context, inv *inventory.Store, ref string) (string, error) {
 	if inv == nil || inventory.StableAndroidID(ref) {
-		return ""
+		return "", nil
 	}
 	if _, ok, err := inv.Resolve(ref); ok || err != nil {
-		return ""
+		return "", err
 	}
-	raw, err := run(ctx, "adb", "devices", "-l")
+	rows, err := Census(ctx, "adb")
 	if err != nil {
-		return ""
+		return "", err
 	}
-	for _, t := range ParseTransports(raw) {
+	for _, t := range rows {
 		if t.Name == ref {
-			return t.Serial(ctx, inv)
+			if id := t.Serial(ctx, inv); id != "" {
+				return id, nil
+			}
 		}
 	}
-	return ""
+	return "", fmt.Errorf("unverified wireless adb endpoint %q; connect USB once to enroll the inventory device", ref)
 }
 
 // Select prefers a live USB transport. Only an independently verified
@@ -134,20 +187,49 @@ func Select(ctx context.Context, id string) []string {
 	if !known(inv, id) {
 		return usb
 	}
-	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
-	defer cancel()
-	raw, err := run(ctx, "adb", "devices", "-l")
+	if frame := attachments.Load(); frame != nil {
+		if row, ok := frame.routes.Load(id); ok {
+			return row.(Transport).Selector()
+		}
+	}
+	rows, err := Census(ctx, "adb")
 	if err != nil {
 		return usb
 	}
-	rows := ParseTransports(raw)
 	for _, t := range rows {
 		if t.Online && t.Name == id {
+			if t.frame != nil {
+				t.frame.routes.Store(id, t)
+			}
 			return usb
 		}
 	}
+	// One hung phone must not spend the budget of another.
+	ctx, cancel := context.WithCancel(ctx)
+	var probes sync.WaitGroup
+	defer probes.Wait()
+	defer cancel()
+	results := make(chan Transport, len(rows))
+	pending := 0
 	for _, t := range rows {
-		if t.Wireless() && t.Serial(ctx, inv) == id {
+		if !t.Wireless() || !t.Online {
+			continue
+		}
+		pending++
+		probes.Go(func() {
+			if t.Serial(ctx, inv) == id {
+				results <- t
+			} else {
+				results <- Transport{}
+			}
+		})
+	}
+	for range pending {
+		t := <-results
+		if t.Name != "" && (t.frame == nil || t.frame == attachments.Load()) {
+			if t.frame != nil {
+				t.frame.routes.Store(id, t)
+			}
 			return t.Selector()
 		}
 	}
@@ -209,52 +291,78 @@ func discover(ctx context.Context, adb string) []service {
 	return found
 }
 
-func connect(ctx context.Context, adb string, inv *inventory.Store, found []service) {
-	if len(found) == 0 {
+func reject(ctx context.Context, adb, endpoint string) {
+	if ctx.Err() != nil {
 		return
 	}
-	raw, err := run(ctx, adb, "devices", "-l")
+	_, err := run(ctx, adb, "disconnect", endpoint)
+	slog.Warn("adb: rejected wireless attachment; reconnect USB to enroll", "endpoint", endpoint, "disconnect_error", err)
+}
+
+func connect(ctx context.Context, adb string, inv *inventory.Store, found []service) {
+	candidates := map[string]string{}
+	for _, s := range found {
+		if id := s.candidate(inv); id != "" {
+			candidates[s.address] = id
+			candidates[s.instance+"."+connectService] = id
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	rows, err := Census(ctx, adb)
 	if err != nil {
 		return
 	}
 	seen := map[string]bool{}
-	rows := ParseTransports(raw)
-	for _, t := range rows {
-		if t.Online {
-			seen[strings.TrimSuffix(t.Name, ".")] = true
-		}
-	}
-	ctx, cancel := context.WithTimeout(ctx, discoveryInterval)
-	defer cancel()
 	connected := map[string]bool{}
-	checked := false
-	for _, s := range found {
-		id := s.candidate(inv)
-		if id == "" || seen[s.address] || seen[s.instance+"."+connectService] || ctx.Err() != nil {
+	// Only a proven attachment suppresses an attempt at another address.
+	// Leave unrelated adb clients' connections alone.
+	for _, t := range rows {
+		if !t.Wireless() || !t.Online {
 			continue
 		}
-		// A phone may advertise several addresses. Verify existing
-		// network attachments once before opening another one.
-		if !checked {
-			for _, t := range rows {
-				if t.Wireless() {
-					connected[t.Serial(ctx, inv)] = true
-				}
+		expected := candidates[strings.TrimSuffix(t.Name, ".")]
+		id := t.serial(ctx, adb, inv)
+		if expected != "" && id != expected {
+			if t.frame == nil || t.frame == attachments.Load() {
+				reject(ctx, adb, t.Name)
+				seen[t.Name] = true
 			}
-			checked = true
+			continue
 		}
-		if connected[id] {
+		if id != "" {
+			connected[id] = true
+		}
+	}
+	for _, s := range found {
+		id := s.candidate(inv)
+		if id == "" || connected[id] || seen[s.address] || ctx.Err() != nil {
 			continue
 		}
 		seen[s.address] = true
-		msg, err := run(ctx, adb, "connect", s.address)
-		// adb connect may exit zero on failure. Verify over the connection.
-		got, probeErr := run(ctx, adb, "-s", s.address, "shell", "getprop", "ro.serialno")
-		if err != nil || probeErr != nil || got != id {
-			slog.Warn("adb: wireless connection unverified", "device", id, "endpoint", s.address, "result", msg, "error", err, "probe", probeErr)
+		if _, err := loadKey(id); err != nil {
+			slog.Debug("adb: connect USB once to enroll wireless device", "device", id)
 			continue
 		}
-		connected[id] = true
+		// adb connect can exit zero on failure. Re-read the transport
+		// number and authenticate this attachment, not just its address.
+		_, err := run(ctx, adb, "connect", s.address)
+		if err == nil {
+			// Connecting can itself race the track-devices frame. Do
+			// not reuse an earlier proof or publish into a stale cache.
+			raw, _ := run(ctx, adb, "devices", "-l")
+			for _, t := range ParseTransports(raw) {
+				if t.Name == s.address && t.serial(ctx, adb, inv) == id {
+					connected[id] = true
+					break
+				}
+			}
+		}
+		if !connected[id] {
+			reject(ctx, adb, s.address)
+			continue
+		}
 		slog.Info("adb: wireless device connected", "device", id, "endpoint", s.address)
 	}
 }
@@ -266,8 +374,10 @@ func WatchWireless(ctx context.Context, adb string) {
 	inv := inventory.New()
 	tick := time.NewTicker(discoveryInterval)
 	defer tick.Stop()
+	var enrolled map[Transport]bool
 	for ctx.Err() == nil {
 		if len(inv.Entries()) > 0 {
+			enrolled = enrollAttached(ctx, adb, inv, enrolled)
 			connect(ctx, adb, inv, discover(ctx, adb))
 		}
 		select {

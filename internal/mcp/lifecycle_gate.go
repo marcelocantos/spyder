@@ -119,7 +119,11 @@ func (h *Handler) withLifecycle(ctx context.Context, name string, args map[strin
 	// Normalise before reservation checks, including non-lifecycle verbs.
 	// Registration still requires an explicit, stable inventory reference.
 	if ref != "" && name != "pending_add" && name != "order_add" {
-		if serial := adbserver.EndpointID(ctx, h.inventory, ref); serial != "" {
+		serial, err := adbserver.EndpointID(ctx, h.inventory, ref)
+		if err != nil {
+			return toolErr("%v", err)
+		}
+		if serial != "" {
 			args = maps.Clone(args)
 			ref = serial
 			args["device"] = ref

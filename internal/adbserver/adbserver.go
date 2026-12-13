@@ -22,6 +22,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -90,7 +91,7 @@ func (s *Supervisor) Run(ctx context.Context) {
 			backoff = retryMin
 			first = false
 			// Blocks until the server goes away or ctx ends.
-			drain(conn)
+			drain(conn, s.addr == DefaultAddr && os.Getenv("ADB_SERVER_SOCKET") == "" && os.Getenv("ANDROID_ADB_SERVER_PORT") == "")
 			_ = conn.Close()
 			if ctx.Err() != nil {
 				return
@@ -177,7 +178,10 @@ func (s *Supervisor) track(ctx context.Context) (net.Conn, error) {
 	return conn, nil
 }
 
-func drain(conn net.Conn) {
+func drain(conn net.Conn, cache bool) {
+	if cache {
+		defer attachments.Store(nil)
+	}
 	r := bufio.NewReader(conn)
 	header := make([]byte, 4)
 	for {
@@ -187,6 +191,9 @@ func drain(conn net.Conn) {
 		n, err := strconv.ParseUint(string(header), 16, 16)
 		if err != nil {
 			return
+		}
+		if cache {
+			attachments.Store(&attachmentFrame{})
 		}
 		if _, err := io.CopyN(io.Discard, r, int64(n)); err != nil {
 			return

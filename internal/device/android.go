@@ -53,7 +53,7 @@ func (a *AndroidAdapter) List() ([]Info, error) {
 	if _, err := exec.LookPath("adb"); err != nil {
 		return nil, nil // adb not installed → treat as "no Android devices"
 	}
-	out, err := exec.Command("adb", "devices", "-l").Output()
+	rows, err := adbserver.Census(context.Background(), "adb")
 	if err != nil {
 		return nil, fmt.Errorf("adb devices: %w", err)
 	}
@@ -62,10 +62,10 @@ func (a *AndroidAdapter) List() ([]Info, error) {
 	// A working wireless route beats an offline USB row, but never live USB.
 	chosen := map[string]adbserver.Transport{}
 	var ids []string
-	for _, t := range adbserver.ParseTransports(string(out)) {
+	for _, t := range rows {
 		id := t.Serial(context.Background(), inv)
 		if id == "" {
-			id = t.Name // show unverified endpoints under their raw names
+			continue // never publish an unverified or stale network address
 		}
 		old, ok := chosen[id]
 		if !ok {
@@ -107,12 +107,18 @@ func getprop(t adbserver.Transport, key string) string {
 // `dumpsys activity activities`. Results are cached per-device for
 // stateTTL (shared with the iOS adapter).
 func (a *AndroidAdapter) State(id string) (State, error) {
+	return a.StateContext(manualRequest(), id)
+}
+
+// StateContext keeps automatic battery samples on their own route.
+// A cached interactive reading may have come from wireless debugging.
+func (a *AndroidAdapter) StateContext(ctx context.Context, id string) (State, error) {
 	if id == "" {
 		return State{}, errors.New("device identifier is empty")
 	}
 
 	a.mu.Lock()
-	if c, ok := a.cache[id]; ok && time.Since(c.at) < stateTTL {
+	if c, ok := a.cache[id]; ok && interactive(ctx) && time.Since(c.at) < stateTTL {
 		s := c.state
 		a.mu.Unlock()
 		return s, nil
@@ -126,7 +132,7 @@ func (a *AndroidAdapter) State(id string) (State, error) {
 	var state State
 	var power Power
 
-	battOut, battStderr, battErr := androidAdbBG("-s", id, "shell", "dumpsys", "battery")
+	battOut, battStderr, battErr := adbProbe(ctx, "-s", id, "shell", "dumpsys", "battery")
 	combined := string(battStderr) + " " + string(battOut)
 	if isAndroidDeviceNotConnected(combined) {
 		return State{}, fmt.Errorf("device not connected: %s", id)
@@ -144,7 +150,7 @@ func (a *AndroidAdapter) State(id string) (State, error) {
 		power = androidPowerFromBattery(parsed.Extra)
 	}
 
-	if out, stderr, err := androidAdbBG("-s", id, "shell", androidPowerScript); err != nil && len(out) == 0 {
+	if out, stderr, err := adbProbe(ctx, "-s", id, "shell", androidPowerScript); err != nil && len(out) == 0 {
 		state.Notes = append(state.Notes, fmt.Sprintf("lock and screen state unavailable: %s", truncate(string(stderr), 160)))
 	} else {
 		parseAndroidPowerLock(string(out), &power)
@@ -152,7 +158,7 @@ func (a *AndroidAdapter) State(id string) (State, error) {
 	power.Classify()
 	state.Power = &power
 
-	if fg, err := androidForegroundApp(id); err != nil {
+	if fg, err := androidForegroundApp(ctx, id); err != nil {
 		state.Notes = append(state.Notes, fmt.Sprintf("foreground app unavailable: %v", err))
 	} else {
 		state.ForegroundApp = fg
@@ -161,14 +167,16 @@ func (a *AndroidAdapter) State(id string) (State, error) {
 	// A foldable reports its posture and displays (🎯T296). Devices
 	// without the device_state service, or with no fold states, add
 	// nothing.
-	if pst, err := a.Posture(context.Background(), id); err == nil && pst.Foldable {
+	if pst, err := a.Posture(ctx, id); err == nil && pst.Foldable {
 		state.Posture = &pst
 	}
 
 	state.Notes = append(state.Notes, "thermal state not yet wired on Android")
 
 	a.mu.Lock()
-	a.cache[id] = cachedState{state: state, at: time.Now()}
+	if interactive(ctx) {
+		a.cache[id] = cachedState{state: state, at: time.Now()}
+	}
 	a.mu.Unlock()
 
 	return state, nil
@@ -238,8 +246,8 @@ func parseBatteryScalar(v string) any {
 // parsed from `dumpsys activity activities`.
 var fgActivityRE = regexp.MustCompile(`ActivityRecord\{[^}]*\s([a-zA-Z0-9_.]+)/[^}]+\}`)
 
-func androidForegroundApp(id string) (string, error) {
-	out, stderr, err := androidAdbBG("-s", id, "shell", "dumpsys", "activity", "activities")
+func androidForegroundApp(ctx context.Context, id string) (string, error) {
+	out, stderr, err := adbProbe(ctx, "-s", id, "shell", "dumpsys", "activity", "activities")
 	if err != nil {
 		return "", fmt.Errorf("%s", truncate(string(stderr), 120))
 	}
@@ -643,7 +651,7 @@ func androidLogcatCrashes(id string, since time.Time, processFilter string) ([]C
 		// adb logcat -T accepts "MM-DD HH:MM:SS.mmm" or a Unix timestamp.
 		args = append(args, "-T", since.Format("01-02 15:04:05.000"))
 	}
-	out, stderr, err := readAdb(context.Background(), args...)
+	out, stderr, err := readAdb(manualRequest(), args...)
 	combined := string(stderr) + " " + string(out)
 	if isAndroidDeviceNotConnected(combined) {
 		return nil, fmt.Errorf("device not connected: %s", id)
@@ -741,7 +749,7 @@ func (a *AndroidAdapter) StartRecording(id, dest string) (func() error, int, err
 	// Remove stale recording from a previous interrupted session.
 	_, _, _ = mutatingAdb(manualRequest(), "recording cleanup", "-s", id, "shell", "rm", "-f", androidDeviceRecordPath)
 
-	cmd := exec.Command("adb", append(adbserver.Select(context.Background(), id), "shell", "screenrecord",
+	cmd := exec.Command("adb", append(androidSelector(manualRequest(), id), "shell", "screenrecord",
 		"--bit-rate", "4000000",
 		androidDeviceRecordPath,
 	)...)
@@ -916,7 +924,7 @@ func (a *AndroidAdapter) UninstallApp(id, bundleID string) error {
 // AppPID returns the process id of a running app via `adb shell pidof <pkg>`.
 // Returns an error if the app is not running or pidof output is empty.
 func (a *AndroidAdapter) AppPID(id, bundleID string) (int, error) {
-	return a.AppPIDContext(context.Background(), id, bundleID)
+	return a.AppPIDContext(manualRequest(), id, bundleID)
 }
 
 func (a *AndroidAdapter) AppPIDContext(ctx context.Context, id, bundleID string) (int, error) {
@@ -1136,7 +1144,7 @@ func (a *AndroidAdapter) LogRange(id string, filter LogFilter, since, until time
 		return nil, fmt.Errorf("adb not found: %w", err)
 	}
 
-	args := append(adbserver.Select(context.Background(), id), "logcat", "--format=threadtime", "-d")
+	args := append(androidSelector(manualRequest(), id), "logcat", "--format=threadtime", "-d")
 	if !since.IsZero() {
 		// -t accepts "MM-DD HH:MM:SS.mmm" format.
 		args = append(args, "-t", since.Format("01-02 15:04:05.000"))
@@ -1191,7 +1199,7 @@ func (a *AndroidAdapter) LogStream(ctx context.Context, id string, filter LogFil
 		return fmt.Errorf("adb not found: %w", err)
 	}
 
-	args := append(adbserver.Select(ctx, id), "logcat", "--format=threadtime")
+	args := append(androidSelector(ctx, id), "logcat", "--format=threadtime")
 	if filter.Tag != "" {
 		args = append(args, filter.Tag+":V", "*:S")
 	}
@@ -1265,7 +1273,7 @@ func reapLogcat(cmd *exec.Cmd) {
 // writes the PNG to stdout, which we return unchanged; on a device with
 // several displays it captures the active display by id.
 func (a *AndroidAdapter) Screenshot(id string) ([]byte, error) {
-	return a.ScreenshotContext(context.Background(), id)
+	return a.ScreenshotContext(manualRequest(), id)
 }
 
 func (a *AndroidAdapter) ScreenshotContext(ctx context.Context, id string) ([]byte, error) {

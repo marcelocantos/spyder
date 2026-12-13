@@ -47,13 +47,22 @@ type adbCommand struct {
 	stdout, stderr bytes.Buffer
 }
 
+// Probes and actions share the request's route. A read is not evidence
+// of user intent: it may be the readiness check for a later USB write.
+func androidSelector(ctx context.Context, id string) []string {
+	if interactive(ctx) {
+		return adbserver.Select(ctx, id)
+	}
+	return []string{"-s", id}
+}
+
 // Resolve adb and assemble its argument vector before observing activity.
 func newAdbCommand(c command, args []string) *adbCommand {
 	// Keep the policy, reservation and ledger keyed by hardware serial.
 	// Only the final interactive adb selector changes. Unattended work
 	// must never follow a network address or a recyclable transport id.
-	if len(args) >= 3 && args[0] == "-s" && !Unattended(c.ctx) && (c.operation == "probe" || interactive(c.ctx)) {
-		args = append(adbserver.Select(c.ctx, args[1]), args[2:]...)
+	if len(args) >= 3 && args[0] == "-s" {
+		args = append(androidSelector(c.ctx, args[1]), args[2:]...)
 	}
 	a := &adbCommand{command: c, cmd: exec.CommandContext(c.ctx, "adb", args...)}
 	a.cmd.Stdout, a.cmd.Stderr = &a.stdout, &a.stderr
@@ -73,7 +82,7 @@ func (c *adbCommand) send(p *permit) ([]byte, []byte, error) {
 }
 
 func androidAdbBG(args ...string) (stdout, stderr []byte, err error) {
-	return adbProbe(context.Background(), args...)
+	return adbProbe(manualRequest(), args...)
 }
 
 // SetAndroidAdbForTest replaces adb invocation for the duration of a test.
