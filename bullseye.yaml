@@ -6620,14 +6620,39 @@ targets:
     discovered: 2026-12-14
   T326:
     name: Spyder reports the installed app build and recognises verified out-of-band Android updates without reinstalling
-    status: identified
+    status: achieved
     value: 0.0
     cost: 0.0
+    attestation: Local branch installed-evidence at 8fd2a6a0. CV 3163 passed make bullseye on a clean tree and TestInstalledVersion_Live on a new private Android emulator. The CLI identified the out-of-band replacement despite the prior ledger. The order reconciled SHA-256 while PID 2606 survived with zero installs or reports. Its separate report stage failed on two intermittent tests and missing Opus. CV 3167 passed all five enabled report suites with pinned Opus and -p=4, including guarded Wi-Fi, mismatch, failure hold, cancellation, OBB and concurrent-write regressions. Optional live tiers were off. No physical Android or iOS verification.
     acceptance:
     - A live query reports device evidence separately from recorded history, including absence and unavailability.
     - An exact independent APK match reconciles stale order and ledger without an install, launch or install notification. A newer device version is protected. Ambiguous evidence never certifies an artifact.
     - Identity, route, lease, cancellation and audio protections remain in force. A disposable Android lab exercise checks the owner path.
-    context: The Fold received a newer APK over Wi-Fi outside its standing order. Stale records led to a needless request to plug it in.
+    context: |-
+      The Fold received a newer APK over Wi-Fi outside its standing order. Stale records led to a needless request to plug it in.
+
+      Achieved 2026-12-14: Local branch installed-evidence at 8fd2a6a0. CV 3163 passed make bullseye on a clean tree and TestInstalledVersion_Live on a new private Android emulator. The CLI identified the out-of-band replacement despite the prior ledger. The order reconciled SHA-256 while PID 2606 survived with zero installs or reports. Its separate report stage failed on two intermittent tests and missing Opus. CV 3167 passed all five enabled report suites with pinned Opus and -p=4, including guarded Wi-Fi, mismatch, failure hold, cancellation, OBB and concurrent-write regressions. Optional live tiers were off. No physical Android or iOS verification.
+    origin: manual
+    discovered: 2026-12-14
+    achieved: 2026-12-14
+  T328:
+    name: The dashboard bandwidth test waits for a registered relay server before attaching its player
+    status: identified
+    value: 0.0
+    cost: 0.0
+    acceptance:
+    - Repeated runs of the real browser bandwidth test under load reach player attachment after the server appears in the catalogue, and still check live throughput and layout.
+    context: 'CV 3163 on 8fd2a6a0: TestDashboard_StreamBandwidthInRealBrowser at dashboard_bandwidth_browser_test.go:53 got a 404 before the server-connected log. HandleServerSideband accepts the WebSocket before publishing r.servers[name]. The player dials immediately. CV 3167 passed the same test unchanged.'
+    origin: manual
+    discovered: 2026-12-14
+  T329:
+    name: The Android screenshot cancellation test reliably exercises a started, hung adb command under host load
+    status: identified
+    value: 0.0
+    cost: 0.0
+    acceptance:
+    - The test proves the stub was reached and the hung command was cancelled and reaped. Repeated loaded runs still check another device responds and no daemon restart occurs.
+    context: 'CV 3163 on 8fd2a6a0: TestDispatch_AndroidHungScreencap_NoSelfRestart returned the expected timeout after 83ms, then timed out at android_adb_deadline_test.go:101 waiting for the adb hook. Check whether the deadline can elapse before that hook runs. CV 3167 passed unchanged with -p=4.'
     origin: manual
     discovered: 2026-12-14
   T33:
