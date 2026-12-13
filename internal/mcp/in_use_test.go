@@ -30,6 +30,36 @@ type activityAdapter struct {
 	act     device.Activity
 	err     error
 	stopped []string
+	// sounding is what AudioInUse says of each package; a package not
+	// listed is silent. audioErr fails the probe.
+	sounding map[string]string
+	audioErr error
+}
+
+func (a *activityAdapter) AudioInUse(_ context.Context, _ string, packages []string) ([]device.AudioUse, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.audioErr != nil {
+		return nil, a.audioErr
+	}
+	var uses []device.AudioUse
+	for _, p := range packages {
+		kind := a.sounding[p]
+		if kind == "" {
+			kind = device.AudioSilent
+		}
+		uses = append(uses, device.AudioUse{Package: p, Kind: kind, Source: device.AudioFromApp, Detail: "stub says " + kind})
+	}
+	return uses, nil
+}
+
+func (a *activityAdapter) sound(pkg, kind string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.sounding == nil {
+		a.sounding = map[string]string{}
+	}
+	a.sounding[pkg] = kind
 }
 
 func (a *activityAdapter) Activity(context.Context, string) (device.Activity, error) {

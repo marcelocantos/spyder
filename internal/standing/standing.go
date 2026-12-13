@@ -55,6 +55,17 @@ const (
 // locked or booting. A variable so tests can shorten it.
 var readyPoll = 3 * time.Second
 
+// DefaultStarveAfter is how long an order may stay deferred on a device
+// before spyder says so in a report: a session that never ends (an app
+// stuck recording, a lease nobody releases) would otherwise hold every
+// update back in silence. The report changes nothing: spyder never
+// installs over confirmed audio use or a lease by itself.
+const DefaultStarveAfter = 2 * time.Hour
+
+// ReportStarved is the State of the Report sent when an order has been
+// deferred on a device for StarveAfter. It is not a status state.
+const ReportStarved = "starved"
+
 // retryGap is the least time between two install attempts of the same
 // build on the same device, so a device that bounces does not turn a
 // failing install into a loop.
@@ -129,6 +140,10 @@ type Status struct {
 	Error       string     `json:"error,omitempty"`
 	Reported    bool       `json:"reported,omitempty"`
 	ReportError string     `json:"report_error,omitempty"`
+	// DeferredSince is when the order's current run of deferrals on the
+	// device began; StarveReported says the run has been reported.
+	DeferredSince  *time.Time `json:"deferred_since,omitempty"`
+	StarveReported bool       `json:"starve_reported,omitempty"`
 }
 
 // Order is one standing order as listed. It omits the webhook URL, a
@@ -268,6 +283,8 @@ type Report struct {
 	Output     string
 	Error      string
 	WebhookURL string
+	// DeferredSince is, for ReportStarved, when the deferrals began.
+	DeferredSince time.Time
 }
 
 // Args wires a Manager to the daemon.
@@ -305,6 +322,8 @@ type Args struct {
 	Report func(ctx context.Context, r Report) error
 	// Interval overrides DefaultInterval (tests).
 	Interval time.Duration
+	// StarveAfter overrides DefaultStarveAfter (tests).
+	StarveAfter time.Duration
 }
 
 type Manager struct {
@@ -334,6 +353,9 @@ func Open(args *Args) (*Manager, error) {
 	m := &Manager{args: *args, records: map[string]record{}, loops: map[string]context.CancelFunc{}, changed: make(chan struct{}), inflight: map[string]context.CancelFunc{}}
 	if m.args.Interval <= 0 {
 		m.args.Interval = DefaultInterval
+	}
+	if m.args.StarveAfter <= 0 {
+		m.args.StarveAfter = DefaultStarveAfter
 	}
 	b, err := os.ReadFile(args.Path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -860,11 +882,6 @@ func (m *Manager) assess(ctx context.Context, o Order, d DeviceRef, build Build)
 	if !install {
 		return "", &Skip{State: StateUpToDate, Reason: why}
 	}
-	if m.args.Sounding != nil {
-		if sound := m.args.Sounding(ctx, d, o.BundleID); sound != "" {
-			return "", Deferred("waiting until the owner stops talking or listening (" + sound + "); " + why)
-		}
-	}
 	if o.When != WhenUsable && m.args.Idle != nil {
 		ok, reason, err := m.args.Idle(ctx, d, o.BundleID)
 		switch {
@@ -876,6 +893,13 @@ func (m *Manager) assess(ctx context.Context, o Order, d DeviceRef, build Build)
 	}
 	if !m.active(o) {
 		return "", ErrRemoved
+	}
+	// Last: nothing slow comes between this answer and the install it
+	// permits.
+	if m.args.Sounding != nil {
+		if sound := m.args.Sounding(ctx, d, o.BundleID); sound != "" {
+			return "", Deferred("waiting until the owner stops talking or listening (" + sound + "); " + why)
+		}
 	}
 	return why, nil
 }
@@ -962,6 +986,9 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 		case ctx.Err() != nil, errors.Is(err, ErrRemoved):
 		case errors.As(err, &skip):
 			m.setStatus(o.ID, d, Status{State: skip.State, Detail: skip.Reason, Build: build.Path})
+			if skip.State == StateDeferred {
+				m.reportStarving(ctx, o, d, build, skip.Reason)
+			}
 		default:
 			return false
 		}
@@ -1035,6 +1062,31 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 	if !quiet {
 		m.deliver(ctx, o.ID, d, rep)
 	}
+}
+
+// reportStarving reports, once per run of deferrals, an order that has
+// been deferred on the device for StarveAfter, with what holds it back.
+// It installs nothing: what it reports is for the owner to judge.
+func (m *Manager) reportStarving(ctx context.Context, o Order, d DeviceRef, build Build, reason string) {
+	m.mu.Lock()
+	r, ok := m.records[o.ID]
+	if !ok {
+		m.mu.Unlock()
+		return
+	}
+	st := r.Status[d.Alias]
+	if st.State != StateDeferred || st.DeferredSince == nil || st.StarveReported || time.Since(*st.DeferredSince) < m.args.StarveAfter {
+		m.mu.Unlock()
+		return
+	}
+	since := *st.DeferredSince
+	st.StarveReported = true
+	r.Status[d.Alias] = st
+	m.records[o.ID] = r
+	m.persistLocked()
+	m.mu.Unlock()
+	slog.Warn("standing order: deferred for a long time", "order", o.ID, "device", d.Alias, "since", since, "reason", reason)
+	m.deliver(ctx, o.ID, d, Report{Order: o, Device: d, Build: build, State: ReportStarved, Error: truncate(reason), DeferredSince: since})
 }
 
 // deliver reports an outcome with retries and records whether it got there.
@@ -1122,6 +1174,14 @@ func (m *Manager) setStatus(id string, d DeviceRef, st Status) {
 	}
 	if st.State != StateFailed && st.State != StateInstalled {
 		st.Reported, st.ReportError = old.Reported, old.ReportError
+	}
+	// A run of deferrals keeps the time it began; anything else ends it.
+	if st.State == StateDeferred {
+		st.DeferredSince, st.StarveReported = old.DeferredSince, old.StarveReported
+		if old.State != StateDeferred || st.DeferredSince == nil {
+			now := time.Now()
+			st.DeferredSince, st.StarveReported = &now, false
+		}
 	}
 	event := st.State == StateInstalled || st.State == StateFailed || st.State == StateInstall
 	now := time.Now()

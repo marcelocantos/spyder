@@ -1211,8 +1211,14 @@ func TestAndroidInstallPreparationIsCancellableAndTheSubmissionIsOneOperation(t 
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if after := calls[prepared:]; len(after) != 1 || after[0] != "-s SERIAL install -r /x.apk" {
-		t.Fatalf("the submission issued %v, want the install alone", after)
+	// The build was transferred in the preparation, before the last
+	// guard; the submission is the install of that staged copy alone.
+	pushed := false
+	for _, c := range calls[:prepared] {
+		pushed = pushed || strings.HasPrefix(c, "-s SERIAL push /x.apk /data/local/tmp/spyder-")
+	}
+	if after := calls[prepared:]; !pushed || len(after) != 1 || !strings.HasPrefix(after[0], "-s SERIAL shell pm install -r /data/local/tmp/spyder-") {
+		t.Fatalf("prepared %v, then submitted %v; want the transfer before the last check and the install alone after it", calls[:prepared], after)
 	}
 }
 

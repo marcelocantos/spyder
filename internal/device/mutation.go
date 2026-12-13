@@ -142,6 +142,21 @@ func (c *command) consume(p *permit) error {
 	return c.ctx.Err()
 }
 
+// refusedBeforeSending says that err is a command's refusal by the stage
+// rule or by the policy's guard, so the command never reached the device.
+func refusedBeforeSending(ctx context.Context, err error) bool {
+	if errors.Is(err, ErrOutsideStage) {
+		return true
+	}
+	p := currentPolicy(ctx)
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.refused != nil && errors.Is(err, p.refused)
+}
+
 type Staged struct {
 	commit  func(context.Context) error
 	cleanup func()
@@ -228,7 +243,7 @@ func mutatingAdb(ctx context.Context, what string, args ...string) ([]byte, []by
 		if !Unattended(ctx) {
 			action = "install"
 		}
-	case "install", "OBB directory", "OBB push", "stale OBB removal":
+	case "install", "APK staging", "staged APK removal", "OBB directory", "OBB push", "stale OBB removal":
 		action = "install"
 	case "port reverse", "permission grant", "launch":
 		action = "launch"
@@ -253,7 +268,15 @@ func matchesWrite(what string, args []string) bool {
 	prefix := func(p ...string) bool { return len(args) >= len(p) && slices.Equal(args[:len(p)], p) }
 	switch what {
 	case "install":
-		return len(args) == 3 && prefix("install", "-r")
+		if len(args) != 2 || args[0] != "shell" {
+			return false
+		}
+		staging, _, _ := strings.Cut(strings.TrimPrefix(args[1], "pm install -r "), ";")
+		return stagingAPKRE.MatchString(staging) && args[1] == pmInstallScript(staging)
+	case "APK staging":
+		return len(args) == 3 && prefix("push") && stagingAPKRE.MatchString(args[2])
+	case "staged APK removal":
+		return len(args) == 4 && prefix("shell", "rm", "-f") && stagingAPKRE.MatchString(args[3])
 	case "OBB directory":
 		return len(args) == 4 && prefix("shell", "mkdir", "-p")
 	case "OBB push":
@@ -320,7 +343,7 @@ func allowedProbe(a []string) bool {
 	}
 	last := a[len(a)-1]
 	switch a[1] {
-	case androidForegroundScript + "; " + androidActivityScript, androidUsableScript, `echo "boot_completed=$(getprop sys.boot_completed)"`:
+	case androidForegroundScript + "; " + androidActivityScript, androidUsableScript, androidAudioScript, `echo "boot_completed=$(getprop sys.boot_completed)"`:
 		return len(a) == 2
 	case "ls":
 		return len(a) == 3 && strings.HasPrefix(last, "/sdcard/Android/obb/") && validPackageName(strings.TrimPrefix(last, "/sdcard/Android/obb/"))
@@ -347,6 +370,16 @@ func allowedProbe(a []string) bool {
 	}
 	if pkg, _, ok := strings.Cut(strings.TrimPrefix(last, "pidof "), " "); ok && validPackageName(pkg) && last == "pidof "+pkg+" >/dev/null && echo RUNNING || echo NOT_RUNNING" {
 		return true
+	}
+	// The audio probes (AudioInUse): an app's BusyFile and its audio
+	// app-op and uid, each for one package named in full.
+	if rest, ok := strings.CutPrefix(last, "cat /sdcard/Android/data/"); ok {
+		pkg, _, _ := strings.Cut(rest, "/")
+		return validPackageName(pkg) && last == androidBusyScript(pkg)
+	}
+	if rest, ok := strings.CutPrefix(last, "cmd appops get "); ok {
+		pkg, _, _ := strings.Cut(rest, " ")
+		return validPackageName(pkg) && last == androidAppAudioScript(pkg)
 	}
 	if _, tail, ok := strings.Cut(last, "pm list packages "); ok {
 		pkg, _, _ := strings.Cut(tail, " ")

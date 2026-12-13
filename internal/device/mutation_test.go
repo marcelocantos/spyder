@@ -245,7 +245,9 @@ func TestSubmissionBoundaries(t *testing.T) {
 		action, op string
 		run        func(context.Context) error
 	}{
-		{"install", "install", func(ctx context.Context) error {
+		// The build's transfer is the install's first change: refused
+		// there, nothing reaches the device, not even a cleanup.
+		{"install", "APK staging", func(ctx context.Context) error {
 			s, err := NewAndroidAdapter().StageInstall(ctx, id, "demo.apk")
 			if err != nil {
 				return err

@@ -6,6 +6,7 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -82,47 +83,78 @@ func (h *Handler) appInUse(ctx context.Context, adapter device.Adapter, id, bund
 	return ""
 }
 
-// audioBlocker says which owner app is recording or playing on the
-// device, or "": the order's own apps (bundles) and every app a standing
-// order keeps on that device, which is how spyder knows the owner's apps.
-// Replacing one cuts off a dictation or a reply being heard, and the owner
-// may be doing that with the screen off (an install killed a dictation on
-// the Fold, 2026-12-13). A device that cannot say (iOS) is not held; one
-// whose answer fails holds the install, which the next check retries.
+// audioBlocker says why replacing an owner app now could cut off the
+// owner, or "": one of them is recording or playing, or spyder cannot
+// tell. The owner's apps are the order's own (bundles) and every app a
+// standing order keeps on that device. Replacing one mid-dictation or
+// mid-reply cuts the owner off, and they may be doing that with the
+// screen off (an install killed a dictation on the Fold, 2026-12-13).
+//
+// Unknown means wait, never install: a probe that fails, an app whose
+// state cannot be read, and a platform that cannot say all hold the
+// install until a later check can tell. One exception, on iOS, where an
+// app that keeps no BusyFile leaves nothing to read: the install goes
+// ahead while the device is idle by spyder's idle rule (locked).
+//
+// Callers ask it last, after every other check, so that nothing slow
+// comes between it and the change it permits.
 func (h *Handler) audioBlocker(ctx context.Context, t deviceTarget, bundles []string) string {
 	adapter, err := h.adapterFor(t)
 	if err != nil {
-		return ""
+		return "cannot tell whether an owner app is recording or playing: " + err.Error()
 	}
-	p, ok := adapter.(device.AudioProber)
-	if !ok {
-		return ""
+	var owner []string
+	add := func(b string) {
+		if b != "" && !slices.Contains(owner, b) {
+			owner = append(owner, b)
+		}
 	}
-	owner := map[string]bool{}
 	for _, b := range bundles {
-		owner[b] = true
+		add(b)
 	}
 	if h.standing != nil {
 		for _, o := range h.standing.List() {
 			for _, d := range o.Devices {
 				if d.ID == t.ID {
-					owner[o.BundleID] = true
+					add(o.BundleID)
 				}
 			}
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, activityTimeout)
-	defer cancel()
-	uses, err := p.AudioInUse(ctx, t.ID)
-	if err != nil {
-		return "cannot tell whether an owner app is recording or playing: " + err.Error()
+	if len(owner) == 0 {
+		return ""
 	}
-	for _, u := range uses {
-		if owner[u.Package] {
-			return u.Package + " is " + u.Kind + " audio (the owner may be talking or listening)"
+	var uses []device.AudioUse
+	if p, ok := adapter.(device.AudioProber); ok {
+		pctx, cancel := context.WithTimeout(ctx, activityTimeout)
+		uses, err = p.AudioInUse(pctx, t.ID, owner)
+		cancel()
+		if err != nil {
+			return "cannot tell whether an owner app is recording or playing: " + err.Error()
+		}
+	} else {
+		for _, b := range owner {
+			uses = append(uses, device.AudioUse{Package: b, Kind: device.AudioUnknown, Detail: "this platform cannot say"})
 		}
 	}
-	return ""
+	var unknown []string
+	for _, u := range uses {
+		switch {
+		case u.Busy():
+			return u.Package + " is " + u.Kind + " audio: " + u.Detail + "; the owner may be talking or listening"
+		case u.Kind != device.AudioSilent:
+			unknown = append(unknown, u.Package+": "+u.Detail)
+		}
+	}
+	if len(unknown) == 0 {
+		return ""
+	}
+	if t.Platform == "ios" {
+		if act, err := h.activityOf(ctx, adapter, t.ID); err == nil && !act.InUse() {
+			return ""
+		}
+	}
+	return "cannot tell whether an owner app is recording or playing (" + strings.Join(unknown, "; ") + ")"
 }
 
 // deviceTarget is the hardware an action is pinned to: the platform and
@@ -162,7 +194,20 @@ func (h *Handler) adapterFor(t deviceTarget) (device.Adapter, error) {
 // positive evidence: when the device cannot say what is in front or when
 // it was last touched, someone may be reading the app, so the install
 // waits.
+//
+// Whether an owner app is recording or playing (audioBlocker) is asked
+// last, once everything else says the install may go ahead.
 func (h *Handler) installBlocker(ctx context.Context, t deviceTarget, bundles []string) (string, error) {
+	why, err := h.presenceBlocker(ctx, t, bundles)
+	if why != "" || err != nil {
+		return why, err
+	}
+	return h.audioBlocker(ctx, t, bundles), nil
+}
+
+// presenceBlocker is installBlocker without the audio check: the lease,
+// and the owner at the screen.
+func (h *Handler) presenceBlocker(ctx context.Context, t deviceTarget, bundles []string) (string, error) {
 	if h.reservations != nil {
 		for _, r := range h.reservations.List() {
 			if h.deviceIDForRef(r.Device) == t.ID && !strings.HasPrefix(r.Owner, spyderOwnerPrefix) {
@@ -173,10 +218,6 @@ func (h *Handler) installBlocker(ctx context.Context, t deviceTarget, bundles []
 	adapter, err := h.adapterFor(t)
 	if err != nil {
 		return "", err
-	}
-	// Before the screen: a dictation goes on with the screen off.
-	if why := h.audioBlocker(ctx, t, bundles); why != "" {
-		return why, nil
 	}
 	act, err := h.activityOf(ctx, adapter, t.ID)
 	if err != nil {
