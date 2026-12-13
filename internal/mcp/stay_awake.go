@@ -591,26 +591,35 @@ func (h *Handler) stayAwakeStatusFor(serial string) *stayawake.Status {
 // applied, tears down its player forward, stops the apps it left
 // running, and resets stay-awake to the device's own value. Only then
 // does it end the settling hold and hand the device on. It returns notes
-// for the release text (cleanup that failed). It is safe to call more
-// than once; only the first call for a settling hold does the work.
-func (h *Handler) settleDevice(r reservations.Reservation) []string {
+// for the release text (cleanup that failed).
+//
+// Settling is keyed to the lease that ended, as the store recorded it on
+// the settling hold (EndedOwner), never to whoever asked: a duplicate
+// release, or a release racing an expiry, cannot run the cleanup as the
+// wrong owner and skip the real holder's recording and network profile.
+// It is idempotent: only the first call for a settling hold does the
+// work, and it ends only that hold (by its generation).
+func (h *Handler) settleDevice(dev string) []string {
 	if h.reservations == nil {
 		return nil
 	}
 	s := h.stayAwake()
+	key := h.canonicalDevice(dev)
 	s.mu.Lock()
-	m := s.settling[r.Device]
+	m := s.settling[key]
 	if m == nil {
 		m = &sync.Mutex{}
-		s.settling[r.Device] = m
+		s.settling[key] = m
 	}
 	active := s.active
 	s.mu.Unlock()
 	m.Lock()
 	defer m.Unlock()
-	if cur, ok := h.reservations.Get(r.Device); !ok || !cur.IsSettling() {
+	hold, ok := h.reservations.Get(dev)
+	if !ok || !hold.IsSettling() {
 		return nil // already settled (or never settling)
 	}
+	r := reservations.Reservation{Device: hold.Device, Owner: hold.EndedOwner}
 	var notes []string
 	canonical := h.canonicalDevice(r.Device)
 	id := h.deviceIDForRef(r.Device)
@@ -656,7 +665,7 @@ func (h *Handler) settleDevice(r reservations.Reservation) []string {
 		h.stayAwakeReset(ctx, id)
 		cancel()
 	}
-	h.reservations.Settled(r.Device)
+	h.reservations.Settled(r.Device, hold.Gen)
 	return notes
 }
 
@@ -676,7 +685,7 @@ func (h *Handler) installLeaseHooks() {
 			case "released", "expired":
 				if !r.IsSettling() {
 					h.resvQueue().NoteHold(r.Device, time.Since(r.CreatedAt))
-					go h.settleDevice(r)
+					go h.settleDevice(r.Device)
 				}
 			case "settled":
 				go h.serveQueue()

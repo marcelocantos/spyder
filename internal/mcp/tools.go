@@ -1420,8 +1420,11 @@ func (h *Handler) handleRelease(args map[string]any) (*mcpgo.CallToolResult, err
 		return toolErr("%v", err)
 	}
 	var notes []string
-	if len(leftRunning) == 0 {
-		notes = h.settleDevice(reservations.Reservation{Device: canonical, Owner: owner})
+	// Wait for settling only when this release ended this owner's lease;
+	// a duplicate release finds the hold of an earlier one and leaves its
+	// cleanup to it.
+	if hold, ok := h.reservations.Get(dev); ok && hold.IsSettling() && hold.EndedOwner == owner && len(leftRunning) == 0 {
+		notes = h.settleDevice(dev)
 	}
 
 	// Close the matching run, if any. Best-effort.

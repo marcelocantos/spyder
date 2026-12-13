@@ -442,3 +442,43 @@ func TestReserveQueue_SelectorTicketIsCanonical(t *testing.T) {
 		}
 	}
 }
+
+// A duplicate release while the device settles cannot run the cleanup as
+// the wrong owner: settling is keyed to the lease that ended, as the
+// store recorded it, so the real holder's network profile is cleared
+// however the cleanup is reached, and only once.
+func TestSettle_DuplicateReleaseKeyedToOriginalLease(t *testing.T) {
+	var cleared []string
+	ios := &stubAdapter{clearNetwork: func(id string) error { cleared = append(cleared, id); return nil }}
+	h, s := newHandlerWithReservations(t, ios, nil)
+	if _, err := s.Acquire("iPad", "A", time.Hour, ""); err != nil {
+		t.Fatal(err)
+	}
+	h.mu.Lock()
+	h.networkByDevice["iPad"] = appliedNetwork{owner: "A"}
+	h.mu.Unlock()
+	// A's lease ends with nobody settling it yet (no hooks: the
+	// observer's settle has not run).
+	s.EnableSettling(time.Minute)
+	if err := s.Release("iPad", "A"); err != nil {
+		t.Fatal(err)
+	}
+	// A duplicate release by someone else finds the hold and must not
+	// settle it as itself.
+	text, isErr, _ := queueCall(h, "release", map[string]any{"device": "iPad", "owner": "B"})
+	if isErr {
+		t.Fatalf("duplicate release refused: %s", text)
+	}
+	if r, ok := s.Get("iPad"); !ok || !r.IsSettling() || r.EndedOwner != "A" {
+		t.Fatalf("hold lost or rekeyed: %+v", r)
+	}
+	// However settle is reached, it cleans up after A.
+	h.settleDevice("iPad")
+	h.settleDevice("iPad") // idempotent
+	if len(cleared) != 1 {
+		t.Fatalf("A's network profile cleared %d times, want once", len(cleared))
+	}
+	if _, ok := s.Get("iPad"); ok {
+		t.Fatal("not handed on after settling")
+	}
+}

@@ -79,19 +79,36 @@ func (s Selector) String() string {
 	return "{" + strings.Join(parts, ", ") + "}"
 }
 
-// Canonical is String with tags sorted (attrs are always sorted), so two
-// selectors that match the same devices print the same: it identifies a
-// selector, as a reservation-queue place does.
-func (s Selector) Canonical() string {
+// Normalize is the selector in the form the matcher compares: platform,
+// model family and tags lower-cased (they match case-insensitively),
+// tags sorted and de-duplicated (a set), OS bounds in canonical version
+// form (leading zeros per segment and trailing ".0" segments dropped, as
+// compareVersion treats them). Attrs match exactly and are kept as they
+// are. matchCandidate matches on Normalize(sel), and Canonical prints it,
+// so a selector's identity cannot drift from what it matches.
+func Normalize(s Selector) Selector {
 	c := s
+	c.Platform = strings.ToLower(s.Platform)
+	c.ModelFamily = strings.ToLower(s.ModelFamily)
 	c.Tags = slices.Clone(s.Tags)
 	for i := range c.Tags {
 		c.Tags[i] = strings.ToLower(c.Tags[i])
 	}
 	slices.Sort(c.Tags)
 	c.Tags = slices.Compact(c.Tags)
-	return c.String()
+	if c.OSMin != "" {
+		c.OSMin = canonicalVersion(c.OSMin)
+	}
+	if c.OSMax != "" {
+		c.OSMax = canonicalVersion(c.OSMax)
+	}
+	return c
 }
+
+// Canonical prints Normalize(s): two selectors that match the same
+// devices print the same, so it identifies a selector (as a
+// reservation-queue place does).
+func (s Selector) Canonical() string { return Normalize(s).String() }
 
 // Candidate pairs a live device.Info with its inventory.Entry (if any).
 // Physical devices found via the adapters are combined with their
@@ -230,6 +247,7 @@ func Resolve(sel Selector, candidates []Candidate, pool PoolResolver) (device.In
 // selector predicates, or (false, failedPredicate) for the first
 // predicate that fails. failedPredicate is a human-readable description.
 func matchCandidate(sel Selector, c Candidate) (bool, string) {
+	sel = Normalize(sel)
 	// Platform.
 	if !strings.EqualFold(c.Info.Platform, sel.Platform) {
 		return false, "platform=" + sel.Platform
@@ -324,29 +342,15 @@ func countPredicates(sel Selector) int {
 // Trailing ".0" segments are treated as absent (so "1.0" == "1" and
 // "34.0" == "34"). Returns -1, 0, or 1.
 func compareVersion(a, b string) int {
-	aParts := trimTrailingZeros(strings.Split(a, "."))
-	bParts := trimTrailingZeros(strings.Split(b, "."))
-	maxLen := len(aParts)
-	if len(bParts) > maxLen {
-		maxLen = len(bParts)
-	}
-	for i := range maxLen {
-		var av, bv string
+	aParts := versionSegments(a)
+	bParts := versionSegments(b)
+	for i := range max(len(aParts), len(bParts)) {
+		av, bv := "0", "0"
 		if i < len(aParts) {
-			av = strings.TrimLeft(aParts[i], "0")
-			if av == "" {
-				av = "0"
-			}
-		} else {
-			av = "0"
+			av = aParts[i]
 		}
 		if i < len(bParts) {
-			bv = strings.TrimLeft(bParts[i], "0")
-			if bv == "" {
-				bv = "0"
-			}
-		} else {
-			bv = "0"
+			bv = bParts[i]
 		}
 		if len(av) != len(bv) {
 			if len(av) < len(bv) {
@@ -364,7 +368,25 @@ func compareVersion(a, b string) int {
 	return 0
 }
 
-// trimTrailingZeros removes trailing "0" segments from a version parts slice.
+// versionSegments splits a version into the segments compareVersion
+// compares: leading zeros stripped ("0" kept), trailing zero segments
+// dropped.
+func versionSegments(v string) []string {
+	parts := trimTrailingZeros(strings.Split(v, "."))
+	out := make([]string, len(parts))
+	for i, p := range parts {
+		p = strings.TrimLeft(p, "0")
+		if p == "" {
+			p = "0"
+		}
+		out[i] = p
+	}
+	return out
+}
+
+// canonicalVersion is v in the form compareVersion sees it.
+func canonicalVersion(v string) string { return strings.Join(versionSegments(v), ".") }
+
 func trimTrailingZeros(parts []string) []string {
 	i := len(parts)
 	for i > 1 {

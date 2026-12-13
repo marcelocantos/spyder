@@ -38,11 +38,11 @@ func TestQueueServesInOrder(t *testing.T) {
 				return ""
 			}
 			return "held"
-		}, func(w Waiter, key string) bool {
+		}, func(w Waiter, key string) (uint64, bool) {
 			order = append(order, w.Owner)
 			free = false
-			return true
-		}, func(Waiter, string) {})
+			return 1, true
+		}, func(Waiter, string, uint64) {})
 	}
 	for range 3 {
 		serve() // device comes free: the head gets it
@@ -72,7 +72,7 @@ func TestQueueSelectorAndPromises(t *testing.T) {
 			return ""
 		}
 		return "held"
-	}, func(w Waiter, k string) bool { got[w.Owner] = k; return true }, func(Waiter, string) {})
+	}, func(w Waiter, k string) (uint64, bool) { got[w.Owner] = k; return 1, true }, func(Waiter, string, uint64) {})
 	if got["pin"] != "A23" || got["any"] != "S21" {
 		t.Fatalf("grants %v", got)
 	}
@@ -160,7 +160,12 @@ func TestStoreSettling(t *testing.T) {
 	if err := s.Release("A23", "a"); err != nil {
 		t.Fatalf("a second release by the old holder: %v", err)
 	}
-	s.Settled("A23")
+	r, _ := s.Get("A23")
+	s.Settled("A23", r.Gen+1) // another hold's number: no effect
+	if _, err := s.Acquire("A23", "b", time.Hour, ""); !IsConflict(err) {
+		t.Fatalf("a Settled for another hold ended this one: %v", err)
+	}
+	s.Settled("A23", r.Gen)
 	if _, err := s.Acquire("A23", "b", time.Hour, ""); err != nil {
 		t.Fatalf("not handed over after Settled: %v", err)
 	}
@@ -212,19 +217,70 @@ func TestQueueGrantPublishIsAtomicWithLeave(t *testing.T) {
 	w := q.Join("gone", "device A23", true, "", time.Hour, time.Hour, []string{"A23"})
 	var undone []string
 	q.Serve(func(Waiter, string) string { return "" },
-		func(w Waiter, key string) bool {
+		func(w Waiter, key string) (uint64, bool) {
 			q.Leave(w.Ticket) // the caller goes away mid-grant
-			return true
+			return 1, true
 		},
-		func(w Waiter, key string) { undone = append(undone, key) })
+		func(w Waiter, key string, _ uint64) { undone = append(undone, key) })
 	if len(undone) != 1 || undone[0] != "A23" {
 		t.Fatalf("grant to a departed waiter not undone: %v", undone)
 	}
 
 	w = q.Join("late", "device A23", true, "", time.Hour, time.Hour, []string{"A23"})
-	q.Serve(func(Waiter, string) string { return "" }, func(Waiter, string) bool { return true }, func(Waiter, string) {})
+	q.Serve(func(Waiter, string) string { return "" }, func(Waiter, string) (uint64, bool) { return 7, true }, func(Waiter, string, uint64) {})
 	left, ok := q.Leave(w.Ticket)
-	if !ok || left.Granted != "A23" {
+	if !ok || left.Granted != "A23" || left.GrantGen != 7 {
 		t.Fatalf("Leave did not report the grant: %+v", left)
+	}
+}
+
+// The queue's undo gives back exactly the claim it took: when the owner
+// renewed the lease in between (a plain reserve by the same owner), the
+// renewal is a different generation and survives.
+func TestReleaseExactSparesARenewal(t *testing.T) {
+	s, _ := New("")
+	claim, err := s.Acquire("A23", "w", time.Minute, "claim")
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewed, err := s.Acquire("A23", "w", time.Hour, "own reserve")
+	if err != nil || renewed.Gen == claim.Gen {
+		t.Fatalf("renewal kept the claim's generation: %+v %v", renewed, err)
+	}
+	if s.ReleaseExact("A23", "w", claim.Gen) {
+		t.Fatal("undo released the owner's renewal")
+	}
+	if r, ok := s.Get("A23"); !ok || r.Gen != renewed.Gen {
+		t.Fatalf("renewal gone: %+v", r)
+	}
+	if !s.ReleaseExact("A23", "w", renewed.Gen) {
+		t.Fatal("exact release of the current lease failed")
+	}
+}
+
+// Forced interleaving: the queue takes a claim for a waiter, the owner
+// renews it with its own reserve, then the waiter leaves before the
+// grant is published. Serve's undo gives back only the claim; the
+// owner's renewal survives.
+func TestServeUndoSparesSameOwnerRenewal(t *testing.T) {
+	s, _ := New("")
+	q := s.Queue()
+	w := q.Join("w", "device A23", true, "", time.Hour, time.Hour, []string{"A23"})
+	q.Serve(func(Waiter, string) string { return "" },
+		func(w Waiter, key string) (uint64, bool) {
+			r, err := s.Acquire(key, w.Owner, time.Minute, "claim")
+			if err != nil {
+				return 0, false
+			}
+			if _, err := s.Acquire(key, w.Owner, time.Hour, "own reserve"); err != nil { // renewal
+				t.Fatal(err)
+			}
+			q.Leave(w.Ticket)
+			return r.Gen, true
+		},
+		func(w Waiter, key string, gen uint64) { s.ReleaseExact(key, w.Owner, gen) })
+	_ = w
+	if r, ok := s.Get("A23"); !ok || r.Owner != "w" || r.Note != "own reserve" {
+		t.Fatalf("the owner's renewal was released by the undo: %+v %v", r, ok)
 	}
 }

@@ -1067,7 +1067,7 @@ func (h *Handler) pendingLease(ctx context.Context, a pending.Action, owner stri
 	leave := func() {
 		if w, ok := q.Find(owner, want); ok {
 			if left, ok := q.Leave(w.Ticket); ok && left.Granted != "" && left.Granted != key {
-				_ = h.reservations.Release(left.Granted, owner)
+				h.reservations.ReleaseExact(left.Granted, owner, left.GrantGen)
 			}
 		}
 	}

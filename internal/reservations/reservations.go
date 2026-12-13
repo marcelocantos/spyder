@@ -42,6 +42,14 @@ type Reservation struct {
 	// not restore its stay-awake setting while this lease lasts, and
 	// restores it when the lease ends (🎯T318).
 	AllowSleep bool `json:"allow_sleep,omitempty"`
+	// Gen changes on every acquisition and renewal. A caller that took a
+	// lease on someone's behalf releases exactly that lease with
+	// ReleaseExact, never a renewal made since.
+	Gen uint64 `json:"gen,omitempty"`
+	// EndedOwner and EndedGen, on a settling hold, name the lease whose
+	// end it is cleaning up after.
+	EndedOwner string `json:"ended_owner,omitempty"`
+	EndedGen   uint64 `json:"ended_gen,omitempty"`
 }
 
 // SettlingOwner holds a device between one lease ending and the next
@@ -73,6 +81,8 @@ type Store struct {
 	hostHold *Reservation
 	// queue orders waiters; Acquire refuses a caller that would jump it.
 	queue *Queue
+	// gen numbers acquisitions and renewals (Reservation.Gen).
+	gen uint64
 	// settleTTL, when set, turns a lease that ends into a settling hold
 	// of at most this long; Settled ends it. Zero hands over at once.
 	settleTTL time.Duration
@@ -227,6 +237,8 @@ func (s *Store) AcquireWith(device, owner string, ttl time.Duration, note string
 			existing.Note = note
 		}
 		existing.AllowSleep = allowSleep
+		s.gen++
+		existing.Gen = s.gen
 		s.state[key] = existing
 		_ = s.saveLocked()
 		s.changedLocked("renewed", existing)
@@ -237,6 +249,7 @@ func (s *Store) AcquireWith(device, owner string, ttl time.Duration, note string
 	if head, n := s.queue.ahead(key, owner); n > 0 {
 		return Reservation{}, &Conflict{Queued: true, Device: key, Waiting: n, Head: head}
 	}
+	s.gen++
 	r := Reservation{
 		Device:     key,
 		Owner:      owner,
@@ -244,6 +257,7 @@ func (s *Store) AcquireWith(device, owner string, ttl time.Duration, note string
 		Note:       note,
 		CreatedAt:  now,
 		AllowSleep: allowSleep,
+		Gen:        s.gen,
 	}
 	s.state[key] = r
 	_ = s.saveLocked()
@@ -265,14 +279,15 @@ func (s *Store) EnableSettling(ttl time.Duration) {
 	s.mu.Unlock()
 }
 
-// Settled ends device's settling hold, handing it to whoever is next.
-// It is a no-op when the device is not settling.
-func (s *Store) Settled(device string) {
+// Settled ends device's settling hold numbered gen, handing the device
+// to whoever is next. It is a no-op when the device is not settling, or
+// is settling after a different lease (that hold has its own cleanup).
+func (s *Store) Settled(device string, gen uint64) {
 	key := s.canonical(device)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r, ok := s.state[key]
-	if !ok || !r.IsSettling() {
+	if !ok || !r.IsSettling() || r.Gen != gen {
 		return
 	}
 	delete(s.state, key)
@@ -307,12 +322,16 @@ func (s *Store) endLocked(key string, r Reservation, kind string) {
 		s.changedLocked("settled", r)
 		slog.Warn("reservation settling timed out; handing over", "device", key)
 	case s.settleTTL > 0:
+		s.gen++
 		s.state[key] = Reservation{
-			Device:    key,
-			Owner:     SettlingOwner,
-			ExpiresAt: now.Add(s.settleTTL),
-			Note:      kind + " by " + r.Owner,
-			CreatedAt: now,
+			Device:     key,
+			Owner:      SettlingOwner,
+			ExpiresAt:  now.Add(s.settleTTL),
+			Note:       kind + " by " + r.Owner,
+			CreatedAt:  now,
+			Gen:        s.gen,
+			EndedOwner: r.Owner,
+			EndedGen:   r.Gen,
 		}
 		s.changedLocked(kind, r)
 	default:
@@ -352,6 +371,23 @@ func (s *Store) Release(device, owner string) error {
 	return nil
 }
 
+// ReleaseExact releases owner's lease on device only if it is still the
+// lease numbered gen: a claim the queue took for a waiter is given back,
+// but a renewal the owner made since is left alone. It reports whether
+// it released anything.
+func (s *Store) ReleaseExact(device, owner string, gen uint64) bool {
+	key := s.canonical(device)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	existing, ok := s.liveLocked(key)
+	if !ok || existing.Owner != owner || existing.Gen != gen {
+		return false
+	}
+	s.endLocked(key, existing, "released")
+	slog.Info("reservation released (exact)", "device", key, "owner", owner, "gen", gen)
+	return true
+}
+
 // Renew extends the TTL on an existing reservation. Only the owner
 // may renew. Returns a Conflict if another owner holds it.
 func (s *Store) Renew(device, owner string, ttl time.Duration) (Reservation, error) {
@@ -375,6 +411,8 @@ func (s *Store) Renew(device, owner string, ttl time.Duration) (Reservation, err
 		return Reservation{}, &Conflict{Reservation: existing}
 	}
 	existing.ExpiresAt = s.now().Add(ttl)
+	s.gen++
+	existing.Gen = s.gen
 	s.state[key] = existing
 	_ = s.saveLocked()
 	s.changedLocked("renewed", existing)
@@ -453,6 +491,7 @@ func (s *Store) load() error {
 		if now.Before(r.ExpiresAt) {
 			s.state[r.Device] = r
 		}
+		s.gen = max(s.gen, r.Gen)
 	}
 	return nil
 }
