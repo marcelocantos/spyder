@@ -61,6 +61,7 @@ func (h *Handler) StandingArgs() standing.Args {
 	return standing.Args{
 		Resolve: h.resolveStandingBuild,
 		Probe:   h.probeStanding,
+		Match:   h.matchStanding,
 		Last:    h.lastInstalled,
 		Busy:    h.standingBusy,
 		Idle:    h.standingIdle,
@@ -81,7 +82,7 @@ func (h *Handler) standingIdle(ctx context.Context, d standing.DeviceRef, bundle
 
 func (h *Handler) lastInstalled(d standing.DeviceRef, bundleID string) (standing.Ledger, bool) {
 	e, ok := h.ledger.last(d.ID, bundleID)
-	return standing.Ledger{Fingerprint: e.Fingerprint, BuiltAt: e.BuiltAt, Incomplete: e.Incomplete}, ok
+	return standing.Ledger{Fingerprint: e.Fingerprint, BuiltAt: e.BuiltAt, Incomplete: e.Incomplete, VerifiedSHA256: e.VerifiedSHA256, InstalledAt: e.InstalledAt}, ok
 }
 
 // --- finding the latest build ------------------------------------------
@@ -148,7 +149,7 @@ func (h *Handler) probeStanding(ctx context.Context, d standing.DeviceRef, bundl
 	switch d.Platform {
 	case "android":
 		st, err := device.AndroidPackageState(ctx, d.ID, bundleID)
-		return standing.Installed{Present: st.Present, VersionCode: st.VersionCode, UpdatedAt: st.UpdatedAt}, err
+		return installedPackage(st), err
 	case "ios":
 		if h.ios == nil {
 			return standing.Installed{}, errors.New("iOS adapter unavailable")
@@ -161,14 +162,7 @@ func (h *Handler) probeStanding(ctx context.Context, d standing.DeviceRef, bundl
 			_, installed, err := h.ios.ResolveExecutable(d.ID, bundleID)
 			return standing.Installed{Present: installed}, err
 		}
-		v, err := p.AppVersion(ctx, d.ID, bundleID)
-		switch {
-		case errors.Is(err, device.ErrAppNotInstalled):
-			return standing.Installed{}, nil
-		case err != nil:
-			return standing.Installed{}, err
-		}
-		return standing.Installed{Present: true, VersionCode: v.Build}, nil
+		return installedIOS(ctx, p, d.ID, bundleID)
 	}
 	return standing.Installed{}, fmt.Errorf("unsupported platform %q", d.Platform)
 }
@@ -485,7 +479,7 @@ func (h *Handler) handleOrderRemove(args map[string]any) (*mcpgo.CallToolResult,
 func standingDefinitions() []mcpgo.Tool {
 	return []mcpgo.Tool{
 		mcpgo.NewTool("order_add",
-			mcpgo.WithDescription("Register a standing order (🎯T315): keep app `bundle_id` at its latest build on exactly the named `devices`. Spyder checks it whenever one of those devices becomes usable (connected, authorised, booted, unlocked) and every 30 s while it stays usable, so a build an agent just made reaches the device with no pending action and no plug-in. The latest build is the newest match of `glob` by build time, and it installs only when the device is older: both platforms compare versions first (Android versionCode, iOS CFBundleVersion), then Android compares the build's age against the device's own install time and iOS against the build spyder last installed there. It never downgrades (with no record and no comparable version it does not install, and says so), installs each build once, re-checks the device, the build and the owner's presence under the device's gate immediately before replacing the app, installs only while the owner is away (when=idle, the Android default; iOS orders must say when=usable), and a failed install is reported to `t3_thread` / `webhook_url` and retried when the device next connects. Devices are named explicitly, never by platform or pattern: a device not listed is never touched. One order covers one platform and one app per device; an active pending action that installs the same app on the device goes first. Survives daemon restarts; list with `orders`, remove with `order_remove`."),
+			mcpgo.WithDescription("Register a standing order (🎯T315): keep app `bundle_id` at its latest build on exactly the named `devices`. Spyder checks it whenever one of those devices becomes usable (connected, authorised, booted, unlocked) and every 30 s while it stays usable, so a build an agent just made reaches the device with no pending action and no plug-in. The latest build is the newest match of `glob` by build time, and it installs only when the device is older: both platforms compare versions first (Android versionCode, iOS CFBundleVersion), then Android checks for an exact single-APK SHA-256 match before comparing build age against the device's install time and iOS against the build spyder last installed there. It never downgrades (with no record and no comparable version it does not install, and says so), installs each build once, re-checks the device, the build and the owner's presence under the device's gate immediately before replacing the app, installs only while the owner is away (when=idle, the Android default; iOS orders must say when=usable), and a failed install is reported to `t3_thread` / `webhook_url` and retried when the device next connects. Devices are named explicitly, never by platform or pattern: a device not listed is never touched. One order covers one platform and one app per device; an active pending action that installs the same app on the device goes first. Survives daemon restarts; list with `orders`, remove with `order_remove`."),
 			mcpgo.WithString("bundle_id", mcpgo.Required(), mcpgo.Description("App bundle id / Android package")),
 			mcpgo.WithArray("devices", mcpgo.Required(), mcpgo.Description("Inventory aliases of the devices to keep updated; the complete list"), mcpgo.Items(map[string]any{"type": "string"})),
 			mcpgo.WithString("glob", mcpgo.Description("Absolute pattern for the build (.apk or .app); `*` matches within one path segment. The newest match by build time wins")),
@@ -498,7 +492,7 @@ func standingDefinitions() []mcpgo.Tool {
 			mcpgo.WithString("name", mcpgo.Description("Short label used in reports")),
 			mcpgo.WithString("t3_thread", mcpgo.Description("T3 thread id to report installs and failures to")),
 			mcpgo.WithString("webhook_url", mcpgo.Description("Webhook to POST outcomes to (HTTPS, or loopback HTTP); never listed back"))),
-		mcpgo.NewTool("orders", mcpgo.WithDescription("List standing orders with, per device, what the last check found: waiting for the device, blocked (why), up to date, deferred to a pending action, installing, installed, failed (with the error) or no build found; plus when it was last checked (checked_at advances on every check, about every 30 s, so a stale time means a stuck order), the build considered, installs so far and whether the report was delivered.")),
+		mcpgo.NewTool("orders", mcpgo.WithDescription("List standing orders with, per device, what the last check found: waiting for the device, blocked (why), up to date, deferred to a pending action, installing, installed, failed (with the error) or no build found; plus observed device evidence when available, when it was last checked (checked_at advances on every check, about every 30 s, so a stale time means a stuck order), the build considered, installs so far and whether the report was delivered.")),
 		mcpgo.NewTool("order_remove", mcpgo.WithDescription("Remove a standing order. What it already installed stays installed."),
 			mcpgo.WithString("id", mcpgo.Required(), mcpgo.Description("Standing order id"))),
 	}

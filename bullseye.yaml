@@ -6618,6 +6618,18 @@ targets:
     - install
     origin: manual
     discovered: 2026-12-14
+  T326:
+    name: Spyder reports the installed app build and recognises verified out-of-band Android updates without reinstalling
+    status: identified
+    value: 0.0
+    cost: 0.0
+    acceptance:
+    - A live query reports device evidence separately from recorded history, including absence and unavailability.
+    - An exact independent APK match reconciles stale order and ledger without an install, launch or install notification. A newer device version is protected. Ambiguous evidence never certifies an artifact.
+    - Identity, route, lease, cancellation and audio protections remain in force. A disposable Android lab exercise checks the owner path.
+    context: The Fold received a newer APK over Wi-Fi outside its standing order. Stale records led to a needless request to plug it in.
+    origin: manual
+    discovered: 2026-12-14
   T33:
     name: '[abandoned] Swift CoreDevice sidecar — premise was wrong; the Python bridge + tunneld + DVT covers iOS 17+'
     status: achieved

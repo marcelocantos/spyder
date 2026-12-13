@@ -453,7 +453,7 @@ func allowedProbe(a []string) bool {
 	}
 	if _, tail, ok := strings.Cut(last, "pm list packages "); ok {
 		pkg, _, _ := strings.Cut(tail, " ")
-		return validPackageName(pkg) && last == androidPackageScript(pkg)
+		return validPackageName(pkg) && (last == androidPackageScript(pkg) || last == androidAPKScript(pkg))
 	}
 	return false
 }

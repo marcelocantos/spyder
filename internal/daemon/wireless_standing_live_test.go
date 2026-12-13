@@ -31,7 +31,7 @@ import (
 
 // Build a no-code APK with a unique package and an Android framework
 // activity. No caller-supplied APK or installed app can be the fixture.
-func wirelessFixture(t *testing.T) (string, string) {
+func wirelessFixture(t *testing.T) (string, string, string) {
 	t.Helper()
 	dir := t.TempDir()
 	pkg := "com.marcelocantos.spyder.fixture.w" + strings.ToLower(rand.Text())
@@ -72,7 +72,14 @@ func wirelessFixture(t *testing.T) (string, string) {
 	if err != nil || ident.Package != pkg {
 		t.Fatalf("unexpected fixture identity: %+v, %v", ident, err)
 	}
-	return apk, pkg
+	// A second, genuinely different APK at the same versionCode. A
+	// byte-for-byte copy with a later mtime must no longer reinstall.
+	if err := os.WriteFile(manifest, []byte(strings.Replace(xml, `android:versionName="1"`, `android:versionName="2"`, 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run(filepath.Join(build, "aapt2"), "link", "-o", "second.apk", "--manifest", manifest, "-I", filepath.Join(sdk, "platforms/android-35/android.jar"))
+	run(filepath.Join(build, "apksigner"), "sign", "--ks", "fixture.jks", "--ks-pass", "pass:fixture", "second.apk")
+	return apk, filepath.Join(dir, "second.apk"), pkg
 }
 
 // TestWirelessStandingOrder_Live proves a standing order installs,
@@ -99,7 +106,7 @@ func TestWirelessStandingOrder_Live(t *testing.T) {
 		t.Fatal("need the reserved S24 or ASUS")
 	}
 	alias := entry.Alias
-	apkSrc, pkg := wirelessFixture(t)
+	apkSrc, second, pkg := wirelessFixture(t)
 	realADB, err := exec.LookPath("adb")
 	if err != nil {
 		t.Fatal(err)
@@ -321,6 +328,10 @@ func TestWirelessStandingOrder_Live(t *testing.T) {
 	// A newer build over the running app: warned, replaced, relaunched
 	// (the Fold's everyday case).
 	newer := filepath.Join(apkDir, "app-live2.apk")
+	raw, err = os.ReadFile(second)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(newer, raw, 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -247,3 +247,7 @@ test-wireless-standing: build
 test-wireless: build
 	@test -n "$$SPYDER_LIVE_WIFI_SERIAL" || (echo 'Set SPYDER_LIVE_WIFI_SERIAL to the lab ASUS serial'; exit 1)
 	go test -v -count=1 -run '^TestWirelessAlias_Live$$' ./internal/daemon -args -spyder-live-wifi
+
+.PHONY: test-installed-version
+test-installed-version: bin/spyder
+	go test -v -count=1 -timeout 6m -run '^TestInstalledVersion_Live$$' ./internal/daemon -args -spyder-live-installed

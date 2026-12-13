@@ -174,8 +174,12 @@ build installs only when the device is older:
   - same version, and spyder's record names this very build as the last
     it put there: nothing to do (unless that install left its OBB files
     off, in which case it is finished).
-  - same version, Android: install if the build is newer than the
-    device's own lastUpdateTime for the app.
+  - For the same Android version, Spyder can recognise an external
+    install by matching the SHA-256 of the single installed APK to the
+    build. It records a match without warning, installing or launching,
+    even during retry backoff. Otherwise a different build must be newer
+    than the app's lastUpdateTime. A split or unreadable APK cannot
+    establish a match. An APK alone never proves an OBB arrived.
   - same version, iOS (no install time): install if the build is newer
     than the build spyder last installed there, or if spyder has no
     record.
@@ -203,6 +207,12 @@ recipes:
 emit(order_add(bundle_id="com.example.app", devices=["Fold"],
     glob="/abs/builds/*/app-debug-*.apk", t3_thread=params["thread"]))
 emit(orders())
+
+Use spyder installed-version Fold com.example.app or the equivalent
+installed_version tool to query the device. The optional recorded
+field is historical. The live answer includes present, version_code,
+version_name and, on Android when available, updated_at and apk_sha256.
+An unreachable device returns an error.
 `,
 	"notifications": `notifications — resume T3 Code threads on Spyder events
 

@@ -39,8 +39,7 @@ import (
 
 const (
 	// DefaultInterval is how often a usable device is re-checked for a
-	// newer build. A check is a stat of the build directory, not a trip
-	// to the device, unless the build changed.
+	// newer build. Checks probe the device even during retry backoff.
 	DefaultInterval = 30 * time.Second
 	maxOrders       = 64
 	maxOutputBytes  = 2000
@@ -135,6 +134,7 @@ type Source struct {
 // Status is what the last check of one device found.
 type Status struct {
 	State       string     `json:"state"`
+	Observed    *Installed `json:"observed,omitempty"`
 	Detail      string     `json:"detail,omitempty"`
 	Build       string     `json:"build,omitempty"`
 	CheckedAt   *time.Time `json:"checked_at,omitempty"`
@@ -213,17 +213,21 @@ type Build struct {
 
 // Installed is what a device reports about the app.
 type Installed struct {
-	Present     bool
-	VersionCode string
+	Present     bool   `json:"present"`
+	VersionCode string `json:"version_code,omitempty"`
+	VersionName string `json:"version_name,omitempty"`
+	APKSHA256   string `json:"apk_sha256,omitempty"`
 	// UpdatedAt is when the device last installed or updated the app;
 	// zero when the platform cannot say (iOS).
-	UpdatedAt time.Time
+	UpdatedAt time.Time `json:"updated_at,omitzero"`
 }
 
 // Ledger is what spyder last installed on a device.
 type Ledger struct {
-	Fingerprint string
-	BuiltAt     time.Time
+	VerifiedSHA256 string
+	InstalledAt    time.Time
+	Fingerprint    string
+	BuiltAt        time.Time
 	// Incomplete says the app went on but its expansion files did not.
 	Incomplete bool
 }
@@ -235,8 +239,10 @@ type Ledger struct {
 // reported; State is the status the order shows (StateDeferred or
 // StateUpToDate) and Reason says why.
 type Skip struct {
-	State  string
-	Reason string
+	Observed  *Installed
+	Confirmed bool
+	State     string
+	Reason    string
 }
 
 func (s *Skip) Error() string { return s.State + ": " + s.Reason }
@@ -308,6 +314,9 @@ type Args struct {
 	Resolve func(ctx context.Context, o Order) (Build, error)
 	// Probe asks the device what it holds of the app.
 	Probe func(ctx context.Context, d DeviceRef, bundleID string) (Installed, error)
+	// Match checks an equal-version Android build by content. Only an
+	// exact match returns a commit, run while removal is excluded.
+	Match func(context.Context, DeviceRef, Build, *Installed) (commit func() error, err error)
 	// Last returns what spyder last installed of the app on the device.
 	Last func(d DeviceRef, bundleID string) (Ledger, bool)
 	// Busy returns a reason when something else is about to install the
@@ -839,7 +848,7 @@ func Decide(b Build, inst Installed, last *Ledger) (install bool, why string) {
 		if last.Incomplete {
 			return true, "the last install of this build did not finish"
 		}
-		return false, "spyder installed this build"
+		return false, "the install record names this build"
 	}
 	if !inst.UpdatedAt.IsZero() {
 		if b.BuiltAt.After(inst.UpdatedAt) {
@@ -932,8 +941,42 @@ func (m *Manager) assess(ctx context.Context, o Order, d DeviceRef, build Build)
 		lp = &last
 	}
 	install, why := Decide(build, inst, lp)
+	cmp, comparable := compareVersions(build.VersionCode, inst.VersionCode)
+	confirmed := inst.Present && comparable && cmp < 0
+	if d.Platform == "android" && m.args.Match != nil && inst.Present && comparable && cmp == 0 {
+		recorded := lp != nil && lp.Fingerprint == build.Fingerprint && !lp.Incomplete
+		m.mu.Lock()
+		_, failed := m.records[o.ID].Failures[d.ID]
+		m.mu.Unlock()
+		if failed || !recorded || inst.UpdatedAt.After(lp.InstalledAt) || (lp.VerifiedSHA256 != "" && !inst.UpdatedAt.Equal(lp.InstalledAt)) {
+			commit, err := m.args.Match(ctx, d, build, &inst)
+			if err != nil {
+				return "", fmt.Errorf("verify installed APK: %w", err)
+			}
+			if commit != nil {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				if r, ok := m.records[o.ID]; !ok || !r.CreatedAt.Equal(o.CreatedAt) || ctx.Err() != nil {
+					return "", ErrRemoved
+				}
+				if err := commit(); err != nil {
+					return "", err
+				}
+				return "", &Skip{State: StateUpToDate, Reason: "the installed APK matches this build by SHA-256", Confirmed: true, Observed: &inst}
+			}
+			if !install {
+				return "", &Skip{State: StateBlocked, Reason: "the installed version is the same but the APK is unverified or different; no newer build is established", Observed: &inst}
+			}
+		} else if lp.VerifiedSHA256 != "" {
+			why = "the install record was verified by APK SHA-256"
+		}
+	}
 	if !install {
-		return "", &Skip{State: StateUpToDate, Reason: why}
+		state := StateUpToDate
+		if !comparable {
+			state = StateBlocked
+		}
+		return "", &Skip{State: state, Reason: why, Confirmed: confirmed, Observed: &inst}
 	}
 	if o.When != WhenUsable && m.args.Idle != nil {
 		ok, reason, err := m.args.Idle(ctx, d, o.BundleID)
@@ -1023,14 +1066,7 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 		// connection once its time comes.
 		held = time.Now().Before(f.RetryAt)
 	}
-	if failedBefore && f.Fingerprint == build.Fingerprint && held && elapsed < retryCeiling {
-		// Held until reconnect or the safety ceiling. The order shows what failed
-		// for as long as that holds, even if something in between (a
-		// build directory that could not be read for a moment) put
-		// another status there.
-		m.showFailure(o.ID, d, f.Status)
-		return
-	}
+	holdInstall := failedBefore && f.Fingerprint == build.Fingerprint && held && elapsed < retryCeiling
 	// skipped records an answer that is not "install". It returns false
 	// for an answer that is an error to report.
 	skipped := func(err error) bool {
@@ -1038,7 +1074,12 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 		switch {
 		case ctx.Err() != nil, errors.Is(err, ErrRemoved):
 		case errors.As(err, &skip):
-			m.setStatus(o.ID, d, Status{State: skip.State, Detail: skip.Reason, Build: build.Path})
+			if skip.Confirmed && failedBefore {
+				m.mu.Lock()
+				delete(m.records[o.ID].Failures, d.ID)
+				m.mu.Unlock()
+			}
+			m.setStatus(o.ID, d, Status{State: skip.State, Detail: skip.Reason, Build: build.Path, Observed: skip.Observed})
 			if skip.State == StateDeferred {
 				m.reportStarving(ctx, o, d, build, skip.Reason)
 			}
@@ -1048,6 +1089,16 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 		return true
 	}
 	why, err := m.assess(ctx, o, d, build)
+	// Backoff holds the install, not observation. Only independent
+	// evidence can retire a failure before its next retry.
+	if ctx.Err() != nil {
+		return
+	}
+	var skip *Skip
+	if holdInstall && (!errors.As(err, &skip) || !skip.Confirmed) {
+		m.showFailure(o.ID, d, f.Status)
+		return
+	}
 	if err != nil {
 		if !skipped(err) {
 			m.setStatus(o.ID, d, Status{State: StateWaiting, Detail: err.Error(), Build: build.Path})
@@ -1208,7 +1259,7 @@ func (m *Manager) setStatus(id string, d DeviceRef, st Status) {
 		r.Status = map[string]Status{}
 	}
 	old := r.Status[d.Alias]
-	if st.State == StateWaiting || st.State == StateBlocked {
+	if st.Build == "" && (st.State == StateWaiting || st.State == StateBlocked) {
 		st.Build = old.Build
 	}
 	if st.State != StateInstalled {
@@ -1225,7 +1276,7 @@ func (m *Manager) setStatus(id string, d DeviceRef, st Status) {
 		r.Status[d.Alias] = old
 		return
 	}
-	if st.State != StateFailed && st.State != StateInstalled {
+	if st.State != StateFailed && st.State != StateInstalled && !(old.State == StateFailed && st.State == StateUpToDate) {
 		st.Reported, st.ReportError = old.Reported, old.ReportError
 	}
 	// A run of deferrals keeps the time it began; anything else ends it.
@@ -1243,7 +1294,8 @@ func (m *Manager) setStatus(id string, d DeviceRef, st Status) {
 	m.records[id] = r
 	// checked_at advances on every check, so a stuck order shows as a
 	// stale time; only a visible change rewrites the store.
-	if !event && old.State == st.State && old.Detail == st.Detail && old.Build == st.Build && old.Error == st.Error {
+	sameObservation := old.Observed == st.Observed || old.Observed != nil && st.Observed != nil && *old.Observed == *st.Observed
+	if !event && sameObservation && old.State == st.State && old.Detail == st.Detail && old.Build == st.Build && old.Error == st.Error {
 		return
 	}
 	m.persistLocked()

@@ -38,12 +38,13 @@ type buildLedger struct {
 }
 
 type ledgerEntry struct {
-	Device      string    `json:"device"`
-	BundleID    string    `json:"bundle_id"`
-	Path        string    `json:"path"`
-	Fingerprint string    `json:"fingerprint"`
-	BuiltAt     time.Time `json:"built_at"`
-	InstalledAt time.Time `json:"installed_at"`
+	Device         string    `json:"device"`
+	BundleID       string    `json:"bundle_id"`
+	Path           string    `json:"path"`
+	Fingerprint    string    `json:"fingerprint"`
+	BuiltAt        time.Time `json:"built_at"`
+	InstalledAt    time.Time `json:"installed_at,omitzero"`
+	VerifiedSHA256 string    `json:"verified_sha256,omitempty"` // APK observed independently on the device
 	// Incomplete marks an install whose app went on but whose expansion
 	// files did not: the device holds the app, and the build still has to
 	// be installed again.
@@ -147,6 +148,32 @@ func (l *buildLedger) record(id, bundleID string, b installedBuild, incomplete b
 	l.m[ledgerKey(id, bundleID)] = ledgerEntry{Device: id, BundleID: bundleID, Path: b.Path, Fingerprint: b.Fingerprint, BuiltAt: b.BuiltAt, InstalledAt: time.Now(), Incomplete: incomplete}
 	if err := l.saveLocked(); err != nil {
 		return fmt.Errorf("record the install in %s: %w", l.path, err)
+	}
+	return nil
+}
+
+// reconcile commits an observation only if no install or adoption wrote
+// while the device was being read. A failed save must be retried, never
+// mistaken for a durable proof on the next check.
+func (l *buildLedger) reconcile(before, observed ledgerEntry) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	key := ledgerKey(observed.Device, observed.BundleID)
+	cur, had := l.m[key]
+	if cur != before {
+		return errors.New("the install record changed during verification")
+	}
+	if cur == observed {
+		return nil
+	}
+	l.m[key] = observed
+	if err := l.saveLocked(); err != nil {
+		if had {
+			l.m[key] = cur
+		} else {
+			delete(l.m, key)
+		}
+		return fmt.Errorf("save verified build: %w", err)
 	}
 	return nil
 }

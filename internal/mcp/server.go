@@ -906,7 +906,7 @@ func (h *Handler) invalidateOnTimeout(tool, dev string) {
 	// produced an owned connection remains subject to the stuck-call watchdog.
 	if _, owns := adapter.(device.ContextProcessAdapter); owns {
 		switch tool {
-		case "is_running", "list_apps", "terminate_app", "ensure_session", "deploy_app":
+		case "installed_version", "is_running", "list_apps", "terminate_app", "ensure_session", "deploy_app":
 			return
 		}
 	}
@@ -1032,6 +1032,7 @@ func (h *Handler) contextHandlers() map[string]contextToolFunc {
 		"app_spawn":          h.handleAppSpawnContext,
 		"ensure_session":     h.handleEnsureSessionContext,
 		"verify":             h.handleVerifyContext,
+		"installed_version":  h.handleInstalledVersion,
 		"is_running":         h.handleIsRunningContext,
 		"list_apps":          h.handleListAppsContext,
 		"terminate_app":      h.handleTerminateAppContext,
@@ -1231,7 +1232,10 @@ func (h *Handler) toolHandlers() map[string]toolFunc {
 		"app_call":                h.handleAppCall,
 		"app_calls_batch":         h.handleAppCallsBatch,
 		"wait_app_session":        h.handleWaitAppSession,
-		"is_running":              h.handleIsRunning,
+		"installed_version": func(args map[string]any) (*mcpgo.CallToolResult, error) {
+			return h.handleInstalledVersion(context.Background(), args)
+		},
+		"is_running": h.handleIsRunning,
 		// --- pool tools (🎯T24) ---
 		"pool_list":  h.handlePoolList,
 		"pool_warm":  h.handlePoolWarm,
@@ -1404,6 +1408,10 @@ func allBaseDefinitions() []mcpgo.Tool {
 			),
 		),
 
+		mcpgo.NewTool("installed_version",
+			mcpgo.WithDescription("Ask Android or iOS directly about one installed app. Reports presence, version name and build code, plus Android update time and SHA-256 when one APK is readable. A previous ledger entry is history, never a substitute for a live answer. Read only."),
+			mcpgo.WithString("device", mcpgo.Required(), mcpgo.Description("Device alias or hardware id")),
+			mcpgo.WithString("bundle_id", mcpgo.Required(), mcpgo.Description("App bundle id or Android package"))),
 		mcpgo.NewTool("is_running",
 			mcpgo.WithDescription("Report whether an app is currently running on the device, without forcing a launch. Returns JSON {state, pid?} where state ∈ {running, not_running, not_installed}. Distinct from device_state.foreground_app (only sees the foreground app, not backgrounded ones) and from launch_app's PID-verify (which would force a launch). iOS uses the in-process go-ios DTX `processcontrol` service for bundle→pid; Android uses adb shell pidof, with a list_apps cross-check to distinguish not_running from not_installed. Read-only; not subject to reservations. (🎯T38.1)"),
 			mcpgo.WithString("device",

@@ -23,7 +23,7 @@ type lifecycleGate struct {
 func lifecycleTool(name string) bool {
 	switch name {
 	case "install_app", "uninstall_app", "deploy_app", "launch_app", "terminate_app", "ensure_session", "launch_player", "app_spawn",
-		"is_running", "list_apps", "device_state", "screenshot":
+		"installed_version", "is_running", "list_apps", "device_state", "screenshot":
 		return true
 	default:
 		return false
