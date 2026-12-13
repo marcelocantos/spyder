@@ -129,20 +129,50 @@ type Change struct {
 	Package string    `json:"package,omitempty"` // "android" for svc power stayon
 }
 
-// historyScript prints the history block for Setting. The full
-// `dumpsys settings` runs to tens of thousands of lines; grep on the
-// device keeps the transfer small. Android keeps the last few changes.
-const historyScript = `dumpsys settings | grep -A 24 "History (` + Setting + `)"`
+// historyScript prints the device's clock, then the history block for
+// Setting. The full `dumpsys settings` runs to tens of thousands of
+// lines; grep on the device keeps the transfer small. Android keeps the
+// last few changes.
+const historyScript = `echo "device_now_ms=$(date +%s%3N)"; dumpsys settings | grep -A 24 "History (` + Setting + `)"`
 
-// History reads the recent changes to Setting, oldest first. now and loc
-// place the year-less device timestamps; lab devices share the Mac's
-// time zone.
+// History reads the recent changes to Setting, oldest first, with their
+// times on the Mac's clock. The device stamps changes with its own clock,
+// which can be a second or so off the Mac's; blaming a change on a lease
+// that changed hands within that second needs the two to agree, so
+// History reads the device's clock in the same call and corrects for the
+// offset. now and loc place the year-less device timestamps; lab devices
+// share the Mac's time zone.
 func History(ctx context.Context, adb Adb, serial string, now time.Time, loc *time.Location) ([]Change, error) {
+	before := time.Now()
 	out, err := adb(ctx, "-s", serial, "shell", historyScript)
 	if err != nil {
 		return nil, err
 	}
-	return ParseHistory(string(out), now, loc), nil
+	mid := before.Add(time.Since(before) / 2)
+	changes := ParseHistory(string(out), now, loc)
+	if offset, ok := clockOffset(string(out), mid); ok {
+		for i := range changes {
+			changes[i].At = changes[i].At.Add(offset)
+		}
+	}
+	return changes, nil
+}
+
+// clockOffset returns how far the Mac's clock (macAt) is ahead of the
+// device's, from the device_now_ms line historyScript prints.
+func clockOffset(out string, macAt time.Time) (time.Duration, bool) {
+	for line := range strings.SplitSeq(out, "\n") {
+		v, ok := strings.CutPrefix(strings.TrimSpace(line), "device_now_ms=")
+		if !ok {
+			continue
+		}
+		ms, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || ms <= 0 {
+			return 0, false
+		}
+		return macAt.Sub(time.UnixMilli(ms)), true
+	}
+	return 0, false
 }
 
 // ParseHistory parses the lines after "History (stay_on_while_plugged_in)":

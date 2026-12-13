@@ -4,6 +4,8 @@
 package stayawake
 
 import (
+	"context"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -94,5 +96,23 @@ func TestParseAttached(t *testing.T) {
 	got := ParseAttached(out)
 	if len(got) != 2 || got[0] != "R5CR112X76K" || got[1] != "R8YY" {
 		t.Fatalf("got %v", got)
+	}
+}
+
+// History moves device timestamps onto the Mac's clock: a device whose
+// clock is 400 ms behind stamps a change 400 ms early.
+func TestHistoryCorrectsClockOffset(t *testing.T) {
+	adb := func(ctx context.Context, args ...string) ([]byte, error) {
+		dev := time.Now().Add(-400 * time.Millisecond)
+		return []byte("device_now_ms=" + strconv.FormatInt(dev.UnixMilli(), 10) + "\n  History (stay_on_while_plugged_in)\n    time:12-13 18:25:09.543 mode:update oldValue:15 newValue:0 package:android\n"), nil
+	}
+	now := time.Date(2026, 12, 13, 20, 0, 0, 0, time.UTC)
+	got, err := History(context.Background(), adb, "X", now, time.UTC)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("%v %v", got, err)
+	}
+	want := time.Date(2026, 12, 13, 18, 25, 9, 943e6, time.UTC)
+	if d := got[0].At.Sub(want); d < -50*time.Millisecond || d > 50*time.Millisecond {
+		t.Fatalf("corrected to %v, want about %v", got[0].At, want)
 	}
 }
