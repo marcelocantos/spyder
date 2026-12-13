@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/adbserver"
@@ -113,21 +114,36 @@ nextMapping:
 
 // QuiesceADB takes every barrier a restart of the adb server must hold
 // (🎯T196.1): the reservation store's host hold (every path that takes a
-// device acquires through it), a pause on standing-order checks, and the
-// device-change gate. With those held it checks what no barrier covers:
-// recordings, log streams, player forwards, adb reverse and forward
-// mappings, stream servers and other adb clients. Any of them means the
-// owner or an agent may be using a device, so it gives everything back
-// and says what is busy. On success the caller restarts the server and
-// then calls release.
+// device acquires through it), a pause on standing-order checks,
+// reverseMu, and the device-change gate. With those held it checks what
+// no barrier covers: recordings, log streams, player forwards, adb
+// reverse and forward mappings, stream servers and other adb clients.
+// Any of them, or any probe that cannot answer, means a device may be in
+// use, so it gives everything back and says what is busy. On success the
+// caller restarts the server and then calls release.
+//
+// Lock order, everywhere: reverseMu before the device-change gate.
+// restoreReverses holds reverseMu across Mutate (which holds the gate
+// shared), so this takes reverseMu first too, and holds it to the end:
+// no reverse mapping can be added or restored mid-restart.
 func (h *Handler) QuiesceADB() (release func(), busy string) {
 	var undo []func()
 	giveBack := func() {
 		for i := len(undo) - 1; i >= 0; i-- {
 			undo[i]()
 		}
+		undo = nil
 	}
-	if h.reservations != nil {
+	done := false
+	defer func() {
+		if !done { // a refusal or a panic part-way gives back what it took
+			giveBack()
+		}
+	}()
+	if h.reservations == nil {
+		return nil, "no reservation store to hold the host with"
+	}
+	{
 		r, err := h.reservations.HoldHost("restarting the adb server to regain Local Network access", adbHoldTTL)
 		if err != nil {
 			return nil, "reservation: " + err.Error()
@@ -137,29 +153,34 @@ func (h *Handler) QuiesceADB() (release func(), busy string) {
 	if h.standing != nil {
 		r, n := h.standing.Pause()
 		if r == nil {
-			giveBack()
 			return nil, fmt.Sprintf("%d standing-order check(s) under way", n)
 		}
 		undo = append(undo, r)
 	}
+	h.reverseMu.Lock()
+	undo = append(undo, h.reverseMu.Unlock)
 	r, ok := device.Quiesce()
 	if !ok {
-		giveBack()
 		return nil, "a device change is under way"
 	}
 	undo = append(undo, r)
-	if why := h.adbUntrackedBusy(); why != "" {
-		giveBack()
+	if why := h.adbUntrackedBusyLocked(); why != "" {
 		return nil, why
 	}
-	return giveBack, ""
+	done = true
+	var once sync.Once
+	return func() { once.Do(giveBack) }, ""
 }
+
+// hostBusy probes adb use outside Spyder's own tracking (a seam for tests).
+var hostBusy = adbserver.HostBusy
 
 // adbHoldTTL bounds the host hold if the restart never releases it.
 const adbHoldTTL = 90 * time.Second
 
-// adbUntrackedBusy names device use that holds no reservation.
-func (h *Handler) adbUntrackedBusy() string {
+// adbUntrackedBusyLocked names device use that holds no reservation.
+// The caller holds reverseMu.
+func (h *Handler) adbUntrackedBusyLocked() string {
 	var busy []string
 	if h.recordings != nil {
 		if n := h.recordings.Count(); n > 0 {
@@ -174,10 +195,7 @@ func (h *Handler) adbUntrackedBusy() string {
 	if n := h.playerForwards.count(); n > 0 {
 		busy = append(busy, fmt.Sprintf("%d player forward(s)", n))
 	}
-	h.reverseMu.Lock()
-	nrev := len(h.reverses)
-	h.reverseMu.Unlock()
-	if nrev > 0 {
+	if nrev := len(h.reverses); nrev > 0 {
 		busy = append(busy, fmt.Sprintf("%d adb reverse mapping(s)", nrev))
 	}
 	if h.streamRelay != nil {
@@ -185,7 +203,7 @@ func (h *Handler) adbUntrackedBusy() string {
 			busy = append(busy, fmt.Sprintf("%d stream server(s)", n))
 		}
 	}
-	if why := adbserver.HostBusy(context.Background()); why != "" {
+	if why := hostBusy(context.Background()); why != "" {
 		busy = append(busy, why)
 	}
 	return strings.Join(busy, ", ")
