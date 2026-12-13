@@ -106,6 +106,8 @@ func TestIOSInstallBeforeLaunch_Live(t *testing.T) {
 		}
 		if _, err := ios.AppVersion(t.Context(), id, bundle); !errors.Is(err, device.ErrAppNotInstalled) {
 			t.Errorf("fixture removal unverified: %v", err)
+		} else {
+			t.Log("verified disposable fixture absent after uninstall")
 		}
 	}()
 	var wg sync.WaitGroup
@@ -142,6 +144,7 @@ func TestIOSInstallBeforeLaunch_Live(t *testing.T) {
 		}
 		a := actions[0]
 		if a.State == pending.StateDone && a.Attempts == 1 && slices.Equal(a.Steps, []string{"install"}) {
+			t.Logf("pending: attempts=%d steps=%v", a.Attempts, a.Steps)
 			break
 		}
 		if !a.Active() || a.Attempts > 1 || ctx.Err() != nil {
@@ -150,15 +153,25 @@ func TestIOSInstallBeforeLaunch_Live(t *testing.T) {
 		time.Sleep(500 * time.Millisecond)
 	}
 	verify("2")
-	cli("order", "add", "--device", alias, "--bundle-id", bundle, "--glob", third, "--when", "usable", "--webhook-url", hook.URL)
+	// The default requests a guarded launch. Exercise install-only even
+	// on platforms where the foreground guard would withhold that launch.
+	cli("order", "add", "--device", alias, "--bundle-id", bundle, "--glob", third, "--when", "usable",
+		"--launch", "false", "--relaunch", "false", "--webhook-url", hook.URL)
 	for {
 		var orders []standing.Order
 		out := cli("order", "list")
 		if err := json.Unmarshal(out, &orders); err != nil || len(orders) != 1 {
 			t.Fatal(string(out))
 		}
+		if orders[0].Launch || orders[0].Relaunch {
+			t.Fatalf("expected an install-only order: %s", out)
+		}
 		s := orders[0].Status[alias]
-		if s.State == standing.StateInstalled && s.Installs == 1 {
+		if s.State == standing.StateInstalled || s.State == standing.StateUpToDate {
+			if s.Installs != 1 {
+				t.Fatalf("expected one standing install: %s", out)
+			}
+			t.Logf("standing: installs=%d launch=false relaunch=false", s.Installs)
 			break
 		}
 		if s.State == standing.StateFailed || s.State == standing.StateDeferred || ctx.Err() != nil {
