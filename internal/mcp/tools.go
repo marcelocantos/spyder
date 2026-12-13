@@ -1339,7 +1339,7 @@ func (h *Handler) handleReserveContext(ctx context.Context, args map[string]any)
 	// Waiters already in the queue get any free device they accept
 	// before this caller looks (first come, first served).
 	h.serveQueue()
-	res := h.reserveNow(args, owner, ttl, note)
+	res := h.reserveNow(ctx, args, owner, ttl, note)
 	if res == nil || !res.IsError {
 		return res, nil
 	}
@@ -1350,7 +1350,7 @@ func (h *Handler) handleReserveContext(ctx context.Context, args map[string]any)
 }
 
 // reserveNow reserves without waiting.
-func (h *Handler) reserveNow(args map[string]any, owner string, ttl time.Duration, note string) *mcpgo.CallToolResult {
+func (h *Handler) reserveNow(ctx context.Context, args map[string]any, owner string, ttl time.Duration, note string) *mcpgo.CallToolResult {
 	h.mu.Lock()
 	dev, errRes := h.resolveReserveDevice(args)
 	h.mu.Unlock()
@@ -1375,14 +1375,14 @@ func (h *Handler) reserveNow(args map[string]any, owner string, ttl time.Duratio
 		res, _ := toolErr("%v. Pass wait_seconds to queue for it (first come, first served).", err)
 		return res
 	}
-	h.openRunOnReserve(dev, owner, note, args)
+	h.openRunOnReserve(ctx, dev, owner, note, args)
 	res, _ := toolJSON(r)
 	return res
 }
 
 // openRunOnReserve ensures a run is open for this (device, owner).
 // Best-effort; the reservation is already committed.
-func (h *Handler) openRunOnReserve(dev, owner, note string, args map[string]any) {
+func (h *Handler) openRunOnReserve(ctx context.Context, dev, owner, note string, args map[string]any) {
 	if h.runs == nil {
 		return
 	}
@@ -1393,13 +1393,13 @@ func (h *Handler) openRunOnReserve(dev, owner, note string, args map[string]any)
 		slog.Error("runs: active lookup on reserve failed",
 			"device", canonical, "owner", owner, "error", lerr)
 	case existing == nil:
-		p := h.runOpenParams(dev, canonical, owner, note, args, true)
+		p := h.runOpenParams(ctx, dev, canonical, owner, note, args, true)
 		if _, err := h.runs.OpenWith(p); err != nil {
 			slog.Error("runs: open on reserve failed",
 				"device", canonical, "owner", owner, "error", err)
 		}
 	case hasProvenanceArgs(args):
-		p := h.runOpenParams(dev, canonical, owner, note, args, true)
+		p := h.runOpenParams(ctx, dev, canonical, owner, note, args, true)
 		if err := h.runs.UpdateProvenance(existing.ID, p); err != nil {
 			slog.Error("runs: provenance update on reserve failed",
 				"run", existing.ID, "error", err)
