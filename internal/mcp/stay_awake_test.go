@@ -476,9 +476,15 @@ func TestSettle_HolderStateEndsBeforeHandoff(t *testing.T) {
 	}
 
 	// B's lease expires: settling ends B's forward too, then hands on.
+	// The daemon's own pollers may notice the expiry and finish settling
+	// before this goroutine looks, so the proof that expiry went through
+	// settling is the "settled" event, not catching the hold in place.
+	mu.Lock()
+	before := len(order)
+	mu.Unlock()
 	r.clock.add(2 * time.Hour)
-	if res, ok := r.store.Get("S21"); !ok || !res.IsSettling() {
-		t.Fatalf("expired lease not settling: %+v", res)
+	if res, ok := r.store.Get("S21"); ok && !res.IsSettling() {
+		t.Fatalf("expired lease neither settling nor settled: %+v", res)
 	}
 	for deadline := time.Now().Add(3 * time.Second); ; {
 		if _, ok := r.store.Get("S21"); !ok {
@@ -491,6 +497,12 @@ func TestSettle_HolderStateEndsBeforeHandoff(t *testing.T) {
 	}
 	if !bCleaned {
 		t.Fatal("expiry did not end the holder's forward")
+	}
+	mu.Lock()
+	after := strings.Join(order[before:], " ")
+	mu.Unlock()
+	if !strings.Contains(after, "settled:"+reservations.SettlingOwner) {
+		t.Fatalf("expiry did not pass through settling: %s", after)
 	}
 }
 
