@@ -69,7 +69,7 @@ func skipUSBMeta(d device.Info) bool {
 	case "ios":
 		return device.IsSimulatorID(d.UUID)
 	case "android":
-		if strings.HasPrefix(d.UUID, "emulator-") {
+		if d.WirelessADB || strings.HasPrefix(d.UUID, "emulator-") {
 			return true
 		}
 		if _, _, err := net.SplitHostPort(d.UUID); err == nil {

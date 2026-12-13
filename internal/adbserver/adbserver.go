@@ -123,10 +123,11 @@ func (s *Supervisor) restart(ctx context.Context, down time.Time, evidence strin
 	ev := Event{Down: down, Evidence: evidence}
 	if err := s.start(ctx); err != nil {
 		ev.Err = err
+		slog.Warn("adb server: restart failed", "error", err, "evidence", evidence)
 	} else {
 		ev.Up = time.Now()
+		slog.Warn("adb server: went away; restarted", "down_ms", ev.Up.Sub(ev.Down).Milliseconds(), "evidence", evidence)
 	}
-	slog.Warn("adb server: went away; restarted", "down_ms", ev.Up.Sub(ev.Down).Milliseconds(), "error", ev.Err, "evidence", evidence)
 	if s.onRestart != nil {
 		s.onRestart(ev)
 	}

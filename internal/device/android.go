@@ -19,6 +19,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/marcelocantos/spyder/internal/adbserver"
+	"github.com/marcelocantos/spyder/internal/inventory"
 	"github.com/marcelocantos/spyder/internal/network"
 )
 
@@ -55,41 +57,33 @@ func (a *AndroidAdapter) List() ([]Info, error) {
 	if err != nil {
 		return nil, fmt.Errorf("adb devices: %w", err)
 	}
+	inv := inventory.New()
+	// Choose one attachment per hardware id before fetching model/OS.
+	// A working wireless route beats an offline USB row, but never live USB.
+	chosen := map[string]adbserver.Transport{}
+	var ids []string
+	for _, t := range adbserver.ParseTransports(string(out)) {
+		id := t.Serial(context.Background(), inv)
+		if id == "" {
+			id = t.Name // show unverified endpoints under their raw names
+		}
+		old, ok := chosen[id]
+		if !ok {
+			ids = append(ids, id)
+		}
+		if !ok || (t.Online && (!old.Online || !t.Wireless())) {
+			chosen[id] = t
+		}
+	}
 	var devices []Info
-	for line := range strings.SplitSeq(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "List of devices") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		serial := fields[0]
-		state := fields[1]
-		info := Info{
-			UUID:     serial,
-			Platform: "android",
-			Name:     serial,
-		}
-		for _, f := range fields[2:] {
-			if k, v, ok := strings.Cut(f, ":"); ok {
-				switch k {
-				case "model":
-					info.Model = v
-				case "device":
-					if info.Model == "" {
-						info.Model = v
-					}
-				}
-			}
-		}
-		if state == "device" {
-			// getprop queries require the device to be fully online.
-			if m := getprop(serial, "ro.product.model"); m != "" {
+	for _, id := range ids {
+		t := chosen[id]
+		info := Info{UUID: id, Platform: "android", Name: id, Model: t.Model, WirelessADB: t.Wireless()}
+		if t.Online {
+			if m := getprop(t, "ro.product.model"); m != "" {
 				info.Model = m
 			}
-			if v := getprop(serial, "ro.build.version.release"); v != "" {
+			if v := getprop(t, "ro.build.version.release"); v != "" {
 				info.OS = "Android " + v
 			}
 		}
@@ -98,8 +92,10 @@ func (a *AndroidAdapter) List() ([]Info, error) {
 	return devices, nil
 }
 
-func getprop(serial, key string) string {
-	out, err := exec.Command("adb", "-s", serial, "shell", "getprop", key).Output()
+func getprop(t adbserver.Transport, key string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "adb", append(t.Selector(), "shell", "getprop", key)...).Output()
 	if err != nil {
 		return ""
 	}
@@ -745,10 +741,10 @@ func (a *AndroidAdapter) StartRecording(id, dest string) (func() error, int, err
 	// Remove stale recording from a previous interrupted session.
 	_, _, _ = mutatingAdb(manualRequest(), "recording cleanup", "-s", id, "shell", "rm", "-f", androidDeviceRecordPath)
 
-	cmd := exec.Command("adb", "-s", id, "shell", "screenrecord",
+	cmd := exec.Command("adb", append(adbserver.Select(context.Background(), id), "shell", "screenrecord",
 		"--bit-rate", "4000000",
 		androidDeviceRecordPath,
-	)
+	)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	if err := startRecordingCommand(id, cmd); err != nil {
@@ -1140,7 +1136,7 @@ func (a *AndroidAdapter) LogRange(id string, filter LogFilter, since, until time
 		return nil, fmt.Errorf("adb not found: %w", err)
 	}
 
-	args := []string{"-s", id, "logcat", "--format=threadtime", "-d"}
+	args := append(adbserver.Select(context.Background(), id), "logcat", "--format=threadtime", "-d")
 	if !since.IsZero() {
 		// -t accepts "MM-DD HH:MM:SS.mmm" format.
 		args = append(args, "-t", since.Format("01-02 15:04:05.000"))
@@ -1195,7 +1191,7 @@ func (a *AndroidAdapter) LogStream(ctx context.Context, id string, filter LogFil
 		return fmt.Errorf("adb not found: %w", err)
 	}
 
-	args := []string{"-s", id, "logcat", "--format=threadtime"}
+	args := append(adbserver.Select(ctx, id), "logcat", "--format=threadtime")
 	if filter.Tag != "" {
 		args = append(args, filter.Tag+":V", "*:S")
 	}

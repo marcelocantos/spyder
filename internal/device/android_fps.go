@@ -18,6 +18,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/marcelocantos/spyder/internal/adbserver"
 )
 
 // FrameStats is a windowed FPS sample derived from dumpsys gfxinfo.
@@ -47,6 +49,12 @@ type adbCommand struct {
 
 // Resolve adb and assemble its argument vector before observing activity.
 func newAdbCommand(c command, args []string) *adbCommand {
+	// Keep the policy, reservation and ledger keyed by hardware serial.
+	// Only the final interactive adb selector changes. Unattended work
+	// must never follow a network address or a recyclable transport id.
+	if len(args) >= 3 && args[0] == "-s" && !Unattended(c.ctx) && (c.operation == "probe" || interactive(c.ctx)) {
+		args = append(adbserver.Select(c.ctx, args[1]), args[2:]...)
+	}
 	a := &adbCommand{command: c, cmd: exec.CommandContext(c.ctx, "adb", args...)}
 	a.cmd.Stdout, a.cmd.Stderr = &a.stdout, &a.stderr
 	a.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

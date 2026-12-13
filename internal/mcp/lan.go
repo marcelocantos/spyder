@@ -146,7 +146,7 @@ func (h *Handler) lanTargets(only string) []device.Info {
 		if only != "" && d.UUID != only {
 			continue
 		}
-		if strings.HasPrefix(d.UUID, "emulator-") || d.Model == "" {
+		if d.WirelessADB || strings.HasPrefix(d.UUID, "emulator-") || d.Model == "" {
 			// Emulators have no Wi-Fi of their own; an empty model means
 			// adb lists the device as unauthorized or offline.
 			continue

@@ -138,7 +138,8 @@ map symbolic aliases to platform-specific identifiers:
 - `ios_uuid` — hardware UDID (from `ios list` or
   `xcrun xctrace list devices`).
 - `ios_coredevice` — CoreDevice UUID from `devicectl list devices`.
-- `android_serial` — adb serial from `adb devices`.
+- `android_serial` — the hardware serial from USB or `getprop ro.serialno`.
+  Keep the same serial when using wireless debugging.
 - `executable_path` — for `"platform": "desktop"` entries, the binary spyder
   launches. It doubles as the desktop "device id". `working_dir` optionally
   overrides the launched process's cwd (default: the binary's own directory).
@@ -150,6 +151,21 @@ map symbolic aliases to platform-specific identifiers:
 
 Alias lookup is case-insensitive. Raw identifiers that aren't in the inventory
 are classified by format (iOS UDID vs. Android serial) and passed through.
+
+### Android wireless debugging (🎯T196)
+
+Pair the device with this host once and turn on Wireless debugging on
+the same LAN. Spyder discovers the device's Android TLS connection
+service and reconnects after adb restarts. Use the usual inventory alias
+for state, screenshots, app listings and interactive deploys. A live USB
+connection takes priority. A verified Wi-Fi connection appears with the
+same UUID and `wireless_adb: true` when USB is absent. A device whose
+serial cannot be verified remains visible by its raw transport name.
+
+Standing orders and pending actions still require USB on Android. adb
+can recycle transport numbers across server restarts between the last
+activity check and the write. Spyder never substitutes a Wi-Fi transport
+for an unattended submission.
 
 ### Desktop targets (🎯T85)
 

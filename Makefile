@@ -236,3 +236,9 @@ test-archive-migration:
 test-live-runs-archive:
 	@test -n "$(SPYDER_LIVE_RUNS_ARCHIVE_DIR)" -a -n "$(SPYDER_LIVE_RUNS_ARCHIVE_PNGS)" || { echo "Set SPYDER_LIVE_RUNS_ARCHIVE_DIR (empty scratch) and SPYDER_LIVE_RUNS_ARCHIVE_PNGS (colon-separated)"; exit 2; }
 	go test ./internal/daemon -run '^TestRunsArchive_Live$$' -count=1 -v
+
+# Run in the lab pool, with a paired ASUS and the development reservation daemon.
+.PHONY: test-wireless
+test-wireless: build
+	@test -n "$$SPYDER_LIVE_WIFI_SERIAL" || (echo 'Set SPYDER_LIVE_WIFI_SERIAL to the lab ASUS serial'; exit 1)
+	go test -v -count=1 -run '^TestWirelessAlias_Live$$' ./internal/daemon

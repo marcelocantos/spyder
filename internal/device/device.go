@@ -39,6 +39,10 @@ type Info struct {
 	// it is fresh (🎯T194.1). device_state reads it live.
 	Power *Power `json:"power,omitempty"`
 
+	// WirelessADB marks a network attachment even when UUID is a
+	// verified serial. USB-only policies must not infer a cable from UUID.
+	WirelessADB bool `json:"wireless_adb,omitempty"`
+
 	// USBSpeed is the IOKit negotiated Device Speed of a USB-attached
 	// physical phone or tablet (🎯T131), mapped through kUSBDeviceSpeed:
 	// 2 → "480 Mb/s", 3 → "5 Gb/s", 4 → "10 Gb/s". Omitted for wireless
