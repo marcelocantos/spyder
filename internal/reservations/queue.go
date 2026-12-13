@@ -46,9 +46,13 @@ type Waiter struct {
 	Want   string `json:"want"` // what the caller asked for: a device or a selector
 	// Pinned is true when the caller named one device; a selector waiter
 	// is never granted a personal device.
-	Pinned bool          `json:"pinned,omitempty"`
-	Note   string        `json:"note,omitempty"`
-	TTL    time.Duration `json:"-"`
+	Pinned bool `json:"pinned,omitempty"`
+	// Keep exempts the waiter from the stale rule: spyder itself is the
+	// caller (a pending action or standing order), so it cannot have
+	// gone away while the daemon runs. Its deadline still applies.
+	Keep bool          `json:"keep,omitempty"`
+	Note string        `json:"note,omitempty"`
+	TTL  time.Duration `json:"-"`
 	// Candidates are the canonical device keys this waiter accepts, in
 	// preference order. The handler refreshes them for selector waiters.
 	Candidates []string  `json:"candidates"`
@@ -90,7 +94,7 @@ func (q *Queue) SetStale(d time.Duration) {
 // liveLocked reports whether w still holds its place: before its
 // deadline and heard from within the stale window.
 func (q *Queue) liveLocked(w *Waiter, now time.Time) bool {
-	return !now.After(w.Deadline) && now.Sub(w.LastSeen) <= q.stale
+	return !now.After(w.Deadline) && (w.Keep || now.Sub(w.LastSeen) <= q.stale)
 }
 
 // ahead returns how many live, unserved waiters accepting key are ahead
@@ -163,6 +167,20 @@ func (q *Queue) Join(owner, want string, pinned bool, note string, ttl, wait tim
 	return *w
 }
 
+// JoinKept is Join for a waiter spyder itself holds (see Waiter.Keep).
+func (q *Queue) JoinKept(owner, want string, note string, ttl, wait time.Duration, candidates []string) Waiter {
+	w := q.Join(owner, want, true, note, ttl, wait, candidates)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, x := range q.waiters {
+		if x.Ticket == w.Ticket {
+			x.Keep = true
+			w.Keep = true
+		}
+	}
+	return w
+}
+
 // Get returns a waiter by ticket without touching it.
 func (q *Queue) Get(ticket string) (Waiter, bool) {
 	q.mu.Lock()
@@ -222,16 +240,33 @@ func (q *Queue) Regrant(ticket string) {
 }
 
 // Leave removes a waiter, served or not.
-func (q *Queue) Leave(ticket string) {
+//
+// It returns the waiter as it was when removed, so a caller giving up its
+// place sees, atomically, any grant made to it (and gives the device
+// back).
+func (q *Queue) Leave(ticket string) (Waiter, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for i, w := range q.waiters {
 		if w.Ticket == ticket {
 			q.waiters = slices.Delete(q.waiters, i, i+1)
 			q.signalLocked()
-			return
+			return *w, true
 		}
 	}
+	return Waiter{}, false
+}
+
+// Find returns the waiter owner has queued for want, if any.
+func (q *Queue) Find(owner, want string) (Waiter, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, w := range q.waiters {
+		if w.Owner == owner && w.Want == want {
+			return *w, true
+		}
+	}
+	return Waiter{}, false
 }
 
 // Prune removes waiters that are past their deadline or have not been
@@ -293,7 +328,7 @@ func (q *Queue) Wants(key string) int {
 //
 // free and grant run without the queue lock held, so they may consult
 // the reservation store and the inventory.
-func (q *Queue) Serve(free func(w Waiter, key string) string, grant func(w Waiter, key string) bool) []Waiter {
+func (q *Queue) Serve(free func(w Waiter, key string) string, grant func(w Waiter, key string) bool, undo func(w Waiter, key string)) []Waiter {
 	pending := q.Waiters()
 	taken := map[string]bool{}
 	var served []Waiter
@@ -322,6 +357,14 @@ func (q *Queue) Serve(free func(w Waiter, key string) string, grant func(w Waite
 				continue
 			}
 			taken[key] = true
+			// Publish at once, under the lock a leaving waiter takes: either
+			// the waiter is still here and now holds the grant (and a later
+			// Leave hands it back), or it has already left and the claim is
+			// undone here. No claim is ever left without a waiter.
+			if !q.publish(w.Ticket, key) {
+				undo(w, key)
+				break
+			}
 			w.Granted = key
 			served = append(served, w)
 			break
@@ -332,21 +375,27 @@ func (q *Queue) Serve(free func(w Waiter, key string) string, grant func(w Waite
 	}
 	q.mu.Lock()
 	for _, w := range q.waiters {
-		for _, s := range served {
-			if s.Ticket == w.Ticket {
-				w.Granted = s.Granted
-				w.Blocked = ""
-			}
-		}
-		if b, ok := blocked[w.Ticket]; ok {
+		if b, ok := blocked[w.Ticket]; ok && w.Granted == "" {
 			w.Blocked = b
 		}
 	}
-	if len(served) > 0 {
-		q.signalLocked()
-	}
 	q.mu.Unlock()
 	return served
+}
+
+// publish records a grant on a waiter that is still queued.
+func (q *Queue) publish(ticket, key string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, w := range q.waiters {
+		if w.Ticket == ticket && w.Granted == "" {
+			w.Granted = key
+			w.Blocked = ""
+			q.signalLocked()
+			return true
+		}
+	}
+	return false
 }
 
 // Position returns a waiter's 1-based place among the unserved waiters

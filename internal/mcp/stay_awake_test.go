@@ -437,3 +437,85 @@ func TestStayAwake_BlamePrefersExactLease(t *testing.T) {
 		t.Fatalf("near blame: %q", by)
 	}
 }
+
+// TestSettle_HolderStateEndsBeforeHandoff: a lease is not over until its
+// cleanup is. The holder's player forward is torn down while the device
+// is settling, before the next holder gets it, and the next holder's own
+// forward survives the handoff. Expiry goes through the same settling.
+func TestSettle_HolderStateEndsBeforeHandoff(t *testing.T) {
+	r := newStayAwakeRig(t, "", nil)
+	var mu sync.Mutex
+	var order []string
+	log := func(s string) { mu.Lock(); order = append(order, s); mu.Unlock() }
+	r.store.AddOnChange(func(kind string, res reservations.Reservation) {
+		if kind == "settled" || kind == "acquired" {
+			log(kind + ":" + res.Owner)
+		}
+	})
+
+	if _, err := r.store.Acquire("S21", "A", time.Hour, ""); err != nil {
+		t.Fatal(err)
+	}
+	r.h.playerForwards.replace("R5CR112X76K", func() { log("forward-A-cleaned") })
+	if _, isErr, _ := queueCall(r.h, "release", map[string]any{"device": "S21", "owner": "A"}); isErr {
+		t.Fatal("release failed")
+	}
+	if _, err := r.store.Acquire("S21", "B", time.Hour, ""); err != nil {
+		t.Fatalf("not handed on after release: %v", err)
+	}
+	bCleaned := false
+	r.h.playerForwards.replace("R5CR112X76K", func() { bCleaned = true })
+	mu.Lock()
+	got := strings.Join(order, " ")
+	mu.Unlock()
+	if !strings.Contains(got, "forward-A-cleaned settled:"+reservations.SettlingOwner+" acquired:B") {
+		t.Fatalf("cleanup not before handoff: %s", got)
+	}
+	if bCleaned {
+		t.Fatal("the next holder's forward was torn down")
+	}
+
+	// B's lease expires: settling ends B's forward too, then hands on.
+	r.clock.add(2 * time.Hour)
+	if res, ok := r.store.Get("S21"); !ok || !res.IsSettling() {
+		t.Fatalf("expired lease not settling: %+v", res)
+	}
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		if _, ok := r.store.Get("S21"); !ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("expired lease never settled")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !bCleaned {
+		t.Fatal("expiry did not end the holder's forward")
+	}
+}
+
+// TestSettle_HolderWideningUndone: a device whose own value is 2; its
+// holder widens it to 3 and releases. Settling puts back exactly 2 (the
+// device was still held then), and 3 is never taken as its own value.
+func TestSettle_HolderWideningUndone(t *testing.T) {
+	r := newStayAwakeRig(t, "", map[string]*fakeStayOnDevice{"R5CR112X76K": {value: 2}})
+	r.pass(context.Background()) // learns 2
+	if _, err := r.store.Acquire("S21", "widener", time.Hour, ""); err != nil {
+		t.Fatal(err)
+	}
+	r.f.set("R5CR112X76K", 3)
+	r.pass(context.Background()) // held: 3 covers 2, left alone, not adopted
+	if st := r.h.stayAwakeStatusFor("R5CR112X76K"); st.Want != 2 {
+		t.Fatalf("holder's widening adopted during the lease: %+v", st)
+	}
+	if _, isErr, _ := queueCall(r.h, "release", map[string]any{"device": "S21", "owner": "widener"}); isErr {
+		t.Fatal("release failed")
+	}
+	if v := r.f.get("R5CR112X76K").value; v != 2 {
+		t.Fatalf("settling left the holder's %d, want the own value 2", v)
+	}
+	r.pass(context.Background())
+	if st := r.h.stayAwakeStatusFor("R5CR112X76K"); st.Want != 2 || st.Value != 2 {
+		t.Fatalf("after handoff: %+v", st)
+	}
+}

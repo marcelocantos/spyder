@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
@@ -115,6 +116,26 @@ func (h *Handler) serveQueue() {
 	q := h.resvQueue()
 	for _, w := range q.Prune() {
 		slog.Info("reserve queue: waiter left", "ticket", w.Ticket, "owner", w.Owner, "want", w.Want, "granted", w.Granted)
+		if w.Granted != "" {
+			_ = h.reservations.Release(w.Granted, w.Owner) // its claim, if still held
+		}
+	}
+	// A grant whose claim lapsed (nobody came for it in time) goes back
+	// to waiting, so its waiter keeps its place for the next device.
+	for _, w := range q.Waiters() {
+		if w.Granted == "" {
+			continue
+		}
+		if r, ok := h.reservations.Get(w.Granted); !ok || r.Owner != w.Owner {
+			if w.Keep {
+				// A standing order that did not come for its grant no
+				// longer needs the device now; it queues again on its
+				// next deferral rather than taking a claim each time.
+				q.Leave(w.Ticket)
+				continue
+			}
+			q.Regrant(w.Ticket)
+		}
 	}
 	served := q.Serve(
 		func(w reservations.Waiter, key string) string {
@@ -130,10 +151,17 @@ func (h *Handler) serveQueue() {
 			_, err := h.reservations.Acquire(key, w.Owner, queueClaimTTL, w.Note)
 			return err == nil
 		},
+		func(w reservations.Waiter, key string) {
+			// The waiter left while its grant was being taken.
+			_ = h.reservations.Release(key, w.Owner)
+		},
 	)
 	for _, w := range served {
 		slog.Info("reserve queue: device granted", "device", w.Granted, "owner", w.Owner, "ticket", w.Ticket,
 			"waited", time.Since(w.Enqueued).Round(time.Second))
+		if strings.HasPrefix(w.Owner, standingQueueOwnerPrefix) && h.standing != nil {
+			go h.standing.Recheck() // its next check claims the device
+		}
 	}
 }
 
@@ -180,7 +208,9 @@ func (h *Handler) queueCandidates(args map[string]any) (want string, pinned bool
 		res, _ := toolErr("reserve: no device matches selector %s, so there is nothing to wait for", sel)
 		return "", false, nil, res
 	}
-	return "selector " + sel.String(), false, keys, nil
+	// Canonical (sorted) form: the same selector always names the same
+	// queue place, whatever order its tags and attrs arrived in.
+	return "selector " + sel.Canonical(), false, keys, nil
 }
 
 // leaseRequest is what a waiter asked for.
@@ -236,17 +266,15 @@ func (h *Handler) waitLease(ctx context.Context, w reservations.Waiter, req leas
 }
 
 // abandonWaiter removes a waiter whose caller went away and gives back a
-// claim it was granted.
+// claim it was granted. Leave reports the waiter as it was when removed,
+// atomically with the queue's grants, so a grant made at any moment is
+// either seen here or undone by Serve.
 func (h *Handler) abandonWaiter(w reservations.Waiter) {
-	q := h.resvQueue()
-	if cur, ok := q.Get(w.Ticket); ok {
-		w = cur
+	left, ok := h.resvQueue().Leave(w.Ticket)
+	if ok && left.Granted != "" && h.reservations != nil {
+		_ = h.reservations.Release(left.Granted, left.Owner)
 	}
-	q.Leave(w.Ticket)
-	if w.Granted != "" && h.reservations != nil {
-		_ = h.reservations.Release(w.Granted, w.Owner)
-	}
-	slog.Info("reserve queue: caller went away", "ticket", w.Ticket, "owner", w.Owner, "granted", w.Granted)
+	slog.Info("reserve queue: caller went away", "ticket", w.Ticket, "owner", w.Owner, "granted", left.Granted)
 }
 
 // claimGrant turns a granted waiter's short claim into its lease.
@@ -265,7 +293,16 @@ func (h *Handler) claimGrant(ctx context.Context, w reservations.Waiter, req lea
 		h.resvQueue().Regrant(w.Ticket)
 		return nil, fmt.Errorf("%w: %s: %s", errRegranted, w.Granted, why)
 	}
-	h.resvQueue().Leave(w.Ticket)
+	left, ok := h.resvQueue().Leave(w.Ticket)
+	if !ok {
+		return nil, errQueueGone
+	}
+	if left.Granted != w.Granted {
+		if left.Granted != "" {
+			_ = h.reservations.Release(left.Granted, left.Owner)
+		}
+		return nil, fmt.Errorf("the grant of %s changed before it was claimed; call again with wait_seconds", w.Granted)
+	}
 	r, err := h.reservations.AcquireWith(w.Granted, req.owner, req.ttl, req.note, req.allowSleep)
 	if err != nil {
 		return nil, fmt.Errorf("%s was granted to you but the claim lapsed before it could be taken: %w", w.Granted, err)
