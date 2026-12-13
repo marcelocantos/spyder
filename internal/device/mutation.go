@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 
+	"github.com/marcelocantos/spyder/internal/adbserver"
 	"github.com/marcelocantos/spyder/internal/inventory"
 )
 
@@ -40,12 +42,13 @@ type operationKey struct{}
 // A policy is a way to ASK for authority, never authority itself. Its
 // lifetime ends with Mutate, even if a preparer retained the context.
 type policy struct {
-	id, action string
-	guard      func(context.Context) error
-	lifetime   context.Context
-	mu         sync.Mutex
-	refused    error
-	closed     bool
+	id, action     string
+	guard          func(context.Context) error
+	lifetime       context.Context
+	mu             sync.Mutex
+	refused        error
+	closed         bool
+	identityFailed atomic.Bool // a best-effort step cannot swallow a lost proof
 }
 
 func WithUnattended(ctx context.Context) context.Context {
@@ -153,6 +156,9 @@ func (c *command) consume(p *permit) error {
 		return ErrOutsideStage
 	}
 	if policy := currentPolicy(c.ctx); policy != nil {
+		if policy.identityFailed.Load() {
+			return adbserver.ErrIdentity
+		}
 		if err := policy.lifetime.Err(); err != nil {
 			return err
 		}
@@ -160,10 +166,14 @@ func (c *command) consume(p *permit) error {
 	return c.ctx.Err()
 }
 
+// A preflight error is distinct from losing adb after submission. Only
+// the former proves the device command could not have run.
+var errNotSubmitted = errors.New("command not submitted")
+
 // refusedBeforeSending says that err is a command's refusal by the stage
 // rule or by the policy's guard, so the command never reached the device.
 func refusedBeforeSending(ctx context.Context, err error) bool {
-	if errors.Is(err, ErrOutsideStage) {
+	if errors.Is(err, ErrOutsideStage) || errors.Is(err, errNotSubmitted) {
 		return true
 	}
 	p := currentPolicy(ctx)
@@ -176,8 +186,9 @@ func refusedBeforeSending(ctx context.Context, err error) bool {
 }
 
 type Staged struct {
-	commit  func(context.Context) error
-	cleanup func()
+	commit   func(context.Context) error
+	cleanup  func()
+	rollback func() error // release partially prepared resources on failure
 }
 
 // mutationGate lets host-wide work (restarting the adb server) exclude
@@ -214,11 +225,23 @@ func Mutate(ctx context.Context, id, action string, guard func(context.Context) 
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		p.closed = true
-		if p.refused != nil {
-			err = p.refused
+		if p.identityFailed.Load() && !errors.Is(err, adbserver.ErrIdentity) {
+			err = errors.Join(err, adbserver.ErrIdentity)
+		}
+		if p.refused != nil && !errors.Is(err, p.refused) {
+			err = errors.Join(err, p.refused)
 		}
 	}()
 	s, err := prepare(scoped)
+	if s.rollback != nil {
+		defer func() {
+			if err != nil {
+				if cleanupErr := s.rollback(); cleanupErr != nil {
+					err = errors.Join(err, cleanupErr)
+				}
+			}
+		}()
+	}
 	if s.cleanup != nil {
 		defer s.cleanup()
 	}
@@ -279,6 +302,8 @@ func mutatingAdb(ctx context.Context, what string, args ...string) ([]byte, []by
 		}
 	case "install", "APK staging", "staged APK removal", "OBB directory", "OBB push", "stale OBB removal":
 		action = "install"
+	case "port reverse removal":
+		action = "reverse cleanup"
 	case "port reverse", "permission grant", "launch":
 		action = "launch"
 	case "force-stop":
@@ -292,7 +317,7 @@ func mutatingAdb(ctx context.Context, what string, args ...string) ([]byte, []by
 	c := newAdbCommand(command{ctx, id, action, what}, args)
 	p, err := c.authorize()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("%w: %w", errNotSubmitted, err)
 	}
 	return c.send(p)
 }
@@ -317,8 +342,10 @@ func matchesWrite(what string, args []string) bool {
 		return len(args) == 3 && prefix("push")
 	case "stale OBB removal":
 		return len(args) == 4 && prefix("shell", "rm", "-f")
+	case "port reverse removal":
+		return len(args) == 3 && prefix("reverse", "--remove") && reversePort.MatchString(args[2])
 	case "port reverse":
-		return len(args) == 4 && prefix("reverse", "--no-rebind") && args[2] == args[3]
+		return len(args) == 4 && prefix("reverse", "--no-rebind") && args[2] == args[3] && reversePort.MatchString(args[2])
 	case "permission grant":
 		return len(args) == 5 && prefix("shell", "pm", "grant") && validPackageName(args[3]) && validPackageName(args[4])
 	case "warning broadcast":
@@ -339,7 +366,9 @@ func adbProbe(ctx context.Context, args ...string) ([]byte, []byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	if Unattended(ctx) {
+	// The host census does not address a device. ConnectionID needs
+	// it even when a standing watch is in unattended mode.
+	if Unattended(ctx) && !slices.Equal(args, []string{"devices", "-l"}) {
 		if len(args) < 3 || args[0] != "-s" || !inventory.StableAndroidID(args[1]) || !allowedProbe(args[2:]) {
 			return nil, nil, ErrOutsideStage
 		}
@@ -365,12 +394,19 @@ func adbProbe(ctx context.Context, args ...string) ([]byte, []byte, error) {
 
 func listReverses(a []string) bool { return len(a) == 2 && a[0] == "reverse" && a[1] == "--list" }
 
+var reversePort = regexp.MustCompile(`^tcp:[0-9]{1,5}$`)
+var logStart = regexp.MustCompile(`^[0-9]+[.][0-9]{3}$`)
+var logUID = regexp.MustCompile(`^--uid=[0-9]+$`)
+
 func allowedProbe(a []string) bool {
 	if listReverses(a) {
 		return true
 	}
-	if len(a) == 7 && a[0] == "logcat" && a[1] == "-d" && a[2] == "-v" && a[3] == "epoch" && a[4] == "-T" && strings.HasPrefix(a[6], "--uid=") {
-		return true
+	if len(a) >= 2 && a[0] == "logcat" {
+		prefix := a[:len(a)-2]
+		return (slices.Equal(prefix, []string{"logcat", "-d", "-v", "epoch", "-T"}) ||
+			slices.Equal(prefix, []string{"logcat", "-b", "crash", "-d", "-v", "threadtime", "-T"})) &&
+			logStart.MatchString(a[len(a)-2]) && logUID.MatchString(a[len(a)-1])
 	}
 	if len(a) < 2 || a[0] != "shell" {
 		return false

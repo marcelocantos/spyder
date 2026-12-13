@@ -5,6 +5,9 @@ package device
 
 import (
 	"context"
+	"fmt"
+	"time"
+
 	"github.com/marcelocantos/spyder/internal/goios"
 )
 
@@ -33,6 +36,57 @@ func AppPIDContext(ctx context.Context, adapter Adapter, id, bundleID string) (i
 		return 0, ctx.Err()
 	}
 	return pid, err
+}
+
+// ResolveExecutableContext and CrashesContext keep pending checks on the
+// same scoped transport as the launch. Legacy providers have no cancellable
+// API, so discard a late answer if the request ended during the call.
+func ResolveExecutableContext(ctx context.Context, adapter Adapter, id, bundle string) (string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+	if _, ok := adapter.(*AndroidAdapter); ok && Unattended(ctx) {
+		st, err := AndroidPackageState(ctx, id, bundle)
+		if err != nil || !st.Present {
+			return "", false, err
+		}
+		return bundle, true, nil
+	}
+	exe, installed, err := adapter.ResolveExecutable(id, bundle)
+	if ctx.Err() != nil {
+		return "", false, ctx.Err()
+	}
+	return exe, installed, err
+}
+
+func CrashesContext(ctx context.Context, adapter Adapter, id string, since time.Time, process string) ([]CrashReport, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if _, ok := adapter.(*AndroidAdapter); ok && Unattended(ctx) {
+		// Never pull all tombstones or read the system-wide crash buffer.
+		uid, err := androidAppUID(ctx, id, process)
+		if err != nil {
+			return nil, err
+		}
+		start := fmt.Sprintf("%d.%03d", since.Unix(), since.Nanosecond()/int(time.Millisecond))
+		raw, stderr, err := adbProbe(ctx, "-s", id, "logcat", "-b", "crash", "-d", "-v", "threadtime", "-T", start, "--uid="+uid)
+		if err != nil {
+			return nil, fmt.Errorf("adb crash log: %w: %s", err, truncate(string(stderr), 160))
+		}
+		// AndroidRuntime is a log tag, not a process name. logcat already
+		// restricted this result to the app's uid and start time.
+		reports := parseLogcatCrashBuffer(string(raw), time.Time{}, "")
+		for i := range reports {
+			reports[i].Process = process
+		}
+		return reports, ctx.Err()
+	}
+	reports, err := adapter.Crashes(id, since, process)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return reports, err
 }
 
 func TerminateAppContext(ctx context.Context, adapter Adapter, id, bundleID string) error {

@@ -40,3 +40,10 @@ func TestStubSeesNoDevicesAndRefusesTheRest(t *testing.T) {
 		t.Error("the stub ran a device command")
 	}
 }
+
+func TestInheritedWirelessEnvironmentKeepsStubs(t *testing.T) {
+	env := []string{"SPYDER_LIVE_WIFI_SERIAL=lab", "SPYDER_LIVE_WIFI_APK=anything", "SPYDER_LIVE_WIFI_RECONNECT=1"}
+	if liveRequested(env, nil) || !liveRequested(env, []string{"-spyder-live-wifi"}) {
+		t.Fatal("only an explicit Wi-Fi journey may use real adb")
+	}
+}

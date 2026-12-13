@@ -7,9 +7,11 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marcelocantos/spyder/internal/adbserver"
 	"github.com/marcelocantos/spyder/internal/inventory"
@@ -27,9 +29,11 @@ type wirelessLab struct {
 
 func newWirelessLab(t *testing.T) *wirelessLab {
 	dir := t.TempDir()
+	t.Setenv("ADB_SERVER_SOCKET", "tcp:127.0.0.1:1")
 	t.Setenv("SPYDER_DATA_DIR", dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	l := &wirelessLab{t: t, dir: dir}
+	l.write("lsof", "#!/bin/sh\necho 42\n", 0700)
 	l.write("inventory.json", `[{"alias":"Fold","platform":"android","android_serial":"PHONE"},{"alias":"Other","platform":"android","android_serial":"OTHER"}]`, 0o600)
 	for _, d := range []string{"PHONE", "OTHER"} {
 		if err := os.MkdirAll(filepath.Join(dir, "dev", d), 0o700); err != nil {
@@ -182,10 +186,14 @@ func TestWirelessLaunchAbortsWhenTransportRecycled(t *testing.T) {
 }
 
 // adb reverse cannot carry a guard: it is proven before and after, and a
-// recycle in between is refused and the mapping removed.
+// recycle in between is refused without an unverified cleanup.
 func TestWirelessReverseProvenAround(t *testing.T) {
 	l := newWirelessLab(t)
 	l.enroll()
+	defer SetAndroidAdbForTest(func(ctx context.Context, args ...string) ([]byte, []byte, error) {
+		err := exec.CommandContext(ctx, "adb", args...).Run()
+		return nil, nil, err
+	})()
 	ctx := wirelessCtx(t)
 	reverse := func(guard func(context.Context) error) error {
 		return Mutate(ctx, "PHONE", "launch", guard, func(ctx context.Context) (Staged, error) {
@@ -223,5 +231,175 @@ func TestWirelessOnlyWhenAllowedAndUSBAbsent(t *testing.T) {
 	}
 	if got := l.read("adb.log"); !strings.Contains(got, "-s PHONE shell getprop ro.build.id") || strings.Contains(got, "-t 7") {
 		t.Fatalf("USB not preferred: %q", got)
+	}
+}
+
+func TestWirelessReverseCleanupOwnership(t *testing.T) {
+	for _, mode := range []string{"success", "conflict", "lost proof", "changed mapping", "changed server", "lost proof on removal"} {
+		t.Run(mode, func(t *testing.T) {
+			l := newWirelessLab(t)
+			l.enroll()
+			ctx, cancel := context.WithCancel(wirelessCtx(t))
+			defer cancel()
+			removals := 0
+			defer SetAndroidAdbForTest(func(ctx context.Context, args ...string) ([]byte, []byte, error) {
+				if args[0] != "-t" || args[1] != "7" || args[2] != "reverse" || !Unattended(ctx) || !WirelessAllowed(ctx) {
+					t.Fatalf("unscoped: %v", args)
+				}
+				switch args[3] {
+				case "--no-rebind":
+					if mode == "lost proof" || mode == "conflict" {
+						l.write("t7", "OTHER", 0600)
+					}
+					if mode == "conflict" {
+						return nil, nil, errors.New("already mapped")
+					}
+				case "--list":
+					if mode == "changed mapping" {
+						return []byte("UsbFfs tcp:4567 tcp:9\n"), nil, nil
+					}
+					return []byte("UsbFfs tcp:4567 tcp:4567\n"), nil, nil
+				case "--remove":
+					if _, ok := ctx.Deadline(); !ok || ctx.Err() != nil || !InStage(ctx) {
+						t.Fatal("cleanup unbounded or cancelled")
+					}
+					removals++
+					if mode == "lost proof on removal" {
+						l.write("t7", "OTHER", 0600)
+					}
+				default:
+					t.Fatal(args)
+				}
+				return nil, nil, nil
+			})()
+			var undo func() error
+			err := Mutate(ctx, "PHONE", "launch", func(context.Context) error { return nil }, func(ctx context.Context) (Staged, error) {
+				var err error
+				undo, err = AcquireReverseTCP(ctx, "PHONE", 4567)
+				return Staged{}, err
+			})
+			cancel()
+			if mode == "lost proof" || mode == "conflict" {
+				if !errors.Is(err, adbserver.ErrIdentity) || undo != nil || removals != 0 {
+					t.Fatalf("ownership after failure: %v, removed %d", err, removals)
+				}
+			} else {
+				if err != nil || undo == nil {
+					t.Fatal(err)
+				}
+				if mode == "changed server" {
+					l.write("lsof", "#!/bin/sh\necho 43\n", 0700)
+				}
+				err = undo()
+				_ = undo()
+				want := 0
+				if mode == "success" || mode == "lost proof on removal" {
+					want = 1
+				}
+				if (err == nil) != (mode == "success") || removals != want {
+					t.Fatalf("cleanup: %v, removed %d", err, removals)
+				}
+			}
+			if log := l.read("adb.log"); strings.Contains(log, "reverse --remove") {
+				t.Fatalf("raw rollback: %s", log)
+			}
+		})
+	}
+}
+
+func TestWirelessStagingRollback(t *testing.T) {
+	for _, mode := range []string{"refusal", "cancel", "cleanup fails", "identity"} {
+		t.Run(mode, func(t *testing.T) {
+			l := newWirelessLab(t)
+			l.enroll()
+			l.write("app.apk", "APK", 0600)
+			ctx, cancel := context.WithCancel(wirelessCtx(t))
+			defer cancel()
+			if mode == "cleanup fails" {
+				l.write("rm", "#!/bin/sh\nexit 1\n", 0700)
+			}
+			refused := errors.New("owner returned")
+			guard := func(ctx context.Context) error {
+				if Operation(ctx) == "install" {
+					if mode == "cancel" {
+						cancel()
+						return nil
+					}
+					if mode == "identity" {
+						l.write("t7", "OTHER", 0600)
+						return nil
+					}
+					return refused
+				}
+				return nil
+			}
+			err := InstallGuarded(ctx, t.Context(), NewAndroidAdapter(), "PHONE", filepath.Join(l.dir, "app.apk"), guard)
+			want := refused
+			if mode == "cancel" {
+				want = context.Canceled
+			}
+			if mode == "identity" {
+				want = adbserver.ErrIdentity
+			}
+			files, _ := filepath.Glob(filepath.Join(l.dir, "dev/PHONE/spyder-*.apk"))
+			if !errors.Is(err, want) || l.read("dev/PHONE/pm.log") != "" {
+				t.Fatalf("install result: %v", err)
+			}
+			if mode == "cleanup fails" || mode == "identity" {
+				if !strings.Contains(err.Error(), "cleanup of ") || len(files) != 1 {
+					t.Fatalf("unreported cleanup: %v, %v", err, files)
+				}
+			} else if len(files) != 0 || !strings.Contains(l.read("adb.log"), "esac; rm -f /data/local/tmp/spyder-") {
+				t.Fatalf("cleanup: %v, %v", err, files)
+			}
+		})
+	}
+}
+
+func TestWirelessPendingReadsScopedAndCancellable(t *testing.T) {
+	l := newWirelessLab(t)
+	l.enroll()
+	ad := NewAndroidAdapter()
+	ctx, cancel := context.WithCancel(wirelessCtx(t))
+	defer cancel()
+	var calls int
+	defer SetAndroidAdbForTest(func(c context.Context, args ...string) ([]byte, []byte, error) {
+		calls++
+		if !Unattended(c) || !WirelessAllowed(c) || len(args) != 4 || args[0] != "-t" || args[1] != "7" || args[2] != "shell" || !strings.Contains(args[3], adbserver.IdentityMismatch) {
+			t.Fatalf("unguarded read: %v", args)
+		}
+		switch {
+		case strings.Contains(args[3], "pm list packages com.example.app"):
+			return []byte("pm=ok\npackage:com.example.app\nPackage [com.example.app]\nversionCode=3\nprobe=done\n"), nil, nil
+		case strings.HasSuffix(args[3], "cmd package list packages -U com.example.app"):
+			return []byte("package:com.example.app uid:10123\n"), nil, nil
+		case strings.Contains(args[3], "logcat -b crash") && strings.HasSuffix(args[3], "--uid=10123"):
+			cancel()
+			return nil, nil, c.Err()
+		default:
+			t.Fatalf("unexpected read: %v", args)
+		}
+		return nil, nil, nil
+	})()
+	exe, ok, err := ResolveExecutableContext(ctx, ad, "PHONE", "com.example.app")
+	if err != nil || !ok || exe != "com.example.app" {
+		t.Fatal(exe, ok, err)
+	}
+	if _, err := CrashesContext(ctx, ad, "PHONE", time.Now(), exe); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if _, _, err := ResolveExecutableContext(ctx, ad, "PHONE", exe); !errors.Is(err, context.Canceled) || calls != 3 {
+		t.Fatalf("after cancellation: %v, calls=%d", err, calls)
+	}
+}
+
+func TestWirelessCleanupAfterSuccessfulInstallIsNotInstallFailure(t *testing.T) {
+	l := newWirelessLab(t)
+	l.enroll()
+	l.write("app.apk", "APK", 0600)
+	l.write("rm", "#!/bin/sh\nexit 1\n", 0700)
+	err := InstallGuarded(wirelessCtx(t), t.Context(), NewAndroidAdapter(), "PHONE", filepath.Join(l.dir, "app.apk"), func(context.Context) error { return nil })
+	if !errors.Is(err, ErrInstalledCleanup) || strings.Count(l.read("dev/PHONE/pm.log"), "pm install") != 1 {
+		t.Fatalf("lost installation outcome: %v", err)
 	}
 }

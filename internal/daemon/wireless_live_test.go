@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"flag"
 	"image/png"
 	"net"
 	"os"
@@ -26,12 +27,15 @@ import (
 	"github.com/marcelocantos/spyder/internal/usbmuxstub"
 )
 
+// Environment alone must never start a live journey, even outside make.
+var liveWiFi = flag.Bool("spyder-live-wifi", false, "use a reserved Wi-Fi lab phone")
+
 // TestWirelessAlias_Live proves the same alias works before and after
 // losing every transport. Run make test-wireless in the lab pool with
 // wireless debugging on. Reserve the paired ASUS on the isolated daemon.
 func TestWirelessAlias_Live(t *testing.T) {
 	serial := os.Getenv("SPYDER_LIVE_WIFI_SERIAL")
-	if serial == "" {
+	if !*liveWiFi || serial == "" {
 		t.Skip("set SPYDER_LIVE_WIFI_SERIAL to the paired ASUS serial")
 	}
 	const alias = "ASUS"

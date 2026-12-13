@@ -81,23 +81,26 @@ type Supervisor struct {
 func New(args Args) *Supervisor {
 	s := &Supervisor{adb: args.Adb, addr: args.Addr, onRestart: args.OnRestart, evidence: args.Evidence, quiesce: args.Quiesce}
 	if s.addr == "" {
-		s.addr = DefaultAddr
-		// A private adb server can have its own USB selection and port.
-		// Watching the host server instead loses attachment invalidations
-		// and forces every wireless command to re-prove the same phone.
-		socket := os.Getenv("ADB_SERVER_SOCKET")
-		if socket == "" && os.Getenv("ANDROID_ADB_SERVER_PORT") != "" {
-			socket = "tcp:" + os.Getenv("ANDROID_ADB_SERVER_PORT")
-		}
-		if socket != "" {
-			s.addr = localSocket(socket)
-			s.external = s.addr != DefaultAddr
-		}
+		s.addr = serverAddress()
+		s.external = s.addr != DefaultAddr
 	}
 	if s.evidence == nil {
 		s.evidence = psEvidence
 	}
 	return s
+}
+
+// Use the same local server as the adb CLI for both attachment
+// invalidation and transport-bound reverse requests.
+func serverAddress() string {
+	socket := os.Getenv("ADB_SERVER_SOCKET")
+	if socket == "" && os.Getenv("ANDROID_ADB_SERVER_PORT") != "" {
+		socket = "tcp:" + os.Getenv("ANDROID_ADB_SERVER_PORT")
+	}
+	if socket == "" {
+		return DefaultAddr
+	}
+	return localSocket(socket)
 }
 
 // An unsupported or remote address cannot safely use the host tracker.

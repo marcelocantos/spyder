@@ -161,6 +161,16 @@ func ConnectionID(parent context.Context, platform, id string) string {
 	}
 	switch platform {
 	case "android":
+		if WirelessAllowed(parent) {
+			r := unattendedRoute(ctx, id)
+			if r.Attached && r.Transport != "" {
+				prefix := ""
+				if r.Wireless {
+					prefix = "wifi:"
+				}
+				return attachment(prefix + "transport_id:" + r.Transport)
+			}
+		}
 		raw, _, err := adbProbe(ctx, "devices", "-l")
 		if err != nil {
 			return ""
@@ -177,13 +187,6 @@ func ConnectionID(parent context.Context, platform, id string) string {
 					}
 					return attachment(s)
 				}
-			}
-		}
-		// A Wi-Fi attachment, for a standing order reaching the phone
-		// that way (🎯T322): its own transport number on this server.
-		if WirelessAllowed(parent) {
-			if r := unattendedRoute(ctx, id); r.Wireless && r.Transport != "" {
-				return attachment("wifi:transport_id:" + r.Transport)
 			}
 		}
 	case "ios":
