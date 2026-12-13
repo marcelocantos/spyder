@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marcelocantos/spyder/internal/adbstub"
 	"github.com/marcelocantos/spyder/internal/requester"
 	"github.com/marcelocantos/spyder/internal/standing"
 	"github.com/marcelocantos/spyder/internal/usbmuxstub"
@@ -34,7 +35,7 @@ func TestInstalledVersion_Live(t *testing.T) {
 	if !*liveInstalled {
 		t.Skip("make test-installed-version in the lab pool")
 	}
-	if os.Getenv(usbmuxstub.EnvSocket) == "" {
+	if adbstub.LiveRequested() || usbmuxstub.Verify() != nil {
 		t.Fatal("requires the hermetic usbmux stub")
 	}
 	dir := t.TempDir()
@@ -133,7 +134,11 @@ func TestInstalledVersion_Live(t *testing.T) {
 		time.Sleep(time.Second)
 	}
 	const bin = "../../bin/spyder"
-	start(exec.Command(bin, "serve", "--addr", addr), spyPort)
+	// usbmuxstub isolates the iOS protocol. Also exclude xcrun and
+	// ioreg so the daemon's background census cannot list host devices.
+	daemon := exec.Command(bin, "serve", "--addr", addr)
+	daemon.Env = append(os.Environ(), "PATH="+filepath.Join(sdk, "platform-tools"))
+	start(daemon, spyPort)
 	query := func() string { return run(bin, "installed-version", alias, pkg, "--json") }
 	run(bin, "install", alias, first)
 	run("adb", "-s", serial, "install", "-r", latest)
@@ -183,6 +188,7 @@ func TestInstalledVersion_Live(t *testing.T) {
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
+	got.Recorded.Path = ""
 	if out := query(); json.Unmarshal([]byte(out), &got) != nil || got.Recorded.Path != latest || got.Recorded.Digest != want || before == "" || pid() != before || reports.Load() != 0 {
 		t.Fatalf("replacement or stale ledger: %s", out)
 	}
