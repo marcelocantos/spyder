@@ -19,6 +19,12 @@ func wirelessFixture(t *testing.T) func(string, string) {
 	dir := t.TempDir()
 	t.Setenv("SPYDER_DATA_DIR", dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Never look at the host's real adb server from a unit test.
+	oldPID, oldCharge := serverPIDOf, chargeOf
+	serverPIDOf = func(string) int { return 4242 }
+	chargeOf = func(pid int) (int, string) { return pid, "/test/adb" }
+	resetLocalNetMemory()
+	t.Cleanup(func() { serverPIDOf, chargeOf = oldPID, oldCharge; resetLocalNetMemory() })
 	write := func(name, body string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0700); err != nil {

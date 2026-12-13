@@ -30,6 +30,7 @@ package adbserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -123,8 +124,14 @@ type LocalNetwork struct {
 	WaitingFor     string    `json:"waiting_for,omitempty"`
 	LastRestart    time.Time `json:"last_restart,omitzero"`
 	LastRestartPID int       `json:"last_restart_pid,omitempty"`
-	Since          time.Time `json:"since"`
-	Checked        time.Time `json:"checked"`
+	// FaultPID is the server pid the confirmed evidence was gathered
+	// on; only that server may be restarted for it.
+	FaultPID int `json:"fault_pid,omitempty"`
+	// RecordError is set while Spyder cannot read or write this record;
+	// it cannot keep its restart history, so it does not restart.
+	RecordError string    `json:"record_error,omitempty"`
+	Since       time.Time `json:"since"`
+	Checked     time.Time `json:"checked"`
 }
 
 var localNet struct {
@@ -155,12 +162,25 @@ func LoadLocalNetwork() (LocalNetwork, error) {
 // and persists it when it changed or the last write is stale. The
 // restart history survives a daemon restart: it is read back once.
 func updateLocalNet(f func(*LocalNetwork)) LocalNetwork {
+	st, _ := recordLocalNet(f, false)
+	return st
+}
+
+// recordLocalNet is updateLocalNet that, with force, always writes and
+// reports whether the record reached disk. An unreadable history counts
+// as a restart just now: unknown history must not permit a restart.
+func recordLocalNet(f func(*LocalNetwork), force bool) (LocalNetwork, error) {
 	localNet.Lock()
 	defer localNet.Unlock()
 	if !localNet.loaded {
 		localNet.loaded = true
-		if old, err := LoadLocalNetwork(); err == nil {
+		old, err := LoadLocalNetwork()
+		switch {
+		case err == nil:
 			localNet.st.LastRestart, localNet.st.LastRestartPID = old.LastRestart, old.LastRestartPID
+		case !errors.Is(err, os.ErrNotExist):
+			localNet.st.LastRestart = time.Now()
+			slog.Warn("adb server: Local Network record unreadable; no automatic restart for a day", "error", err)
 		}
 	}
 	before, _ := json.Marshal(withoutClock(localNet.st))
@@ -173,16 +193,36 @@ func updateLocalNet(f func(*LocalNetwork)) LocalNetwork {
 		localNet.st.Since = now
 	}
 	after, _ := json.Marshal(withoutClock(localNet.st))
-	if string(before) != string(after) || now.Sub(localNet.saved) >= stateRefresh {
-		if b, err := json.MarshalIndent(localNet.st, "", "  "); err == nil {
-			path := localNetPath()
-			tmp := path + ".tmp"
-			if os.WriteFile(tmp, b, 0o600) == nil && os.Rename(tmp, path) == nil {
-				localNet.saved = now
+	var werr error
+	if force || localNet.st.RecordError != "" || string(before) != string(after) || now.Sub(localNet.saved) >= stateRefresh {
+		werr = writeLocalNet(localNet.st)
+		if werr == nil {
+			localNet.saved = now
+			if localNet.st.RecordError != "" {
+				localNet.st.RecordError = ""
+				summarise(&localNet.st, now)
+				werr = writeLocalNet(localNet.st)
 			}
 		}
+		if werr != nil && localNet.st.RecordError == "" {
+			localNet.st.RecordError = werr.Error()
+			summarise(&localNet.st, now)
+		}
 	}
-	return cloneLocalNet(localNet.st)
+	return cloneLocalNet(localNet.st), werr
+}
+
+var writeLocalNet = func(st LocalNetwork) error {
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	path := localNetPath()
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 func withoutClock(st LocalNetwork) LocalNetwork {
@@ -204,8 +244,10 @@ func cloneLocalNet(st LocalNetwork) LocalNetwork {
 // may restart the server, from the per-endpoint evidence.
 func summarise(st *LocalNetwork, now time.Time) {
 	for k, ev := range st.Endpoints {
-		if now.Sub(ev.LastFailure) > evidenceMaxAge {
-			delete(st.Endpoints, k) // the phone went away or recovered unseen
+		// Evidence belongs to the server it was gathered on; a
+		// replacement starts clean.
+		if now.Sub(ev.LastFailure) > evidenceMaxAge || ev.ServerPID != st.ServerPID {
+			delete(st.Endpoints, k)
 		}
 	}
 	var confirmed, unreachable, suspected []*EndpointEvidence
@@ -223,8 +265,14 @@ func summarise(st *LocalNetwork, now time.Time) {
 	ownerMust := chargedToSpyder(st.ChargedTo) && st.LastRestartPID != 0 && st.ServerPID != st.LastRestartPID
 	st.AutoRecovery = ""
 	switch {
+	case st.RecordError != "":
+		st.AutoRecovery = "Spyder cannot keep its restart record (" + st.RecordError + "), so it will not restart the adb server on its own"
+	case st.ServerPID == 0:
+		st.AutoRecovery = "Spyder cannot tell which process is the adb server, so it will not restart it on its own"
 	case !chargeKnown():
 		st.AutoRecovery = "this macOS does not say which process the adb server's Local Network access is charged to, so Spyder will not restart it on its own"
+	case st.ChargedTo == "":
+		st.AutoRecovery = "Spyder cannot tell which process the adb server is charged to, so it will not restart it on its own"
 	case ownerMust:
 		st.AutoRecovery = "Spyder already restarted the adb server and the one it started is still denied"
 	case !st.LastRestart.IsZero() && now.Sub(st.LastRestart) < restartCap:
@@ -234,6 +282,7 @@ func summarise(st *LocalNetwork, now time.Time) {
 	case len(confirmed) > 0:
 		ev := confirmed[0]
 		st.State = LocalNetServerDenied
+		st.FaultPID = ev.ServerPID
 		switch {
 		case ownerMust:
 			st.Detail = fmt.Sprintf("%s has no Local Network access although Spyder reaches %s (%s) and started it; %s",
@@ -266,6 +315,7 @@ func summarise(st *LocalNetwork, now time.Time) {
 	}
 	if st.State != LocalNetServerDenied {
 		st.WaitingFor = ""
+		st.FaultPID = 0
 	}
 }
 
@@ -343,7 +393,7 @@ func noteNoRoute(ctx context.Context, addr, device, endpoint string) string {
 		}
 		ev.Failures++
 		ev.LastFailure = now
-		if ev.State == EndpointSuspected && ev.Failures >= confirmFailures &&
+		if ev.State == EndpointSuspected && pid != 0 && ev.Failures >= confirmFailures &&
 			ev.LastFailure.Sub(ev.FirstFailure) >= confirmWindow && st.ReachedBy != pid {
 			ev.State = EndpointConfirmed
 		}
@@ -381,8 +431,9 @@ func noteReachable(device, endpoint string) {
 	if !stale {
 		return
 	}
+	_, charged := chargeOf(pid)
 	st := updateLocalNet(func(st *LocalNetwork) {
-		st.ReachedBy = pid
+		st.ReachedBy, st.ServerPID, st.ChargedTo = pid, pid, charged
 		for k, ev := range st.Endpoints {
 			if k == endpoint || ev.Device == device {
 				delete(st.Endpoints, k)
@@ -415,21 +466,34 @@ func (s *Supervisor) heal(ctx context.Context) {
 			if st.State != LocalNetServerDenied || st.AutoRecovery != "" {
 				break
 			}
-			release, busy := s.quiesce()
-			if release == nil {
-				updateLocalNet(func(st *LocalNetwork) { st.WaitingFor = busy })
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(idlePoll):
-				}
-				continue
+			busy := s.quiesceAndRestart(ctx, st.FaultPID)
+			if busy == "" {
+				break
 			}
-			s.restartAtFault(ctx, st.ServerPID)
-			release()
-			break
+			updateLocalNet(func(st *LocalNetwork) { st.WaitingFor = busy })
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(idlePoll):
+			}
 		}
 	}
+}
+
+// quiesceAndRestart takes the barriers and restarts the server at fault,
+// or returns what is busy. The barriers are released however it ends,
+// panics included.
+func (s *Supervisor) quiesceAndRestart(ctx context.Context, faultPID int) (busy string) {
+	release, busy := s.quiesce()
+	if release == nil {
+		if busy == "" {
+			busy = "the barriers were refused without a reason"
+		}
+		return busy
+	}
+	defer release()
+	s.restartAtFault(ctx, faultPID)
+	return ""
 }
 
 // restartAtFault stops the server if it is still faultPID, under the
@@ -448,9 +512,17 @@ func (s *Supervisor) restartAtFault(ctx context.Context, faultPID int) {
 		return
 	}
 	_, charged := chargeOf(pid)
-	updateLocalNet(func(st *LocalNetwork) {
+	if charged == "" {
+		slog.Warn("adb server: cannot tell who it is charged to; not restarting", "pid", pid)
+		return
+	}
+	// No record, no restart: the cap depends on it.
+	if _, err := recordLocalNet(func(st *LocalNetwork) {
 		st.WaitingFor, st.LastRestart, st.LastRestartPID = "", time.Now(), pid
-	})
+	}, true); err != nil {
+		slog.Warn("adb server: cannot record the Local Network restart; not restarting", "error", err)
+		return
+	}
 	slog.Warn("adb server: restarting under Spyder to regain Local Network access", "pid", pid, "charged_to", charged)
 	s.healing.Store(true)
 	if _, err := run(ctx, s.adb, "kill-server"); err != nil {
@@ -486,17 +558,23 @@ func HostBusy(ctx context.Context) string {
 	var busy []string
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
-	if out, err := exec.CommandContext(ctx, "adb", "forward", "--list").Output(); err == nil {
-		if n := len(strings.Fields(string(out))) / 3; n > 0 {
-			busy = append(busy, fmt.Sprintf("%d adb forward(s)", n))
-		}
+	// A probe that cannot answer counts as busy: unknown never
+	// authorises the restart.
+	if out, err := hostCommand(ctx, "adb", "forward", "--list"); err != nil {
+		busy = append(busy, "adb forward mappings unknown ("+err.Error()+")")
+	} else if n := len(strings.Fields(string(out))) / 3; n > 0 {
+		busy = append(busy, fmt.Sprintf("%d adb forward(s)", n))
 	}
-	if ps, err := exec.CommandContext(ctx, "ps", "-axo", "pid=,ppid=,command=").Output(); err == nil {
-		if n := foreignADBClients(string(ps), os.Getpid()); n > 0 {
-			busy = append(busy, fmt.Sprintf("%d adb client(s) of other programs", n))
-		}
+	if ps, err := hostCommand(ctx, "ps", "-axo", "pid=,ppid=,command="); err != nil || len(ps) == 0 {
+		busy = append(busy, fmt.Sprintf("adb clients unknown (ps: %v)", err))
+	} else if n := foreignADBClients(string(ps), os.Getpid()); n > 0 {
+		busy = append(busy, fmt.Sprintf("%d adb client(s) of other programs", n))
 	}
 	return strings.Join(busy, ", ")
+}
+
+var hostCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return exec.CommandContext(ctx, name, args...).Output()
 }
 
 // foreignADBClients counts adb client processes not started by self.

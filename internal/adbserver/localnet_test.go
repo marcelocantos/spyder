@@ -375,3 +375,131 @@ func TestStartLosingTheRaceIsNotAFailure(t *testing.T) {
 		t.Fatal("start = nil with no server answering")
 	}
 }
+
+// Class: unknown or failed state never authorises the restart.
+
+func TestHostBusyUnknownIsBusy(t *testing.T) {
+	old := hostCommand
+	t.Cleanup(func() { hostCommand = old })
+	hostCommand = func(_ context.Context, name string, _ ...string) ([]byte, error) {
+		if name == "adb" {
+			return nil, errors.New("exit status 1")
+		}
+		return []byte(""), nil // ps answered nothing
+	}
+	busy := HostBusy(context.Background())
+	if !strings.Contains(busy, "forward mappings unknown") || !strings.Contains(busy, "adb clients unknown") {
+		t.Fatalf("busy = %q", busy)
+	}
+	hostCommand = func(_ context.Context, name string, _ ...string) ([]byte, error) {
+		if name == "adb" {
+			return nil, nil
+		}
+		return []byte("1 0 /sbin/launchd\n"), nil
+	}
+	if busy := HostBusy(context.Background()); busy != "" {
+		t.Fatalf("idle host busy = %q", busy)
+	}
+}
+
+// If the restart cannot be recorded, it is not made, and no further
+// restart is attempted while the record cannot be written.
+func TestUnrecordedRestartIsNotMade(t *testing.T) {
+	setupLocalNet(t)
+	adb, calls := recordingADB(t)
+	s := New(Args{Adb: adb, Addr: answering(t), Quiesce: func() (func(), string) { return func() {}, "" }})
+	confirmFold(t)
+	oldWrite := writeLocalNet
+	t.Cleanup(func() { writeLocalNet = oldWrite })
+	writeLocalNet = func(LocalNetwork) error { return errors.New("disk full") }
+	st := updateLocalNet(func(*LocalNetwork) {})
+	if busy := s.quiesceAndRestart(context.Background(), st.FaultPID); busy != "" {
+		t.Fatalf("busy %q", busy)
+	}
+	if got := readCalls(calls); got != "" {
+		t.Fatalf("restarted without a record: %q", got)
+	}
+	st = updateLocalNet(func(*LocalNetwork) {})
+	if st.RecordError == "" || st.AutoRecovery == "" {
+		t.Fatalf("record error not surfaced: %+v", st)
+	}
+	writeLocalNet = oldWrite
+	st = updateLocalNet(func(*LocalNetwork) {})
+	if st.RecordError != "" {
+		t.Fatalf("record error stuck after writes recover: %q", st.RecordError)
+	}
+}
+
+// An unreadable record means unknown restart history: treat it as a
+// restart just now.
+func TestUnreadableHistoryCountsAsRecentRestart(t *testing.T) {
+	setupLocalNet(t)
+	if err := os.WriteFile(localNetPath(), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	confirmFoldNoHeal(t)
+	if st, _ := LoadLocalNetwork(); !strings.Contains(st.AutoRecovery, "once a day") {
+		t.Fatalf("auto %q", st.AutoRecovery)
+	}
+}
+
+// Unknown attribution or an unknown server pid authorises nothing.
+func TestUnknownServerOrChargeDisablesRestart(t *testing.T) {
+	h := setupLocalNet(t)
+	h.charged.Store("")
+	confirmFoldNoHeal(t)
+	if st, _ := LoadLocalNetwork(); st.State != LocalNetServerDenied || !strings.Contains(st.AutoRecovery, "charged to") {
+		t.Fatalf("unknown charge: %q %q", st.State, st.AutoRecovery)
+	}
+	h = setupLocalNet(t)
+	h.pid.Store(0)
+	for range confirmFailures {
+		noteNoRoute(context.Background(), DefaultAddr, "FOLD", foldEP)
+	}
+	ageEvidence(foldEP, confirmWindow)
+	noteNoRoute(context.Background(), DefaultAddr, "FOLD", foldEP)
+	if drainHeal() {
+		t.Fatal("restart requested with no known server pid")
+	}
+	if st, _ := LoadLocalNetwork(); st.State == LocalNetServerDenied {
+		t.Fatal("confirmed a fault on an unknown server")
+	}
+}
+
+// Evidence belongs to the server it was gathered on: once the server is
+// replaced, the old confirmation is gone and cannot restart the new one.
+func TestEvidenceIsKeyedByServer(t *testing.T) {
+	h := setupLocalNet(t)
+	confirmFold(t)
+	h.pid.Store(200)
+	localNet.Lock()
+	localNet.pidAt = time.Time{} // the replacement is seen at once
+	localNet.Unlock()
+	noteNoRoute(context.Background(), DefaultAddr, "TAB", tabEP)
+	st, _ := LoadLocalNetwork()
+	if _, ok := st.Endpoints[foldEP]; ok || st.State == LocalNetServerDenied || st.FaultPID != 0 {
+		t.Fatalf("old server's confirmation survived its replacement: %+v", st)
+	}
+	if drainHeal() {
+		t.Fatal("restart requested for the replacement on old evidence")
+	}
+}
+
+// The barriers are released even if the restart panics.
+func TestRestartPanicReleasesBarriers(t *testing.T) {
+	setupLocalNet(t)
+	var released atomic.Bool
+	s := New(Args{Adb: "/nonexistent", Addr: "127.0.0.1:1", Quiesce: func() (func(), string) {
+		return func() { released.Store(true) }, ""
+	}})
+	old := chargeOf
+	chargeOf = func(int) (int, string) { panic("attribution exploded") }
+	t.Cleanup(func() { chargeOf = old })
+	func() {
+		defer func() { _ = recover() }()
+		s.quiesceAndRestart(context.Background(), 100)
+	}()
+	if !released.Load() {
+		t.Fatal("barriers held after a panic in the restart")
+	}
+}
