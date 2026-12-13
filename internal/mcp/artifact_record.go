@@ -41,6 +41,20 @@ func (r *artifactRecord) note(id, bundleID, path string) {
 	r.m[artifactKey(id, bundleID)] = fp
 }
 
+// noteFingerprint records that the build with fingerprint fp was
+// installed as bundleID on id.
+func (r *artifactRecord) noteFingerprint(id, bundleID, fp string) {
+	if fp == "" || bundleID == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.m == nil {
+		r.m = map[string]string{}
+	}
+	r.m[artifactKey(id, bundleID)] = fp
+}
+
 // current reports whether the artifact at path is, unchanged, the last
 // build this daemon installed as bundleID on id. Anything else — a new
 // build, a different artifact, an install made by someone else or

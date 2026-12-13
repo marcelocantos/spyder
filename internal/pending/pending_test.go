@@ -6,6 +6,7 @@ package pending
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -30,6 +31,8 @@ type harness struct {
 	away    bool
 	awayWhy string
 	idleErr error
+	// runFn, when set, answers Run for the nth run (from 0).
+	runFn func(n int, a Action) (string, error)
 }
 
 func newHarness(t *testing.T, path string) *harness {
@@ -58,8 +61,12 @@ func newHarness(t *testing.T, path string) *harness {
 		},
 		Run: func(ctx context.Context, a Action) (string, error) {
 			h.mu.Lock()
+			n, fn := len(h.ran), h.runFn
 			h.ran = append(h.ran, a.ID)
 			h.mu.Unlock()
+			if fn != nil {
+				return fn(n, a)
+			}
 			return "installed", h.runErr
 		},
 		Report: func(ctx context.Context, r Report) error { h.reports <- r; return nil },
@@ -167,6 +174,7 @@ func TestSurvivesRestartAndHidesTheWebhook(t *testing.T) {
 	h := newHarness(t, path)
 	req := fold
 	req.WebhookURL = "https://example.test/hook"
+	req.Replayable = true // the install/launch shorthand may run again
 	a, err := h.m.Add(req)
 	if err != nil {
 		t.Fatal(err)
@@ -375,5 +383,159 @@ func TestWhenUsableIgnoresIdle(t *testing.T) {
 	}
 	if r := h.report(t); r.Action.State != StateDone {
 		t.Fatalf("report %+v", r.Action)
+	}
+}
+
+// --- the review of 3dfa55f0..71315d9e -------------------------------------
+
+// Finding 11: a script that the daemon's stop cut short is not run again
+// from the top. It may already have done part of its work, so the action
+// ends as failed, says why, and is reported; it never runs a second time.
+func TestInterruptedScriptIsNotReplayedAfterARestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pending.json")
+	h := newHarness(t, path)
+	req := fold // Script: emit(1), not marked Replayable
+	a, err := h.m.Add(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.m.mu.Lock()
+	r := h.m.records[a.ID]
+	r.State, r.Attempts = StateRunning, 1
+	h.m.records[a.ID] = r
+	_ = h.m.saveLocked()
+	h.m.mu.Unlock()
+
+	h2 := newHarness(t, path)
+	got := h2.m.List()
+	if len(got) != 1 || got[0].State != StateFailed || !strings.Contains(got[0].Error, "was not run again") {
+		t.Fatalf("after restart %+v", got)
+	}
+	close(h2.connect) // the device is right there
+	h2.start(t)
+	if rep := h2.report(t); rep.Action.State != StateFailed || rep.Action.ID != a.ID {
+		t.Fatalf("report %+v", rep.Action)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := h2.ranCount(); n != 0 {
+		t.Fatalf("the interrupted script ran again (%d times)", n)
+	}
+	// And the failure is on disk, so a second restart does not report it again.
+	h3 := newHarness(t, path)
+	if got := h3.m.List(); got[0].State != StateFailed || !got[0].Reported {
+		t.Fatalf("after a second restart %+v", got)
+	}
+}
+
+// Finding 11: the deadline covers the wait for the device's reservation.
+// Run says the action expired there, and it ends as expired, not failed.
+func TestExpiryDuringTheReservationWaitIsAnExpiry(t *testing.T) {
+	h := newHarness(t, filepath.Join(t.TempDir(), "pending.json"))
+	h.runFn = func(int, Action) (string, error) {
+		return "", &Expired{Reason: "the device stayed leased: held by office"}
+	}
+	close(h.connect)
+	h.start(t)
+	if _, err := h.m.Add(fold); err != nil {
+		t.Fatal(err)
+	}
+	rep := h.report(t)
+	if rep.Action.State != StateExpired || !strings.Contains(rep.Action.Error, "held by office") {
+		t.Fatalf("report %+v", rep.Action)
+	}
+}
+
+// Finding 3: Run found, under the device's gate and before changing
+// anything, that the owner had come back. The action goes back to waiting
+// and fires when they are away again; it is not a failure.
+func TestOwnerReturningBeforeTheFirstChangeSendsTheActionBackToWaiting(t *testing.T) {
+	old, oldIdle := readyPoll, idlePoll
+	readyPoll, idlePoll = 5*time.Millisecond, 5*time.Millisecond
+	t.Cleanup(func() { readyPoll, idlePoll = old, oldIdle })
+	h := newHarness(t, filepath.Join(t.TempDir(), "pending.json"))
+	h.away = true
+	seenWaiting := make(chan Action, 1)
+	h.runFn = func(n int, a Action) (string, error) {
+		if n == 0 {
+			return "", &NotYet{Reason: "the screen is on and unlocked (last touch 1s ago)"}
+		}
+		return "installed", nil
+	}
+	close(h.connect)
+	h.start(t)
+	req := fold
+	req.When = WhenIdle
+	a, err := h.m.Add(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			if cur, ok := h.m.get(a.ID); ok && cur.State == StateWaiting && cur.Blocked != "" {
+				seenWaiting <- cur.Action
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	rep := h.report(t)
+	if rep.Action.State != StateDone || rep.Action.Attempts != 2 {
+		t.Fatalf("report %+v", rep.Action)
+	}
+	if n := h.ranCount(); n != 2 {
+		t.Fatalf("ran %d times, want the deferred try and the real one", n)
+	}
+	select {
+	case w := <-seenWaiting:
+		if !strings.Contains(w.Blocked, "last touch") {
+			t.Fatalf("blocked = %q", w.Blocked)
+		}
+	default:
+	}
+}
+
+// Finding 7: when=idle on iOS could never fire, so it is refused.
+func TestIdleOnIOSIsRefused(t *testing.T) {
+	h := newHarness(t, filepath.Join(t.TempDir(), "pending.json"))
+	req := Request{Device: "Pippa", DeviceID: "00008103-000D39301A6A201E", Platform: "ios", When: WhenIdle, Script: "emit(1)", T3Thread: "t"}
+	if _, err := h.m.Add(req); err == nil || !strings.Contains(err.Error(), "iOS") || !strings.Contains(err.Error(), "when=usable") {
+		t.Fatalf("idle on iOS: %v", err)
+	}
+	req.When = WhenUsable
+	if _, err := h.m.Add(req); err != nil {
+		t.Fatalf("usable on iOS: %v", err)
+	}
+}
+
+// Finding 9: an action exists only once it is saved, and a cancel that
+// cannot be saved says so instead of quietly resurrecting after a restart.
+func TestAddAndCancelDoNotHideAFailedSave(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	h := newHarness(t, filepath.Join(dir, "pending.json"))
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.m.Add(fold); err == nil || !strings.Contains(err.Error(), "not registered") {
+		t.Fatalf("Add with an unwritable store: %v", err)
+	}
+	if got := h.m.List(); len(got) != 0 {
+		t.Fatalf("an action that could not be saved is live: %+v", got)
+	}
+	_ = os.Chmod(dir, 0o700)
+	a, err := h.m.Add(fold)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(dir, 0o500)
+	got, err := h.m.Cancel(a.ID)
+	if err == nil || !strings.Contains(err.Error(), "saving the cancellation failed") {
+		t.Fatalf("Cancel with an unwritable store: %v", err)
+	}
+	if got.State != StateCancelled {
+		t.Fatalf("the action was left running: %+v", got)
 	}
 }

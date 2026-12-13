@@ -31,6 +31,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/appchannel"
 	"github.com/marcelocantos/spyder/internal/baselines"
 	"github.com/marcelocantos/spyder/internal/dashboard"
+	"github.com/marcelocantos/spyder/internal/datalock"
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/goios"
 	"github.com/marcelocantos/spyder/internal/hostguard"
@@ -500,31 +501,14 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 	} else {
 		handler.SetNotifications(notifications)
 	}
-	// Pending actions (🎯T313): the device wait is the notification one,
-	// which admits an Android device only once it is authorised.
-	if pend, err := pending.Open(&pending.Args{
-		Path:   filepath.Join(paths.Base(), "pending.json"),
-		Wait:   notify.WaitDevice,
-		Ready:  device.Usable,
-		Idle:   handler.PendingIdle,
-		Run:    handler.RunPendingAction,
-		Report: handler.ReportPendingAction,
-	}); err != nil {
-		slog.Error("pending actions unavailable", "error", err)
+	// Standing orders, pending actions and the record of installed builds
+	// are whole-file stores with one writer (🎯T315). A second daemon on
+	// the same data directory would overwrite this one's changes and run
+	// the same orders on the same devices, so it runs without them.
+	if err := datalock.Acquire(paths.Base(), "spyder serve "+cfg.Addr); err != nil {
+		slog.Error("standing orders, pending actions and the build ledger are off in this daemon: another daemon owns them. Give this one its own SPYDER_DATA_DIR to use them", "error", err)
 	} else {
-		handler.SetPending(pend)
-	}
-	// Standing orders (🎯T315) and the durable record of installed builds
-	// they and pending actions share.
-	handler.SetBuildLedger(filepath.Join(paths.Base(), "installed-builds.json"))
-	standingArgs := handler.StandingArgs()
-	standingArgs.Path = filepath.Join(paths.Base(), "orders.json")
-	standingArgs.Wait = notify.WaitDevice
-	standingArgs.Ready = device.Reachable
-	if orders, err := standing.Open(&standingArgs); err != nil {
-		slog.Error("standing orders unavailable", "error", err)
-	} else {
-		handler.SetStanding(orders)
+		openOrders(handler)
 	}
 	handler.SetVerifyStateDir(paths.VerifyDir())
 	// Simulator leases (🎯T188); Run starts the reaper.
@@ -628,6 +612,39 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 // be built (a damaged bindings.json, an unreadable identity, a relay CA that
 // cannot be loaded). An empty relay still yields a backend so stored bindings
 // can be listed and revoked.
+// openOrders attaches the stores this daemon is the one writer of:
+// pending actions (🎯T313), standing orders (🎯T315) and the durable
+// record of installed builds they share.
+func openOrders(handler *spydermcp.Handler) {
+	// The device wait is the notification one, which admits an Android
+	// device only once it is authorised.
+	if pend, err := pending.Open(&pending.Args{
+		Path:   filepath.Join(paths.Base(), "pending.json"),
+		Wait:   notify.WaitDevice,
+		Ready:  device.Usable,
+		Idle:   handler.PendingIdle,
+		Run:    handler.RunPendingAction,
+		Report: handler.ReportPendingAction,
+	}); err != nil {
+		slog.Error("pending actions unavailable", "error", err)
+	} else {
+		handler.SetPending(pend)
+	}
+	handler.SetSnapshotDir(filepath.Join(paths.Base(), "build-snapshots"))
+	if err := handler.SetBuildLedger(filepath.Join(paths.Base(), "installed-builds.json")); err != nil {
+		slog.Error("the record of installed builds could not be read; it starts empty, so standing orders may install a build a device already has", "error", err)
+	}
+	standingArgs := handler.StandingArgs()
+	standingArgs.Path = filepath.Join(paths.Base(), "orders.json")
+	standingArgs.Wait = notify.WaitDevice
+	standingArgs.Ready = device.Reachable
+	if orders, err := standing.Open(&standingArgs); err != nil {
+		slog.Error("standing orders unavailable", "error", err)
+	} else {
+		handler.SetStanding(orders)
+	}
+}
+
 func buildPigeon(cfg Config, relay *streamrelay.Relay) (*pigeonback.Backend, error) {
 	dir := cfg.PigeonStateDir
 	if dir == "" {

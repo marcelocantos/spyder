@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -29,19 +28,19 @@ import (
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 )
 
-const (
-	// standingCommandTimeout bounds a resolver command.
-	standingCommandTimeout = 20 * time.Second
-	// standingProbeTimeout bounds one question to a device.
-	standingProbeTimeout = 20 * time.Second
-)
+// standingProbeTimeout bounds one question to a device.
+const standingProbeTimeout = 20 * time.Second
 
 // SetStanding attaches the standing-order manager. Its Args must come
 // from StandingArgs.
 func (h *Handler) SetStanding(m *standing.Manager) { h.standing = m }
 
-// SetBuildLedger attaches the durable record of installed builds.
-func (h *Handler) SetBuildLedger(path string) { h.ledger = openBuildLedger(path) }
+// SetBuildLedger attaches the durable record of installed builds and
+// returns why the file there could not be read, when it could not.
+func (h *Handler) SetBuildLedger(path string) error {
+	h.ledger = openBuildLedger(path)
+	return h.ledger.Err()
+}
 
 // RunStanding runs the standing-order watchers until ctx ends.
 func (h *Handler) RunStanding(ctx context.Context) {
@@ -66,13 +65,13 @@ func (h *Handler) StandingArgs() standing.Args {
 
 // standingIdle says whether the owner is away from the device.
 func (h *Handler) standingIdle(ctx context.Context, d standing.DeviceRef, bundleID string) (bool, string, error) {
-	why, err := h.installBlocker(ctx, d.Alias, d.Platform, d.ID, []string{bundleID})
+	why, err := h.installBlocker(ctx, deviceTarget{Alias: d.Alias, Platform: d.Platform, ID: d.ID}, []string{bundleID})
 	return why == "", why, err
 }
 
 func (h *Handler) lastInstalled(d standing.DeviceRef, bundleID string) (standing.Ledger, bool) {
 	e, ok := h.ledger.last(d.ID, bundleID)
-	return standing.Ledger{Fingerprint: e.Fingerprint, BuiltAt: e.BuiltAt}, ok
+	return standing.Ledger{Fingerprint: e.Fingerprint, BuiltAt: e.BuiltAt, Incomplete: e.Incomplete}, ok
 }
 
 // --- finding the latest build ------------------------------------------
@@ -113,6 +112,9 @@ func readBuildIdentity(path string) (buildIdentity, error) {
 		if err != nil {
 			return buildIdentity{}, err
 		}
+		// CFBundleVersion is what the device reports for the installed
+		// app, so the two can be ordered.
+		id.VersionCode = iosBundleVersionFromApp(path)
 	default:
 		return buildIdentity{}, fmt.Errorf("%s is not an .apk or .app", path)
 	}
@@ -135,19 +137,9 @@ func (h *Handler) resolveStandingBuild(ctx context.Context, o standing.Order) (s
 			return standing.Build{}, err
 		}
 		candidates = matches
-	case o.Source.Command != "":
-		fields := strings.Fields(o.Source.Command)
-		cctx, cancel := context.WithTimeout(ctx, standingCommandTimeout)
-		defer cancel()
-		var stderr bytes.Buffer
-		cmd := exec.CommandContext(cctx, fields[0], fields[1:]...)
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil {
-			return standing.Build{}, fmt.Errorf("source command: %v %s", err, truncateStr(stderr.String(), 200))
-		}
-		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-		candidates = []string{strings.TrimSpace(lines[len(lines)-1])}
+	default:
+		// An order stored by a daemon that still ran command sources.
+		return standing.Build{}, errors.New("this order finds its build with a command, which spyder no longer runs (it gave whoever could add an order a host program run with the daemon's permissions). Remove the order and add it again with a glob")
 	}
 	type cand struct {
 		path  string
@@ -205,10 +197,22 @@ func (h *Handler) probeStanding(ctx context.Context, d standing.DeviceRef, bundl
 		if h.ios == nil {
 			return standing.Installed{}, errors.New("iOS adapter unavailable")
 		}
-		// iOS does not say when an app was installed or give a
-		// comparable build number, so presence is all it adds to the ledger.
-		_, installed, err := h.ios.ResolveExecutable(d.ID, bundleID)
-		return standing.Installed{Present: installed}, err
+		// iOS does not say when an app was installed. It does say
+		// whether it is there and its CFBundleVersion, which is what
+		// keeps an order from replacing a newer build with an older one.
+		p, ok := h.ios.(device.AppVersionProber)
+		if !ok {
+			_, installed, err := h.ios.ResolveExecutable(d.ID, bundleID)
+			return standing.Installed{Present: installed}, err
+		}
+		v, err := p.AppVersion(ctx, d.ID, bundleID)
+		switch {
+		case errors.Is(err, device.ErrAppNotInstalled):
+			return standing.Installed{}, nil
+		case err != nil:
+			return standing.Installed{}, err
+		}
+		return standing.Installed{Present: true, VersionCode: v.Build}, nil
 	}
 	return standing.Installed{}, fmt.Errorf("unsupported platform %q", d.Platform)
 }
@@ -236,28 +240,29 @@ func (h *Handler) standingBusy(d standing.DeviceRef, bundleID string) string {
 }
 
 // installStanding installs the build the way a pending action does:
-// under a reservation on the device, scoped to it, with the launched app
-// handed over. install_app records it in the build ledger.
-func (h *Handler) installStanding(ctx context.Context, o standing.Order, d standing.DeviceRef, b standing.Build) (string, error) {
+// under a reservation on the device, pinned to its hardware id, with the
+// launched app handed over. confirm and the build's fingerprint go to the
+// run, which asks them again under the device's gate immediately before
+// it replaces the app (actionRun), and install_app records the build in
+// the ledger once all of it is on the device.
+func (h *Handler) installStanding(ctx context.Context, o standing.Order, d standing.DeviceRef, b standing.Build, confirm standing.Confirm) (string, error) {
 	params := map[string]string{"install": b.Path}
-	// Asked before the install, while the app is still in front: after it
-	// the app is gone and nothing says whether the owner was in it.
-	relaunch := o.Relaunch && h.wasInFront(ctx, d.Alias, o.BundleID)
-	if o.Launch || relaunch {
-		params["launch"] = o.BundleID
-		params[launchGuardParam] = "1"
-		if relaunch {
-			params[launchGuardParam] = launchGuardRelaunch
-		}
+	switch {
+	case o.Launch && o.Relaunch:
+		params["launch"], params[launchGuardParam] = o.BundleID, launchGuardRelaunch
+	case o.Launch:
+		params["launch"], params[launchGuardParam] = o.BundleID, launchGuarded
+	case o.Relaunch:
+		params["launch"], params[launchGuardParam] = o.BundleID, launchGuardRelaunchOnly
 	}
 	if o.Warn != nil {
 		params[warnActionParam] = o.Warn.Action
 		params[warnSecondsParam] = strconv.FormatFloat(o.Warn.Seconds, 'f', -1, 64)
 	}
-	return h.RunPendingAction(ctx, pending.Action{
-		ID: "order-" + o.ID, Device: d.Alias, DeviceID: d.ID, Platform: d.Platform,
+	return h.runAction(ctx, pending.Action{
+		ID: "order-" + o.ID, Device: d.Alias, DeviceID: d.ID, Platform: d.Platform, When: o.When,
 		Script: pendingShorthand, Params: params, Note: "standing order " + o.ID,
-	})
+	}, &actionRunArgs{Confirm: confirm, Fingerprint: b.Fingerprint, NoLeaseWait: true})
 }
 
 // --- reporting -------------------------------------------------------------
@@ -366,24 +371,38 @@ func (h *Handler) handleOrderAdd(args map[string]any) (*mcpgo.CallToolResult, er
 	}
 	req := standing.Request{
 		Name: optString(args, "name"), BundleID: bundle, Devices: refs,
-		Source: standing.Source{Glob: optString(args, "glob"), Command: optString(args, "command")},
+		Source: standing.Source{Glob: optString(args, "glob")},
 		Launch: optBoolArg(args, "launch", true), Relaunch: optBoolArg(args, "relaunch", false), Warn: warnArg(args), When: optString(args, "when"), T3Thread: optString(args, "t3_thread"), WebhookURL: optString(args, "webhook_url"),
 	}
-	o, err := h.standing.Add(req)
-	if err != nil {
-		return toolErr("order_add: %v", err)
+	if optString(args, "command") != "" {
+		return toolErr("order_add: command sources are not accepted: they ran a host program with the daemon's permissions for whoever could add an order. Give a glob; a build script can write its output where the glob finds it")
 	}
 	if optBoolArg(args, "adopt", false) {
 		// The caller says the devices already hold the current build (an
 		// iPad cannot tell spyder so): record it, so the order does not
-		// reinstall it and restart the app under someone's hands.
+		// reinstall it and restart the app under someone's hands. The
+		// record is on disk before the order exists: an order that could
+		// run first would install the very build it was told is there.
+		o, err := h.standing.Check(req)
+		if err != nil {
+			return toolErr("order_add: %v", err)
+		}
 		b, err := h.resolveStandingBuild(context.Background(), o)
 		if err != nil {
-			return toolErr("order_add: %s is registered but adopt found no build to record: %v", o.ID, err)
+			return toolErr("order_add: nothing registered: adopt found no build to record: %v", err)
+		}
+		if h.ledger == nil {
+			return toolErr("order_add: nothing registered: there is no build ledger to record the adopted build in")
 		}
 		for _, d := range o.Devices {
-			h.ledger.note(d.ID, o.BundleID, b.Path)
+			if err := h.ledger.note(d.ID, o.BundleID, b.Path); err != nil {
+				return toolErr("order_add: nothing registered: could not record the adopted build for %s: %v", d.Alias, err)
+			}
 		}
+	}
+	o, err := h.standing.Add(req)
+	if err != nil {
+		return toolErr("order_add: %v", err)
 	}
 	return toolJSON(o)
 }
@@ -432,13 +451,12 @@ func (h *Handler) handleOrderRemove(args map[string]any) (*mcpgo.CallToolResult,
 func standingDefinitions() []mcpgo.Tool {
 	return []mcpgo.Tool{
 		mcpgo.NewTool("order_add",
-			mcpgo.WithDescription("Register a standing order (🎯T315): keep app `bundle_id` at its latest build on exactly the named `devices`. Spyder checks it whenever one of those devices becomes usable (connected, authorised, booted, unlocked) and every 30 s while it stays usable, so a build an agent just made reaches the device with no pending action and no plug-in. The latest build is the newest match of `glob` by build time (or the path `command` prints), and it installs only when the device is older: Android compares versionCode, then the build's age against the device's own install time; iOS compares against the build spyder last installed there. It never downgrades, installs each build once, installs only while the owner is away (when=idle, the default), and a failed install is reported to `t3_thread` / `webhook_url` and retried when the device next connects. Devices are named explicitly, never by platform or pattern: a device not listed is never touched. One order covers one platform and one app per device; an active pending action that installs the same app on the device goes first. Survives daemon restarts; list with `orders`, remove with `order_remove`."),
+			mcpgo.WithDescription("Register a standing order (🎯T315): keep app `bundle_id` at its latest build on exactly the named `devices`. Spyder checks it whenever one of those devices becomes usable (connected, authorised, booted, unlocked) and every 30 s while it stays usable, so a build an agent just made reaches the device with no pending action and no plug-in. The latest build is the newest match of `glob` by build time, and it installs only when the device is older: both platforms compare versions first (Android versionCode, iOS CFBundleVersion), then Android compares the build's age against the device's own install time and iOS against the build spyder last installed there. It never downgrades (with no record and no comparable version it does not install, and says so), installs each build once, re-checks the device, the build and the owner's presence under the device's gate immediately before replacing the app, installs only while the owner is away (when=idle, the Android default; iOS orders must say when=usable), and a failed install is reported to `t3_thread` / `webhook_url` and retried when the device next connects. Devices are named explicitly, never by platform or pattern: a device not listed is never touched. One order covers one platform and one app per device; an active pending action that installs the same app on the device goes first. Survives daemon restarts; list with `orders`, remove with `order_remove`."),
 			mcpgo.WithString("bundle_id", mcpgo.Required(), mcpgo.Description("App bundle id / Android package")),
 			mcpgo.WithArray("devices", mcpgo.Required(), mcpgo.Description("Inventory aliases of the devices to keep updated; the complete list"), mcpgo.Items(map[string]any{"type": "string"})),
 			mcpgo.WithString("glob", mcpgo.Description("Absolute pattern for the build (.apk or .app); `*` matches within one path segment. The newest match by build time wins")),
-			mcpgo.WithString("command", mcpgo.Description("Instead of glob: an absolute executable and arguments (no shell) whose last output line is the build's path")),
-			mcpgo.WithString("when", mcpgo.Description("idle (default): install only while the owner is away from the device (no one else holds a lease, the screen is off or locked or untouched for 2 minutes, the app is not open on screen); usable: install as soon as the device is usable, even with the app open in front of the owner (combine with relaunch and warn_action); on Android a locked screen is no obstacle to either mode, on iOS the device must be unlocked")),
-			mcpgo.WithBoolean("launch", mcpgo.Description("Open the app after installing (default true) — but only when the screen is on, unlocked and not showing another app; never over what the owner is doing, and never on iOS, which cannot say what is in front")),
+			mcpgo.WithString("when", mcpgo.Description("idle (the Android default; refused on iOS, which cannot say whether its owner is away): install only while the owner is away from the device (no one else holds a lease, and the screen is off or locked, or the device says another app or the launcher is in front and it has been untouched for 2 minutes; when the device cannot say what is in front the install waits); usable: install as soon as the device is usable, even with the app open in front of the owner (combine with relaunch and warn_action); on Android a locked screen is no obstacle to either mode, on iOS the device must be unlocked")),
+			mcpgo.WithBoolean("launch", mcpgo.Description("Open the app after installing (default true) — but only when the screen is on and unlocked and the device says the launcher or the app itself is in front; never over another app (Settings and other system apps included), never when the device cannot say, and never on iOS, which cannot say what is in front")),
 			mcpgo.WithBoolean("adopt", mcpgo.Description("Say the listed devices already hold the build the source finds now: record it as installed without touching them. For iOS, which cannot tell spyder what it holds; use it only when you know")),
 			mcpgo.WithBoolean("relaunch", mcpgo.Description("After an install that replaced the app while it was in front (screen on and unlocked), open it again so the owner lands back in it on the new build. Pair with when=usable for a forced upgrade that restarts the app under the owner's hands. On iOS, which cannot say what is in front, an unlocked device counts as having it in front. Default false")),
 			mcpgo.WithString("warn_action", mcpgo.Description("Before installing over a running app, broadcast this dotted action name to the app's own package (am broadcast -a <action> -p <bundle_id>) so it can save state or play a sound, then wait warn_seconds. Android only: iOS has no way to signal an app before an install, so the install goes ahead without a warning. Skipped when the app is not running")),

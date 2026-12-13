@@ -101,12 +101,14 @@ const (
 
 var warnAction = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$`)
 
-// Source says how to find the latest build. Exactly one field is set.
+// Source says how to find the latest build.
 type Source struct {
 	// Glob is an absolute pattern. The newest match by build time wins.
 	Glob string `json:"glob,omitempty"`
-	// Command is an absolute executable and its arguments, run without a
-	// shell; the last line it prints is the path of the build.
+	// Command is read only so that an order stored by an older daemon
+	// still loads. It is never run and never accepted: a command source
+	// let whoever could add an order run a host program with the daemon's
+	// permissions. An order that has one finds no build and says why.
 	Command string `json:"command,omitempty"`
 }
 
@@ -189,7 +191,38 @@ type Installed struct {
 type Ledger struct {
 	Fingerprint string
 	BuiltAt     time.Time
+	// Incomplete says the app went on but its expansion files did not.
+	Incomplete bool
 }
+
+// Skip is the error an install returns when, asked again under the
+// device's gate immediately before replacing the app, the answer is no
+// longer "install": the owner came back, the build changed, the device
+// already holds it, or a lease appeared. It is not a failure and is not
+// reported; State is the status the order shows (StateDeferred or
+// StateUpToDate) and Reason says why.
+type Skip struct {
+	State  string
+	Reason string
+}
+
+func (s *Skip) Error() string { return s.State + ": " + s.Reason }
+
+// Deferred returns a Skip that leaves the install for a later check.
+func Deferred(reason string) error { return &Skip{State: StateDeferred, Reason: reason} }
+
+// ErrRemoved is what Confirm returns for an order that was removed after
+// the check that started the install took its copy of it.
+var ErrRemoved = errors.New("the standing order was removed")
+
+// Confirm is handed to Install, which must call it under the device's
+// gate, after any warning it sends the app and immediately before it
+// replaces the app. It asks everything the check asked, again, against
+// the device as it is now: that the order still exists, that the device
+// still needs the build, and (when=idle) that the owner is still away.
+// A nil error means go ahead; a *Skip or ErrRemoved means do not touch
+// the device.
+type Confirm func(ctx context.Context) error
 
 // Report is delivered to the order's thread and/or webhook when an
 // install succeeded or failed. Nothing is reported for a no-op.
@@ -223,8 +256,10 @@ type Args struct {
 	// why. Orders with when=idle wait on it; nil means always away.
 	Idle func(ctx context.Context, d DeviceRef, bundleID string) (ok bool, reason string, err error)
 	// Install puts the build on the device, launching the app when the
-	// order says so, and records what it installed in the ledger.
-	Install func(ctx context.Context, o Order, d DeviceRef, b Build) (string, error)
+	// order says so, and records what it installed in the ledger once
+	// every part is on the device. It must call confirm as Confirm says,
+	// and install the bytes b.Fingerprint names or return a *Skip.
+	Install func(ctx context.Context, o Order, d DeviceRef, b Build, confirm Confirm) (string, error)
 	// Report delivers the outcome.
 	Report func(ctx context.Context, r Report) error
 	// Interval overrides DefaultInterval (tests).
@@ -241,6 +276,9 @@ type Manager struct {
 	// failed, the connection it failed on and when. It is memory only:
 	// a daemon restart counts as a new connect.
 	failed map[string]failure
+	// inflight holds the cancel of each order check that has reached the
+	// install, by order and device, so removing the order stops it.
+	inflight map[string]context.CancelFunc
 }
 
 type failure struct {
@@ -251,7 +289,7 @@ type failure struct {
 
 // Open loads the store.
 func Open(args *Args) (*Manager, error) {
-	m := &Manager{args: *args, records: map[string]record{}, loops: map[string]context.CancelFunc{}, changed: make(chan struct{}), failed: map[string]failure{}}
+	m := &Manager{args: *args, records: map[string]record{}, loops: map[string]context.CancelFunc{}, changed: make(chan struct{}), failed: map[string]failure{}, inflight: map[string]context.CancelFunc{}}
 	if m.args.Interval <= 0 {
 		m.args.Interval = DefaultInterval
 	}
@@ -283,44 +321,53 @@ func Open(args *Args) (*Manager, error) {
 	return m, nil
 }
 
-// Add registers an order.
-func (m *Manager) Add(req Request) (Order, error) {
+// prepare validates a request and builds its record. It does not look
+// at the other orders.
+func prepare(req Request) (record, error) {
 	if !validBundleID(req.BundleID) {
-		return Order{}, errors.New("bundle_id is required (letters, digits, dots, dashes and underscores)")
+		return record{}, errors.New("bundle_id is required (letters, digits, dots, dashes and underscores)")
 	}
 	if len(req.Devices) == 0 {
-		return Order{}, errors.New("name the devices explicitly; an order never matches devices by platform or pattern")
+		return record{}, errors.New("name the devices explicitly; an order never matches devices by platform or pattern")
 	}
 	seen := map[string]bool{}
 	for _, d := range req.Devices {
 		if d.Alias == "" || d.ID == "" || (d.Platform != "ios" && d.Platform != "android") {
-			return Order{}, fmt.Errorf("device %q needs an alias, an id and a platform of ios or android", d.Alias)
+			return record{}, fmt.Errorf("device %q needs an alias, an id and a platform of ios or android", d.Alias)
 		}
 		if seen[d.ID] {
-			return Order{}, fmt.Errorf("device %s is listed twice", d.Alias)
+			return record{}, fmt.Errorf("device %s is listed twice", d.Alias)
 		}
 		if d.Platform != req.Devices[0].Platform {
-			return Order{}, errors.New("one order covers one platform: an APK and an iOS build are different artifacts; make an order for each")
+			return record{}, errors.New("one order covers one platform: an APK and an iOS build are different artifacts; make an order for each")
 		}
 		seen[d.ID] = true
 	}
 	if err := req.Source.validate(); err != nil {
-		return Order{}, err
+		return record{}, err
 	}
+	ios := req.Devices[0].Platform == "ios"
 	switch req.When {
 	case "":
+		if ios {
+			return record{}, errors.New(iosIdleRefusal)
+		}
 		req.When = WhenIdle
-	case WhenIdle, WhenUsable:
+	case WhenIdle:
+		if ios {
+			return record{}, errors.New(iosIdleRefusal)
+		}
+	case WhenUsable:
 	default:
-		return Order{}, fmt.Errorf("when must be %s or %s", WhenIdle, WhenUsable)
+		return record{}, fmt.Errorf("when must be %s or %s", WhenIdle, WhenUsable)
 	}
 	if req.Warn != nil {
 		w := *req.Warn
 		if w.Action == "" || !warnAction.MatchString(w.Action) {
-			return Order{}, errors.New("warn.action must be a dotted action name such as com.example.app.ACTION_UPDATE_IMMINENT")
+			return record{}, errors.New("warn.action must be a dotted action name such as com.example.app.ACTION_UPDATE_IMMINENT")
 		}
 		if w.Seconds < 0 || w.Seconds > MaxWarnSeconds {
-			return Order{}, fmt.Errorf("warn.seconds must be between 0 and %d", MaxWarnSeconds)
+			return record{}, fmt.Errorf("warn.seconds must be between 0 and %d", MaxWarnSeconds)
 		}
 		if w.Seconds == 0 {
 			w.Seconds = DefaultWarnSeconds
@@ -328,23 +375,32 @@ func (m *Manager) Add(req Request) (Order, error) {
 		req.Warn = &w
 	}
 	if req.T3Thread == "" && req.WebhookURL == "" {
-		return Order{}, errors.New("give t3_thread or webhook_url, so a failed install reaches someone")
+		return record{}, errors.New("give t3_thread or webhook_url, so a failed install reaches someone")
 	}
 	if req.WebhookURL != "" {
 		if err := validateWebhook(req.WebhookURL); err != nil {
-			return Order{}, err
+			return record{}, err
 		}
 	}
-	now := time.Now()
-	r := record{Order: Order{
+	return record{Order: Order{
 		ID: "so-" + strings.ToLower(rand.Text()[:8]), Name: req.Name, BundleID: req.BundleID, Devices: slices.Clone(req.Devices),
-		Source: req.Source, Launch: req.Launch, Relaunch: req.Relaunch, Warn: req.Warn, When: req.When, T3Thread: req.T3Thread, HasWebhook: req.WebhookURL != "", CreatedAt: now,
+		Source: req.Source, Launch: req.Launch, Relaunch: req.Relaunch, Warn: req.Warn, When: req.When, T3Thread: req.T3Thread, HasWebhook: req.WebhookURL != "", CreatedAt: time.Now(),
 		Status: map[string]Status{},
-	}, WebhookURL: req.WebhookURL}
-	m.mu.Lock()
+	}, WebhookURL: req.WebhookURL}, nil
+}
+
+// iosIdleRefusal is why an iOS order cannot wait for the owner to be
+// away: an iPhone or iPad answers only while it is unlocked, and says
+// neither what is in front nor when it was last touched, so "unlocked"
+// is all spyder can see and it counts as in use. A locked device is not
+// usable and an unlocked one is not idle, so such an order would never
+// install anything.
+const iosIdleRefusal = "when=idle cannot work on iOS: the device answers only while unlocked and does not say what is in front or when it was last touched, so spyder can never see the owner as away and the order would never install. Say when=usable (it installs as soon as the device is unlocked, under the owner's hands; pair it with relaunch)"
+
+// conflictLocked says why r cannot join the orders already held.
+func (m *Manager) conflictLocked(r record) error {
 	if len(m.records) >= maxOrders {
-		m.mu.Unlock()
-		return Order{}, fmt.Errorf("too many standing orders (%d); remove some first", maxOrders)
+		return fmt.Errorf("too many standing orders (%d); remove some first", maxOrders)
 	}
 	// Two orders for one app on one device would each want their own
 	// build there and fight over it.
@@ -354,8 +410,7 @@ func (m *Manager) Add(req Request) (Order, error) {
 		}
 		for _, d := range r.Devices {
 			if slices.ContainsFunc(x.Devices, func(y DeviceRef) bool { return y.ID == d.ID }) {
-				m.mu.Unlock()
-				return Order{}, fmt.Errorf("%s already has order %s for %s; remove it first", d.Alias, x.ID, r.BundleID)
+				return fmt.Errorf("%s already has order %s for %s; remove it first", d.Alias, x.ID, r.BundleID)
 			}
 		}
 	}
@@ -367,18 +422,52 @@ func (m *Manager) Add(req Request) (Order, error) {
 	// order for the same app (the Fold's and Pippa's) is a separate order.
 	for _, x := range m.records {
 		if x.BundleID == r.BundleID && x.Devices[0].Platform == r.Devices[0].Platform {
-			m.mu.Unlock()
-			return Order{}, fmt.Errorf("%s already has %s order %s, for %s; an app has one order per platform, so remove it first to change its devices", r.BundleID, r.Devices[0].Platform, x.ID, deviceAliases(x.Devices))
+			return fmt.Errorf("%s already has %s order %s, for %s; an app has one order per platform, so remove it first to change its devices", r.BundleID, r.Devices[0].Platform, x.ID, deviceAliases(x.Devices))
 		}
 	}
-	m.records[r.ID] = r
-	err := m.saveLocked()
-	m.mu.Unlock()
+	return nil
+}
+
+// Check says whether Add would accept the request, and returns the order
+// as it would be registered, without registering it. The caller uses it
+// to do work that must be durable before the order can run (recording an
+// adopted build) and then calls Add.
+func (m *Manager) Check(req Request) (Order, error) {
+	r, err := prepare(req)
 	if err != nil {
 		return Order{}, err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.conflictLocked(r); err != nil {
+		return Order{}, err
+	}
+	return r.snapshot(), nil
+}
+
+// Add registers an order. The order becomes visible to the watchers only
+// once it is on disk: a failed write leaves no order behind. The Order
+// returned is a copy; nothing the watchers do later reaches it.
+func (m *Manager) Add(req Request) (Order, error) {
+	r, err := prepare(req)
+	if err != nil {
+		return Order{}, err
+	}
+	m.mu.Lock()
+	if err := m.conflictLocked(r); err != nil {
+		m.mu.Unlock()
+		return Order{}, err
+	}
+	m.records[r.ID] = r
+	if err := m.saveLocked(); err != nil {
+		delete(m.records, r.ID)
+		m.mu.Unlock()
+		return Order{}, fmt.Errorf("the order was not registered: saving it failed: %w", err)
+	}
+	out := r.snapshot()
+	m.mu.Unlock()
 	m.poke()
-	return r.Order, nil
+	return out, nil
 }
 
 // List returns every order, oldest first.
@@ -393,7 +482,11 @@ func (m *Manager) List() []Order {
 	return out
 }
 
-// Remove deletes an order. What it already installed stays installed.
+// Remove deletes an order and stops any install of it that is under way.
+// What it already installed stays installed. The order is gone only once
+// the store says so on disk: when the write fails the order stays, in
+// memory and on disk alike, and the error says it was not removed, so it
+// cannot come back unannounced after a restart.
 func (m *Manager) Remove(id string) (Order, error) {
 	m.mu.Lock()
 	r, ok := m.records[id]
@@ -402,10 +495,28 @@ func (m *Manager) Remove(id string) (Order, error) {
 		return Order{}, fmt.Errorf("no standing order %q", id)
 	}
 	delete(m.records, id)
-	err := m.saveLocked()
+	if err := m.saveLocked(); err != nil {
+		m.records[id] = r
+		m.mu.Unlock()
+		return Order{}, fmt.Errorf("%s was not removed: saving the change failed: %w", id, err)
+	}
+	for key, cancel := range m.inflight {
+		if strings.HasPrefix(key, id+"\x00") {
+			cancel()
+		}
+	}
+	out := r.snapshot()
 	m.mu.Unlock()
 	m.poke()
-	return r.snapshot(), err
+	return out, nil
+}
+
+// active reports whether the order a check copied is still registered.
+func (m *Manager) active(o Order) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.records[o.ID]
+	return ok && r.CreatedAt.Equal(o.CreatedAt)
 }
 
 func (r record) snapshot() Order {
@@ -571,21 +682,33 @@ func (m *Manager) checkDevice(ctx context.Context, d DeviceRef, epoch int) {
 }
 
 // Decide says whether the device needs the build. It never says yes to
-// an older build: ordering is by versionCode where both sides have one
-// and differ, then by build time against the device's own install time
-// (Android) or against the last build spyder installed (iOS, whose
-// devices do not say when an app was installed).
+// an older build: ordering is by version where both sides have one and
+// they differ (Android versionCode, iOS CFBundleVersion), then by build
+// time against the device's own install time (Android) or against the
+// last build spyder installed (iOS, whose devices do not say when an app
+// was installed). With no record of an install and no comparable
+// version it says no, and why: guessing there is how an older build
+// replaces a newer one.
 func Decide(b Build, inst Installed, last *Ledger) (install bool, why string) {
 	if !inst.Present {
 		return true, "not installed"
 	}
-	bv, bok := parseVersion(b.VersionCode)
-	iv, iok := parseVersion(inst.VersionCode)
-	if bok && iok && bv != iv {
-		if bv < iv {
-			return false, fmt.Sprintf("the device has versionCode %d; this build is %d (never downgrades)", iv, bv)
+	if last != nil && last.Incomplete && last.Fingerprint == b.Fingerprint {
+		return true, "the last install of this build did not finish"
+	}
+	cmp, comparable := compareVersions(b.VersionCode, inst.VersionCode)
+	if comparable && cmp != 0 {
+		if cmp < 0 {
+			return false, fmt.Sprintf("the device has version %s; this build is %s (never downgrades)", inst.VersionCode, b.VersionCode)
 		}
-		return true, fmt.Sprintf("versionCode %d is newer than the installed %d", bv, iv)
+		return true, fmt.Sprintf("version %s is newer than the installed %s", b.VersionCode, inst.VersionCode)
+	}
+	// The app is there, at this version, and spyder's own record names
+	// this build as the last it put there. That outranks the clocks: a
+	// device whose clock runs behind the host's would otherwise look as
+	// if it installed the app before the build was made, every check.
+	if last != nil && last.Fingerprint != "" && last.Fingerprint == b.Fingerprint {
+		return false, "spyder installed this build"
 	}
 	if !inst.UpdatedAt.IsZero() {
 		if b.BuiltAt.After(inst.UpdatedAt) {
@@ -594,7 +717,10 @@ func Decide(b Build, inst Installed, last *Ledger) (install bool, why string) {
 		return false, "the device installed the app after this build was made"
 	}
 	if last == nil {
-		return true, "no record of what is on the device"
+		if !comparable {
+			return false, "cannot tell whether the device's build is older: spyder has no record of installing it and the versions cannot be compared (build " + quoteVersion(b.VersionCode) + ", device " + quoteVersion(inst.VersionCode) + "); add the order with adopt if the device already holds this build, or raise the build's version"
+		}
+		return true, "the same version as the device's and no record of what spyder put there"
 	}
 	if b.BuiltAt.After(last.BuiltAt) {
 		return true, "built after the build last installed"
@@ -602,9 +728,95 @@ func Decide(b Build, inst Installed, last *Ledger) (install bool, why string) {
 	return false, "not newer than the build last installed"
 }
 
-func parseVersion(s string) (int64, bool) {
-	n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
-	return n, err == nil
+func quoteVersion(v string) string {
+	if v == "" {
+		return "unknown"
+	}
+	return v
+}
+
+// compareVersions orders two versions made of dot-separated whole
+// numbers ("42", "1.4.2"). ok is false when either is missing or has
+// anything else in it.
+func compareVersions(a, b string) (cmp int, ok bool) {
+	pa, oka := versionParts(a)
+	pb, okb := versionParts(b)
+	if !oka || !okb {
+		return 0, false
+	}
+	for i := range max(len(pa), len(pb)) {
+		var x, y int64
+		if i < len(pa) {
+			x = pa[i]
+		}
+		if i < len(pb) {
+			y = pb[i]
+		}
+		if x != y {
+			if x < y {
+				return -1, true
+			}
+			return 1, true
+		}
+	}
+	return 0, true
+}
+
+func versionParts(s string) ([]int64, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, false
+	}
+	var out []int64
+	for part := range strings.SplitSeq(s, ".") {
+		n, err := strconv.ParseInt(part, 10, 64)
+		if err != nil || n < 0 {
+			return nil, false
+		}
+		out = append(out, n)
+	}
+	return out, true
+}
+
+// assess asks everything that decides an install, against the device as
+// it is now: is the order still registered, does another installer have
+// the app, what does the device hold, is the build newer, and (when=idle)
+// is the owner away. checkOrder asks it to decide whether to start, and
+// the install asks it again through Confirm under the device's gate,
+// immediately before it replaces the app, so nothing that changed in
+// between is acted on. A nil error means install; why says what for.
+func (m *Manager) assess(ctx context.Context, o Order, d DeviceRef, build Build) (why string, err error) {
+	if !m.active(o) {
+		return "", ErrRemoved
+	}
+	if busy := m.args.Busy(d, o.BundleID); busy != "" {
+		return "", Deferred(busy)
+	}
+	inst, err := m.args.Probe(ctx, d, o.BundleID)
+	if err != nil {
+		return "", fmt.Errorf("could not ask the device about %s: %w", o.BundleID, err)
+	}
+	var lp *Ledger
+	if last, ok := m.args.Last(d, o.BundleID); ok {
+		lp = &last
+	}
+	install, why := Decide(build, inst, lp)
+	if !install {
+		return "", &Skip{State: StateUpToDate, Reason: why}
+	}
+	if o.When != WhenUsable && m.args.Idle != nil {
+		ok, reason, err := m.args.Idle(ctx, d, o.BundleID)
+		switch {
+		case err != nil:
+			return "", Deferred("cannot tell whether the owner is away: " + err.Error() + "; " + why)
+		case !ok:
+			return "", Deferred("waiting until the owner is away (" + reason + "); " + why)
+		}
+	}
+	if !m.active(o) {
+		return "", ErrRemoved
+	}
+	return why, nil
 }
 
 func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch int) {
@@ -613,21 +825,35 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 		m.setStatus(o.ID, d, Status{State: StateFailed, Error: "refused: " + d.ID + " is not a device this order names"})
 		return
 	}
+	if d.Platform == "ios" && o.When != WhenUsable {
+		// Stored before iOS idle orders were refused at registration.
+		m.setStatus(o.ID, d, Status{State: StateBlocked, Detail: iosIdleRefusal + ". Remove this order and add it again"})
+		return
+	}
+	// Everything from here runs under a context that removing the order
+	// cancels, so a removed order cannot go on to install from the copy
+	// this check holds.
 	key := o.ID + "\x00" + d.ID
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	m.mu.Lock()
+	if _, ok := m.records[o.ID]; !ok {
+		m.mu.Unlock()
+		return
+	}
+	m.inflight[key] = cancel
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(m.inflight, key)
+		m.mu.Unlock()
+	}()
+
 	build, err := m.args.Resolve(ctx, o)
 	if err != nil {
 		if ctx.Err() == nil {
 			m.setStatus(o.ID, d, Status{State: StateNoBuild, Detail: err.Error()})
 		}
-		return
-	}
-	if busy := m.args.Busy(d, o.BundleID); busy != "" {
-		m.setStatus(o.ID, d, Status{State: StateDeferred, Detail: busy, Build: build.Path})
-		return
-	}
-	last, haveLast := m.args.Last(d, o.BundleID)
-	if haveLast && last.Fingerprint == build.Fingerprint {
-		m.setStatus(o.ID, d, Status{State: StateUpToDate, Detail: "spyder installed this build", Build: build.Path})
 		return
 	}
 	m.mu.Lock()
@@ -637,39 +863,36 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 		m.markChecked(o.ID, d)
 		return // the status already says what failed; retried on the next connect
 	}
-	inst, err := m.args.Probe(ctx, d, o.BundleID)
-	if err != nil {
-		if ctx.Err() == nil {
-			m.setStatus(o.ID, d, Status{State: StateWaiting, Detail: "could not ask the device about " + o.BundleID + ": " + err.Error(), Build: build.Path})
-		}
-		return
-	}
-	var lp *Ledger
-	if haveLast {
-		lp = &last
-	}
-	install, why := Decide(build, inst, lp)
-	if !install {
-		m.setStatus(o.ID, d, Status{State: StateUpToDate, Detail: why, Build: build.Path})
-		return
-	}
-	if o.When != WhenUsable && m.args.Idle != nil {
-		ok, reason, err := m.args.Idle(ctx, d, o.BundleID)
-		if ctx.Err() != nil {
-			return
-		}
+	// skipped records an answer that is not "install". It returns false
+	// for an answer that is an error to report.
+	skipped := func(err error) bool {
+		var skip *Skip
 		switch {
-		case err != nil:
-			m.setStatus(o.ID, d, Status{State: StateDeferred, Detail: "cannot tell whether the owner is away: " + err.Error() + "; " + why, Build: build.Path})
-			return
-		case !ok:
-			m.setStatus(o.ID, d, Status{State: StateDeferred, Detail: "waiting until the owner is away (" + reason + "); " + why, Build: build.Path})
-			return
+		case ctx.Err() != nil, errors.Is(err, ErrRemoved):
+		case errors.As(err, &skip):
+			m.setStatus(o.ID, d, Status{State: skip.State, Detail: skip.Reason, Build: build.Path})
+		default:
+			return false
 		}
+		return true
+	}
+	why, err := m.assess(ctx, o, d, build)
+	if err != nil {
+		if !skipped(err) {
+			m.setStatus(o.ID, d, Status{State: StateWaiting, Detail: err.Error(), Build: build.Path})
+		}
+		return
 	}
 	m.setStatus(o.ID, d, Status{State: StateInstall, Detail: why, Build: build.Path})
 	slog.Info("standing order: installing", "order", o.ID, "device", d.Alias, "build", build.Path, "why", why)
-	out, err := m.args.Install(ctx, o, d, build)
+	out, err := m.args.Install(ctx, o, d, build, func(ctx context.Context) error {
+		_, err := m.assess(ctx, o, d, build)
+		return err
+	})
+	if err != nil && skipped(err) {
+		slog.Info("standing order: not installed after all", "order", o.ID, "device", d.Alias, "reason", err)
+		return
+	}
 	if ctx.Err() != nil {
 		return
 	}
@@ -727,7 +950,7 @@ func (m *Manager) deliver(ctx context.Context, id string, d DeviceRef, rep Repor
 	}
 	r.Status[d.Alias] = st
 	m.records[id] = r
-	_ = m.saveLocked()
+	m.persistLocked()
 }
 
 // setDevice records one state for every order naming the device.
@@ -790,7 +1013,7 @@ func (m *Manager) setStatus(id string, d DeviceRef, st Status) {
 	if !event && old.State == st.State && old.Detail == st.Detail && old.Build == st.Build && old.Error == st.Error {
 		return
 	}
-	_ = m.saveLocked()
+	m.persistLocked()
 }
 
 // markChecked advances checked_at for a check that left the status as it was.
@@ -821,6 +1044,14 @@ func truncate(s string) string {
 	return s[:maxOutputBytes] + "\n… (truncated)"
 }
 
+// persistLocked saves a status change. A failure is logged, not hidden:
+// the status stays right in memory and the next change tries again.
+func (m *Manager) persistLocked() {
+	if err := m.saveLocked(); err != nil {
+		slog.Error("standing orders: saving the store failed; the status shown is newer than the file", "path", m.args.Path, "error", err)
+	}
+}
+
 func (m *Manager) saveLocked() error {
 	b, err := json.MarshalIndent(m.records, "", "  ")
 	if err != nil {
@@ -838,25 +1069,17 @@ func (m *Manager) saveLocked() error {
 
 func (s Source) validate() error {
 	switch {
-	case s.Glob != "" && s.Command != "":
-		return errors.New("give a glob or a command, not both")
-	case s.Glob == "" && s.Command == "":
-		return errors.New("say how to find the latest build: a glob or a command")
-	case s.Glob != "":
-		if !filepath.IsAbs(s.Glob) {
-			return errors.New("glob must be an absolute path pattern")
-		}
-		if slices.Contains(strings.Split(s.Glob, "/"), "..") {
-			return errors.New("glob must not contain '..'")
-		}
-		if _, err := filepath.Match(s.Glob, ""); err != nil {
-			return fmt.Errorf("bad glob: %w", err)
-		}
-	default:
-		fields := strings.Fields(s.Command)
-		if len(fields) == 0 || !filepath.IsAbs(fields[0]) {
-			return errors.New("command must start with an absolute executable path (it runs without a shell)")
-		}
+	case s.Command != "":
+		return errors.New("command sources are not accepted: they ran a host program with the daemon's permissions for whoever could add an order. Give a glob; a build script can write its output where the glob finds it")
+	case s.Glob == "":
+		return errors.New("say how to find the latest build: a glob")
+	case !filepath.IsAbs(s.Glob):
+		return errors.New("glob must be an absolute path pattern")
+	case slices.Contains(strings.Split(s.Glob, "/"), ".."):
+		return errors.New("glob must not contain '..'")
+	}
+	if _, err := filepath.Match(s.Glob, ""); err != nil {
+		return fmt.Errorf("bad glob: %w", err)
 	}
 	return nil
 }

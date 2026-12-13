@@ -20,10 +20,18 @@ type Activity struct {
 	ScreenOn bool
 	// Unlocked is false while the lock screen is up.
 	Unlocked bool
-	// Foreground is the third-party app in front, "" for the launcher, a
-	// system app or nothing. Meaningful only when ForegroundKnown.
-	Foreground      string
+	// Foreground is the package in front, system apps (Settings) included.
+	// It is "" when the launcher is in front (Home) or when the device did
+	// not say. Meaningful only when ForegroundKnown.
+	Foreground string
+	// Home is true when the launcher is in front.
+	Home bool
+	// ForegroundKnown is true when the device said what is in front: Home
+	// or a named package. False is "unknown", never "nothing".
 	ForegroundKnown bool
+	// ForegroundSupported is false on a platform that can never say what
+	// is in front (iOS), as opposed to one whose probe failed this time.
+	ForegroundSupported bool
 	// InputIdle is the time since the last user input, when the device
 	// says (InputIdleKnown).
 	InputIdle      time.Duration
@@ -32,6 +40,14 @@ type Activity struct {
 
 // InUse reports whether someone is at the device: screen on and unlocked.
 func (a Activity) InUse() bool { return a.ScreenOn && a.Unlocked }
+
+// AtHome reports positive evidence that the launcher is in front.
+func (a Activity) AtHome() bool { return a.ForegroundKnown && a.Home }
+
+// InFront reports positive evidence that pkg is the app in front.
+func (a Activity) InFront(pkg string) bool {
+	return a.ForegroundKnown && !a.Home && pkg != "" && a.Foreground == pkg
+}
 
 // ActivityProber is implemented by adapters that can say whether a
 // person is using the device.
@@ -44,19 +60,54 @@ const androidActivityScript = `dumpsys power | grep -E "mWakefulness=|lastUserAc
 
 var userActivityAgo = regexp.MustCompile(`lastUserActivityTime=\d+ \((\d+) ms ago\)`)
 
+// androidForegroundScript prints the focused or resumed activity and the
+// launcher the device resolves the HOME intent to, in one round trip.
+const androidForegroundScript = `dumpsys activity activities | grep -E "mFocusedApp=|mResumedActivity|ResumedActivity:"; ` +
+	`echo "home=$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null | tail -n 1)"; true`
+
 // Activity reads the screen, the keyguard and the last user input in one
-// round trip, then the foreground app. An unreadable foreground leaves
-// ForegroundKnown false; the rest still answers.
+// round trip, then what is in front in a second. Both end with ctx. An
+// unreadable foreground leaves ForegroundKnown false; the rest still
+// answers, and callers treat unknown as "someone may be there".
 func (a *AndroidAdapter) Activity(ctx context.Context, id string) (Activity, error) {
 	out, stderr, err := androidAdb(ctx, "-s", id, "shell", androidActivityScript)
 	if err != nil {
 		return Activity{}, fmt.Errorf("adb: %s", truncate(strings.TrimSpace(string(stderr)+" "+err.Error()), 160))
 	}
 	act := parseAndroidActivity(string(out))
-	if pkg, err := a.ThirdPartyForeground(id); err == nil {
-		act.Foreground, act.ForegroundKnown = pkg, true
+	act.ForegroundSupported = true
+	if fg, _, err := androidAdb(ctx, "-s", id, "shell", androidForegroundScript); err == nil {
+		act.Foreground, act.Home, act.ForegroundKnown = parseAndroidForeground(string(fg))
 	}
 	return act, nil
+}
+
+// parseAndroidForeground reads androidForegroundScript's output. It says
+// "home" only when the package in front is the one the HOME intent
+// resolves to, names any other package (a system app such as Settings is
+// an app someone is in), and is unknown when either half is missing.
+func parseAndroidForeground(out string) (pkg string, home, known bool) {
+	var launcher string
+	for line := range strings.SplitSeq(out, "\n") {
+		line = strings.TrimSpace(line)
+		if rest, ok := strings.CutPrefix(line, "home="); ok {
+			launcher, _, _ = strings.Cut(rest, "/")
+			continue
+		}
+		if pkg != "" {
+			continue
+		}
+		if m := fgActivityRE.FindStringSubmatch(line); len(m) >= 2 {
+			pkg = m[1]
+		}
+	}
+	switch {
+	case pkg == "":
+		return "", false, false
+	case launcher != "" && pkg == launcher:
+		return "", true, true
+	}
+	return pkg, false, true
 }
 
 // parseAndroidActivity reads androidActivityScript's output. What the

@@ -94,7 +94,12 @@ type Action struct {
 	ExpiresAt  time.Time  `json:"expires_at"`
 	StartedAt  *time.Time `json:"started_at,omitempty"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
-	// Attempts counts runs started; a daemon restart mid-run retries.
+	// Replayable says the script may be run again from the top after an
+	// interrupted run: the install/launch shorthand, or no script at all.
+	// Any other script is assumed not to be, and a run the daemon's stop
+	// cut short ends as failed instead of starting over.
+	Replayable bool `json:"replayable,omitempty"`
+	// Attempts counts runs started.
 	Attempts    int    `json:"attempts,omitempty"`
 	Output      string `json:"output,omitempty"`
 	Error       string `json:"error,omitempty"`
@@ -117,12 +122,27 @@ type Request struct {
 	Platform   string
 	When       string
 	Script     string
+	Replayable bool
 	Params     map[string]string
 	Note       string
 	T3Thread   string
 	WebhookURL string
 	TTL        time.Duration
 }
+
+// NotYet is the error Run returns when, asked again under the device's
+// gate immediately before the action's first change to the device, the
+// condition the action waited for no longer holds: the owner came back.
+// Nothing was changed. The action goes back to waiting.
+type NotYet struct{ Reason string }
+
+func (e *NotYet) Error() string { return "not yet: " + e.Reason }
+
+// Expired is the error Run returns when the action's deadline passed
+// while it waited for the device's reservation. Nothing was changed.
+type Expired struct{ Reason string }
+
+func (e *Expired) Error() string { return e.Reason }
 
 // Report is what Args.Report delivers: the finished action and, when
 // one was registered, its webhook.
@@ -146,7 +166,10 @@ type Args struct {
 	// not, why. Used by when=idle; nil means always idle.
 	Idle func(ctx context.Context, a Action) (ok bool, reason string, err error)
 	// Run executes the action's script on its device and returns the
-	// script's output, or the tool's own error.
+	// script's output, or the tool's own error. It returns *NotYet or
+	// *Expired, having changed nothing, when the action should go back to
+	// waiting or has run out of time; a.ExpiresAt bounds any wait it makes
+	// before it starts.
 	Run func(ctx context.Context, a Action) (string, error)
 	// Report delivers the outcome to the thread and/or webhook.
 	Report func(ctx context.Context, r Report) error
@@ -158,10 +181,16 @@ type Manager struct {
 	records map[string]record
 	jobs    map[string]context.CancelFunc
 	wake    chan struct{}
+	// interrupted lists actions Open ended because the daemon stopped
+	// while they ran; Run reports them.
+	interrupted []string
 }
 
 // Open loads the store. An action that was running when the daemon
-// stopped goes back to waiting, so it runs again on the next connect.
+// stopped goes back to waiting only when its script is Replayable (the
+// install/launch shorthand, or none). Any other script may already have
+// done part of its work, and running it again from the top could do that
+// part twice, so the action ends as failed and says so in its report.
 func Open(args *Args) (*Manager, error) {
 	m := &Manager{args: *args, records: map[string]record{}, jobs: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1)}
 	b, err := os.ReadFile(args.Path)
@@ -181,10 +210,23 @@ func Open(args *Args) (*Manager, error) {
 		if id != r.ID || r.DeviceID == "" {
 			return nil, fmt.Errorf("invalid pending action %q", id)
 		}
-		if r.State == StateRunning {
+		if r.State != StateRunning {
+			continue
+		}
+		if r.Replayable || strings.TrimSpace(r.Script) == "" {
 			r.State = StateWaiting
 			r.Error = "daemon restarted while the action ran; it runs again on the next connect"
-			m.records[id] = r
+		} else {
+			now := time.Now()
+			r.State, r.FinishedAt = StateFailed, &now
+			r.Error = "the daemon stopped while the script ran. It was not run again: part of it may already have happened on " + r.Device + ", and a script is not assumed safe to repeat. Check the device and register the action again if it is"
+			m.interrupted = append(m.interrupted, id)
+		}
+		m.records[id] = r
+	}
+	if len(m.interrupted) > 0 {
+		if err := m.saveLocked(); err != nil {
+			return nil, fmt.Errorf("save pending actions: %w", err)
 		}
 	}
 	return m, nil
@@ -201,7 +243,13 @@ func (m *Manager) Add(req Request) (Action, error) {
 	switch req.When {
 	case "":
 		req.When = WhenUsable
-	case WhenConnected, WhenUsable, WhenIdle:
+	case WhenConnected, WhenUsable:
+	case WhenIdle:
+		if req.Platform == "ios" {
+			// Locked is not usable and unlocked counts as in use, so it
+			// would wait out its whole TTL and expire.
+			return Action{}, errors.New("when=idle cannot work on iOS: the device answers only while unlocked and does not say what is in front or when it was last touched, so spyder can never see the owner as away and the action would never fire. Say when=usable")
+		}
 	default:
 		return Action{}, fmt.Errorf("when must be %s, %s or %s", WhenUsable, WhenIdle, WhenConnected)
 	}
@@ -223,7 +271,7 @@ func (m *Manager) Add(req Request) (Action, error) {
 	now := time.Now()
 	r := record{Action: Action{
 		ID: "pa-" + strings.ToLower(rand.Text()[:10]), Device: req.Device, DeviceID: req.DeviceID, Platform: req.Platform,
-		When: req.When, Script: req.Script, Params: maps.Clone(req.Params), Note: req.Note, T3Thread: req.T3Thread,
+		When: req.When, Script: req.Script, Replayable: req.Replayable, Params: maps.Clone(req.Params), Note: req.Note, T3Thread: req.T3Thread,
 		HasWebhook: req.WebhookURL != "", State: StateWaiting, CreatedAt: now, ExpiresAt: now.Add(ttl),
 	}, WebhookURL: req.WebhookURL}
 	m.mu.Lock()
@@ -237,12 +285,15 @@ func (m *Manager) Add(req Request) (Action, error) {
 		m.mu.Unlock()
 		return Action{}, fmt.Errorf("too many pending actions (%d); cancel some first", maxActive)
 	}
+	// The action exists only once it is on disk: a failed write leaves
+	// nothing behind for the jobs to pick up.
 	m.records[r.ID] = r
-	err := m.saveLocked()
-	m.mu.Unlock()
-	if err != nil {
-		return Action{}, err
+	if err := m.saveLocked(); err != nil {
+		delete(m.records, r.ID)
+		m.mu.Unlock()
+		return Action{}, fmt.Errorf("the action was not registered: saving it failed: %w", err)
 	}
+	m.mu.Unlock()
 	m.poke()
 	return r.Action, nil
 }
@@ -272,16 +323,23 @@ func (m *Manager) Cancel(id string) (Action, error) {
 		m.mu.Unlock()
 		return r.Action, fmt.Errorf("pending action %s is already %s", id, r.State)
 	}
+	old := r
 	now := time.Now()
 	r.State, r.FinishedAt = StateCancelled, &now
 	m.records[id] = r
 	cancel := m.jobs[id]
 	err := m.saveLocked()
 	m.mu.Unlock()
+	// The job is stopped either way: a cancel must not leave the script
+	// running. When the write failed the file still says the action is
+	// active, so a restart would start it again; say so plainly.
 	if cancel != nil {
 		cancel()
 	}
-	return r.Action, err
+	if err != nil {
+		return r.Action, fmt.Errorf("%s is stopped now, but saving the cancellation failed (%w): it was %s on disk and will start again if the daemon restarts before a later save succeeds. Cancel it again", id, err, old.State)
+	}
+	return r.Action, nil
 }
 
 // Run starts a job per active action and keeps doing so for new ones
@@ -289,6 +347,13 @@ func (m *Manager) Cancel(id string) (Action, error) {
 func (m *Manager) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	m.mu.Lock()
+	interrupted := m.interrupted
+	m.interrupted = nil
+	m.mu.Unlock()
+	for _, id := range interrupted {
+		wg.Go(func() { m.deliver(ctx, id) })
+	}
 	for {
 		m.mu.Lock()
 		for id, r := range m.records {
@@ -321,12 +386,26 @@ func (m *Manager) poke() {
 }
 
 // job waits for the device, runs the script once and reports. daemon is
-// the daemon's context: when it ends, the action stays active for the
-// next start instead of being marked failed.
+// the daemon's context: when it ends, the action stays as it is for the
+// next start instead of being marked failed here.
 func (m *Manager) job(ctx, daemon context.Context, id string) {
 	r, ok := m.get(id)
 	if !ok || !r.Active() {
 		return
+	}
+	expire := func(detail string) {
+		why := "did not connect"
+		switch r.When {
+		case WhenUsable:
+			why = "did not become usable"
+		case WhenIdle:
+			why = "did not become idle"
+		}
+		msg := fmt.Sprintf("%s %s before %s", r.Device, why, r.ExpiresAt.Format(time.RFC3339))
+		if detail != "" {
+			msg += " (last seen: " + detail + ")"
+		}
+		m.finish(daemon, id, StateExpired, "", msg)
 	}
 	for {
 		waitCtx, cancel := context.WithDeadline(ctx, r.ExpiresAt)
@@ -339,61 +418,88 @@ func (m *Manager) job(ctx, daemon context.Context, id string) {
 		}
 		expired := errors.Is(waitCtx.Err(), context.DeadlineExceeded)
 		cancel()
-		if err == nil && !expired {
-			break
-		}
 		if ctx.Err() != nil {
 			return // cancelled, or the daemon is stopping
 		}
 		if expired {
-			why := "did not connect"
-			switch r.When {
-			case WhenUsable:
-				why = "did not become usable"
-			case WhenIdle:
-				why = "did not become idle"
+			detail := ""
+			if cur, ok := m.get(id); ok {
+				detail = cur.Blocked
 			}
-			msg := fmt.Sprintf("%s %s before %s", r.Device, why, r.ExpiresAt.Format(time.RFC3339))
-			if cur, ok := m.get(id); ok && cur.Blocked != "" {
-				msg += " (last seen: " + cur.Blocked + ")"
-			}
-			m.finish(daemon, id, StateExpired, "", msg)
+			expire(detail)
 			return
 		}
-		slog.Warn("pending action: device wait failed; retrying", "id", id, "device", r.Device, "error", err)
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(waitRetry):
+		if err != nil {
+			slog.Warn("pending action: device wait failed; retrying", "id", id, "device", r.Device, "error", err)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(waitRetry):
+			}
+			continue
 		}
-	}
 
-	m.mu.Lock()
-	r, ok = m.records[id]
-	if !ok || r.State != StateWaiting {
+		m.mu.Lock()
+		r, ok = m.records[id]
+		if !ok || r.State != StateWaiting {
+			m.mu.Unlock()
+			return
+		}
+		now := time.Now()
+		r.State, r.StartedAt, r.Error = StateRunning, &now, ""
+		r.Attempts++
+		m.records[id] = r
+		m.persistLocked()
 		m.mu.Unlock()
-		return
-	}
-	now := time.Now()
-	r.State, r.StartedAt, r.Error = StateRunning, &now, ""
-	r.Attempts++
-	m.records[id] = r
-	_ = m.saveLocked()
-	m.mu.Unlock()
-	slog.Info("pending action: device ready; running", "id", id, "device", r.Device, "when", r.When)
+		slog.Info("pending action: device ready; running", "id", id, "device", r.Device, "when", r.When)
 
-	out, err := m.args.Run(ctx, r.Action)
-	if daemon.Err() != nil {
-		return // restart resets running to waiting
-	}
-	if ctx.Err() != nil {
-		return // cancelled: Cancel recorded it
-	}
-	if err != nil {
-		m.finish(daemon, id, StateFailed, out, err.Error())
+		out, err := m.args.Run(ctx, r.Action)
+		if daemon.Err() != nil {
+			return // Open decides what an interrupted run becomes
+		}
+		if ctx.Err() != nil {
+			return // cancelled: Cancel recorded it
+		}
+		var notYet *NotYet
+		var late *Expired
+		switch {
+		case errors.As(err, &notYet):
+			// Nothing was changed on the device: wait again.
+			if !m.backToWaiting(id, notYet.Reason) {
+				return
+			}
+			slog.Info("pending action: the device stopped being ready before the first change; waiting again", "id", id, "reason", notYet.Reason)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(readyPoll):
+			}
+			continue
+		case errors.As(err, &late):
+			m.backToWaiting(id, late.Reason)
+			expire(late.Reason)
+		case err != nil:
+			m.finish(daemon, id, StateFailed, out, err.Error())
+		default:
+			m.finish(daemon, id, StateDone, out, "")
+		}
 		return
 	}
-	m.finish(daemon, id, StateDone, out, "")
+}
+
+// backToWaiting returns a running action to waiting, with why. It
+// reports false when the action is no longer there to wait.
+func (m *Manager) backToWaiting(id, reason string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.records[id]
+	if !ok || r.State != StateRunning {
+		return false
+	}
+	r.State, r.StartedAt, r.Blocked = StateWaiting, nil, reason
+	m.records[id] = r
+	m.persistLocked()
+	return true
 }
 
 // awaitReady polls a connected device until it is usable, recording why
@@ -462,7 +568,7 @@ func (m *Manager) setBlocked(id, reason string) {
 	}
 	r.Blocked = reason
 	m.records[id] = r
-	_ = m.saveLocked()
+	m.persistLocked()
 }
 
 func (m *Manager) get(id string) (record, bool) {
@@ -472,8 +578,7 @@ func (m *Manager) get(id string) (record, bool) {
 	return r, ok
 }
 
-// finish records a final state and delivers the report, retrying a few
-// times. The report outcome is recorded too.
+// finish records a final state and delivers the report.
 func (m *Manager) finish(ctx context.Context, id, state, out, errText string) {
 	m.mu.Lock()
 	r, ok := m.records[id]
@@ -484,10 +589,19 @@ func (m *Manager) finish(ctx context.Context, id, state, out, errText string) {
 	now := time.Now()
 	r.State, r.FinishedAt, r.Output, r.Error = state, &now, truncate(out), truncate(errText)
 	m.records[id] = r
-	_ = m.saveLocked()
+	m.persistLocked()
 	m.mu.Unlock()
 	slog.Info("pending action finished", "id", id, "device", r.Device, "state", state, "error", errText)
+	m.deliver(ctx, id)
+}
 
+// deliver reports a finished action, retrying a few times, and records
+// whether the report got there.
+func (m *Manager) deliver(ctx context.Context, id string) {
+	r, ok := m.get(id)
+	if !ok || r.Active() {
+		return
+	}
 	var err error
 deliver:
 	for attempt := range reportAttempts {
@@ -516,7 +630,7 @@ deliver:
 		r.ReportError = err.Error()
 	}
 	m.records[id] = r
-	_ = m.saveLocked()
+	m.persistLocked()
 }
 
 func truncate(s string) string {
@@ -524,6 +638,14 @@ func truncate(s string) string {
 		return s
 	}
 	return s[:maxOutputBytes] + "\n… (truncated)"
+}
+
+// persistLocked saves a state change the job has already acted on. A
+// failure is logged, not hidden; the next change tries again.
+func (m *Manager) persistLocked() {
+	if err := m.saveLocked(); err != nil {
+		slog.Error("pending actions: saving the store failed; the state shown is newer than the file", "path", m.args.Path, "error", err)
+	}
 }
 
 func (m *Manager) saveLocked() error {

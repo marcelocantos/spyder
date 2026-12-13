@@ -6,7 +6,9 @@ package mcp
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -20,10 +22,17 @@ import (
 // standing order knows what a pending action just put on the device.
 // It outlives the daemon, unlike artifactRecord, which ensure_session
 // uses to distrust anything installed before it started.
+//
+// An entry is written only after every part of the install is on the
+// device, and it names the bytes that were sent, not whatever is at the
+// path afterwards.
 type buildLedger struct {
 	path string
 	mu   sync.Mutex
 	m    map[string]ledgerEntry
+	// loadErr is why the file could not be read at start, when it could
+	// not. The ledger then starts empty, and says so.
+	loadErr error
 }
 
 type ledgerEntry struct {
@@ -33,40 +42,103 @@ type ledgerEntry struct {
 	Fingerprint string    `json:"fingerprint"`
 	BuiltAt     time.Time `json:"built_at"`
 	InstalledAt time.Time `json:"installed_at"`
+	// Incomplete marks an install whose app went on but whose expansion
+	// files did not: the device holds the app, and the build still has to
+	// be installed again.
+	Incomplete bool `json:"incomplete,omitempty"`
 }
 
-// openBuildLedger loads the ledger at path. An unreadable file is
-// treated as empty: the cost is one redundant install, never a skipped one.
+// installedBuild is what the ledger records about an artifact: the
+// path it was built at, its fingerprint and its build time.
+type installedBuild struct {
+	Path        string
+	Fingerprint string
+	BuiltAt     time.Time
+}
+
+// identifyBuild reads an artifact's identity as it is on disk now.
+func identifyBuild(path string) (installedBuild, error) {
+	fp, err := artifactFingerprint(path)
+	if err != nil {
+		return installedBuild{}, err
+	}
+	built, err := artifactBuiltAt(path)
+	if err != nil {
+		return installedBuild{}, err
+	}
+	return installedBuild{Path: path, Fingerprint: fp, BuiltAt: built}, nil
+}
+
+// openBuildLedger loads the ledger at path. A file that is there but
+// cannot be read or decoded is not silently treated as empty: the error
+// is logged and kept (Err), and an undecodable file is moved aside
+// instead of being overwritten by the next install, so what it held can
+// be recovered. Starting empty costs redundant installs and, on iOS, the
+// record a downgrade check relies on, which is why it is said out loud.
 func openBuildLedger(path string) *buildLedger {
 	l := &buildLedger{path: path, m: map[string]ledgerEntry{}}
-	if b, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(b, &l.m)
+	b, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return l
+	case err != nil:
+		l.loadErr = fmt.Errorf("read %s: %w", path, err)
+	default:
+		if err := json.Unmarshal(b, &l.m); err != nil {
+			aside := fmt.Sprintf("%s.corrupt-%d", path, time.Now().Unix())
+			l.loadErr = fmt.Errorf("decode %s: %w", path, err)
+			if rerr := os.Rename(path, aside); rerr == nil {
+				l.loadErr = fmt.Errorf("decode %s: %w (moved aside to %s)", path, err, aside)
+			}
+		}
 		if l.m == nil {
 			l.m = map[string]ledgerEntry{}
 		}
 	}
+	if l.loadErr != nil {
+		slog.Error("build ledger unreadable; starting with no record of installed builds", "error", l.loadErr)
+	}
 	return l
+}
+
+// Err is why the ledger started empty although its file was there.
+func (l *buildLedger) Err() error {
+	if l == nil {
+		return nil
+	}
+	return l.loadErr
 }
 
 func ledgerKey(id, bundleID string) string { return id + "|" + bundleID }
 
-// note records an install of the artifact at path.
-func (l *buildLedger) note(id, bundleID, path string) {
+// record writes that b was installed as bundleID on id. The entry is kept
+// in memory even when the file cannot be written, so a failed write does
+// not make a standing order install the same build again; the error is
+// returned for the caller to show.
+func (l *buildLedger) record(id, bundleID string, b installedBuild, incomplete bool) error {
 	if l == nil || bundleID == "" {
-		return
-	}
-	fp, err := artifactFingerprint(path)
-	if err != nil {
-		return
-	}
-	built, err := artifactBuiltAt(path)
-	if err != nil {
-		return
+		return nil
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.m[ledgerKey(id, bundleID)] = ledgerEntry{Device: id, BundleID: bundleID, Path: path, Fingerprint: fp, BuiltAt: built, InstalledAt: time.Now()}
-	_ = l.saveLocked()
+	l.m[ledgerKey(id, bundleID)] = ledgerEntry{Device: id, BundleID: bundleID, Path: b.Path, Fingerprint: b.Fingerprint, BuiltAt: b.BuiltAt, InstalledAt: time.Now(), Incomplete: incomplete}
+	if err := l.saveLocked(); err != nil {
+		return fmt.Errorf("record the install in %s: %w", l.path, err)
+	}
+	return nil
+}
+
+// note records the artifact at path, as it is now, as installed. It is
+// for a caller that vouches the device already holds it (adopt).
+func (l *buildLedger) note(id, bundleID, path string) error {
+	if l == nil {
+		return nil
+	}
+	b, err := identifyBuild(path)
+	if err != nil {
+		return err
+	}
+	return l.record(id, bundleID, b, false)
 }
 
 func (l *buildLedger) last(id, bundleID string) (ledgerEntry, bool) {

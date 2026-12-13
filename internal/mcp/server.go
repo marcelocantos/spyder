@@ -74,12 +74,17 @@ type Handler struct {
 	pending       *pending.Manager  // attached by daemon Build; RunPending owns its lifecycle (🎯T313)
 	standing      *standing.Manager // standing orders (🎯T315); RunStanding owns its lifecycle
 	ledger        *buildLedger      // durable record of installed builds (🎯T315); nil-safe
-	devPolicy     *devpolicy.Controller
-	mu            sync.Mutex
-	inventory     *inventory.Store
-	ios           device.Adapter
-	android       device.Adapter
-	desktop       device.Adapter
+	// snapshots are the private copies unattended installs send (🎯T315).
+	snapshots    buildSnapshots
+	snapshotDir  string
+	snapshotOnce sync.Once
+	snapshotErr  error
+	devPolicy    *devpolicy.Controller
+	mu           sync.Mutex
+	inventory    *inventory.Store
+	ios          device.Adapter
+	android      device.Adapter
+	desktop      device.Adapter
 	// sim drives iOS simulators through simctl; a leased or booted
 	// simulator UDID routes here instead of to go-ios (🎯T188).
 	sim device.Adapter
@@ -431,6 +436,14 @@ type expansionInstaller interface {
 // OBB's device path. A failure never uninstalls anything.
 // bundleID names the app the artifact installs as, for the record of
 // installed builds; "" derives it from the artifact when it can.
+//
+// The record of installed builds is written last, once every part is on
+// the device, and it names the bytes that were sent: the build a private
+// copy was taken from (snapshotBuild), or, for a path installed directly,
+// its identity before the transfer, and then only if it is still the same
+// afterwards. A build that changed under the transfer is not recorded as
+// anything. An app that went on without its expansion files is recorded
+// as incomplete, so a standing order installs the build again.
 func (h *Handler) installOn(ctx context.Context, adapter device.Adapter, id, path, bundleID string, parts []string) ([]string, error) {
 	var obbs []androidobb.File
 	exp, isAndroid := adapter.(expansionInstaller)
@@ -441,6 +454,16 @@ func (h *Handler) installOn(ctx context.Context, adapter device.Adapter, id, pat
 		}
 	} else if len(parts) > 0 {
 		return nil, fmt.Errorf("extra parts (OBB files) apply only to Android APKs")
+	}
+	sent, pinned := h.snapshots.source(path)
+	var sentErr error
+	if !pinned {
+		sent, sentErr = identifyBuild(path)
+	}
+	if bundleID == "" {
+		if pf := platformForArtifact(path); pf != "" {
+			bundleID, _ = deriveBundleID(pf, path)
+		}
 	}
 	if op := dispatchOpID(ctx); op != 0 && h.ops != nil {
 		h.ops.setInstalling(op, true)
@@ -454,25 +477,37 @@ func (h *Handler) installOn(ctx context.Context, adapter device.Adapter, id, pat
 	if err != nil {
 		return nil, err
 	}
-	if bundleID == "" {
-		if pf := platformForArtifact(path); pf != "" {
-			bundleID, _ = deriveBundleID(pf, path)
+	installed := []string{filepath.Base(path)}
+	var obbErr error
+	if len(obbs) > 0 {
+		ended = goios.LifecyclePhase(ctx, "install.expansion")
+		written, err := exp.InstallExpansion(ctx, id, path, obbs)
+		ended(err)
+		installed = append(installed, written...)
+		if err != nil {
+			obbErr = fmt.Errorf("APK installed but OBB push failed: %w", err)
 		}
 	}
-	h.artifacts.note(id, bundleID, path)
-	h.ledger.note(id, bundleID, path)
-	installed := []string{filepath.Base(path)}
-	if len(obbs) == 0 {
-		return installed, nil
+	// What was sent is known only if it was a private copy or the path
+	// held still for the whole transfer.
+	if !pinned && sentErr == nil {
+		if after, err := identifyBuild(path); err != nil || after.Fingerprint != sent.Fingerprint {
+			sentErr = fmt.Errorf("%s changed while it was being installed", filepath.Base(path))
+		}
 	}
-	ended = goios.LifecyclePhase(ctx, "install.expansion")
-	written, err := exp.InstallExpansion(ctx, id, path, obbs)
-	ended(err)
-	installed = append(installed, written...)
-	if err != nil {
-		return installed, fmt.Errorf("APK installed but OBB push failed: %w", err)
+	if sentErr != nil {
+		slog.Warn("install not recorded: the build sent cannot be named", "device", id, "bundle", bundleID, "error", sentErr)
+		installed = append(installed, "(not recorded as installed: "+sentErr.Error()+")")
+		return installed, obbErr
 	}
-	return installed, nil
+	if obbErr == nil {
+		h.artifacts.noteFingerprint(id, bundleID, sent.Fingerprint)
+	}
+	if err := h.ledger.record(id, bundleID, sent, obbErr != nil); err != nil {
+		slog.Error("install not recorded in the build ledger", "device", id, "bundle", bundleID, "error", err)
+		installed = append(installed, "(warning: "+err.Error()+")")
+	}
+	return installed, obbErr
 }
 
 // HasMobileInventory is true when inventory lists an iOS or Android

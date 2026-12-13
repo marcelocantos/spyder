@@ -5,7 +5,9 @@ package standing
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -40,6 +42,17 @@ func TestDecide(t *testing.T) {
 		{"ios: newer than the ledger", build, Installed{Present: true}, &Ledger{BuiltAt: older}, true},
 		{"ios: same age as the ledger", build, Installed{Present: true}, &Ledger{BuiltAt: t0}, false},
 		{"ios: older than the ledger never downgrades", build, Installed{Present: true}, &Ledger{BuiltAt: newer}, false},
+		// Finding 5: iOS reports CFBundleVersion, so an order with no
+		// record of its own cannot replace a newer build with an older one.
+		{"ios: no record, device holds a higher version", Build{VersionCode: "41", BuiltAt: newer}, Installed{Present: true, VersionCode: "42"}, nil, false},
+		{"ios: no record, dotted version lower", Build{VersionCode: "1.4.9", BuiltAt: newer}, Installed{Present: true, VersionCode: "1.10.0"}, nil, false},
+		{"ios: no record, dotted version higher", Build{VersionCode: "1.10.0", BuiltAt: older}, Installed{Present: true, VersionCode: "1.4.9"}, nil, true},
+		{"ios: no record and nothing to compare", Build{BuiltAt: newer}, Installed{Present: true}, nil, false},
+		{"ios: no record and an unreadable device version", Build{VersionCode: "7", BuiltAt: newer}, Installed{Present: true, VersionCode: "7b3"}, nil, false},
+		{"the ledger names this build", Build{VersionCode: "1", BuiltAt: t0, Fingerprint: "fp"}, Installed{Present: true, VersionCode: "1"}, &Ledger{Fingerprint: "fp", BuiltAt: t0}, false},
+		{"android: the ledger names this build although the device's clock runs behind the host's", Build{VersionCode: "1", BuiltAt: t0, Fingerprint: "fp"}, Installed{Present: true, VersionCode: "1", UpdatedAt: older}, &Ledger{Fingerprint: "fp", BuiltAt: t0}, false},
+		{"the ledger names this build but the app is gone", Build{VersionCode: "1", BuiltAt: t0, Fingerprint: "fp"}, Installed{}, &Ledger{Fingerprint: "fp", BuiltAt: t0}, true},
+		{"the last install of this build left its expansion files off", Build{VersionCode: "1", BuiltAt: t0, Fingerprint: "fp"}, Installed{Present: true, VersionCode: "1", UpdatedAt: newer}, &Ledger{Fingerprint: "fp", BuiltAt: t0, Incomplete: true}, true},
 	} {
 		got, why := Decide(c.b, c.inst, c.last)
 		if got != c.want {
@@ -63,6 +76,11 @@ type world struct {
 	inUse     string // why the owner is not away; "" when away
 	reports   []Report
 	probes    map[string]int
+	// atGate runs inside Install, where the real one holds the device's
+	// gate, before it asks Confirm: what changed while the install waited.
+	atGate func()
+	// refused collects what Confirm answered when it was not "go ahead".
+	refused []error
 }
 
 func newWorld() *world {
@@ -129,7 +147,19 @@ func (w *world) args(path string) *Args {
 			defer w.mu.Unlock()
 			return w.inUse == "", w.inUse, nil
 		},
-		Install: func(_ context.Context, _ Order, d DeviceRef, b Build) (string, error) {
+		Install: func(ctx context.Context, _ Order, d DeviceRef, b Build, confirm Confirm) (string, error) {
+			w.mu.Lock()
+			atGate := w.atGate
+			w.mu.Unlock()
+			if atGate != nil {
+				atGate()
+			}
+			if err := confirm(ctx); err != nil {
+				w.mu.Lock()
+				w.refused = append(w.refused, err)
+				w.mu.Unlock()
+				return "", err
+			}
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			if w.failNext {
@@ -328,7 +358,9 @@ func TestDefersToPendingAction(t *testing.T) {
 		w.connected["PIPPA"], w.usable["PIPPA"], w.busy = true, true, "pending action pa-x installs it"
 	})
 	m, _ := start(t, w)
-	if _, err := m.Add(order(pip)); err != nil {
+	r := order(pip)
+	r.When = WhenUsable
+	if _, err := m.Add(r); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(100 * time.Millisecond)
@@ -342,6 +374,7 @@ func TestDefersToPendingAction(t *testing.T) {
 	// the order then has nothing to do.
 	w.set(func() {
 		w.busy = ""
+		w.installed["PIPPA"] = Installed{Present: true, VersionCode: "1"}
 		w.ledger["PIPPA"] = Ledger{Fingerprint: "fp1", BuiltAt: t0}
 	})
 	eventually(t, "up to date", func() bool { return m.List()[0].Status["Pippa"].State == StateUpToDate })
@@ -531,7 +564,9 @@ func TestOneOrderPerAppPerPlatform(t *testing.T) {
 		t.Fatal("an order widened the device set")
 	}
 	// The iOS order for the same app is a different platform's order.
-	if _, err := m.Add(order(pip)); err != nil {
+	ios := order(pip)
+	ios.When = WhenUsable
+	if _, err := m.Add(ios); err != nil {
 		t.Fatalf("the iOS order could not coexist: %v", err)
 	}
 	// Removing the Android order is the deliberate way to change its set.
@@ -540,5 +575,331 @@ func TestOneOrderPerAppPerPlatform(t *testing.T) {
 	}
 	if _, err := m.Add(order(lab)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// --- the review of 3dfa55f0..71315d9e -------------------------------------
+
+func refusals(w *world) []error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]error(nil), w.refused...)
+}
+
+// Finding 3: the owner comes back after the check decided to install and
+// before the app is replaced. The install asks again under the gate and
+// leaves the device alone.
+func TestOwnerReturningBeforeTheInstallDefersIt(t *testing.T) {
+	w := newWorld()
+	w.set(func() {
+		w.connected["FOLD"], w.usable["FOLD"] = true, true
+		w.atGate = func() { w.set(func() { w.inUse = "the screen is on and unlocked (last touch 1s ago)" }) }
+	})
+	m, _ := start(t, w)
+	if _, err := m.Add(order(fold)); err != nil { // when=idle
+		t.Fatal(err)
+	}
+	eventually(t, "the install to be refused at the gate", func() bool { return len(refusals(w)) > 0 })
+	time.Sleep(60 * time.Millisecond)
+	if n := w.count(); n != 0 {
+		t.Fatalf("installed %d times after the owner came back", n)
+	}
+	var skip *Skip
+	if err := refusals(w)[0]; !errors.As(err, &skip) || skip.State != StateDeferred || !strings.Contains(skip.Reason, "last touch") {
+		t.Fatalf("confirm said %v, want a deferral naming the touch", err)
+	}
+	st := m.List()[0].Status["Fold"]
+	if st.State != StateDeferred || !strings.Contains(st.Detail, "last touch") {
+		t.Fatalf("status = %+v", st)
+	}
+	w.mu.Lock()
+	reports := len(w.reports)
+	w.mu.Unlock()
+	if reports != 0 {
+		t.Fatal("a deferral was reported as an outcome")
+	}
+	// Away again: the next check installs.
+	w.set(func() { w.inUse, w.atGate = "", nil })
+	eventually(t, "install once the owner is away again", func() bool { return w.count() == 1 })
+}
+
+// Finding 3, the installed build: the device gets the build some other
+// way while the install waits. Asked again, the order has nothing to do.
+func TestDeviceUpdatedWhileTheInstallWaitedIsLeftAlone(t *testing.T) {
+	w := newWorld()
+	w.set(func() {
+		w.connected["FOLD"], w.usable["FOLD"] = true, true
+		w.atGate = func() {
+			w.set(func() { w.installed["FOLD"] = Installed{Present: true, VersionCode: "1", UpdatedAt: t0.Add(time.Hour)} })
+		}
+	})
+	m, _ := start(t, w)
+	r := order(fold)
+	r.When = WhenUsable
+	if _, err := m.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the install to be refused at the gate", func() bool { return len(refusals(w)) > 0 })
+	if n := w.count(); n != 0 {
+		t.Fatalf("installed %d times over a build that was already there", n)
+	}
+	eventually(t, "up to date", func() bool { return m.List()[0].Status["Fold"].State == StateUpToDate })
+}
+
+// Finding 4: an order removed while its install waits (for the device's
+// reservation or gate) must not go on to install from the copy the
+// watcher took. Its context is cancelled and Confirm says it is gone.
+func TestRemovedOrderDoesNotInstallFromAWatchersCopy(t *testing.T) {
+	w := newWorld()
+	reached, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	w.set(func() {
+		w.connected["FOLD"], w.usable["FOLD"] = true, true
+		w.atGate = func() {
+			once.Do(func() { close(reached) })
+			<-release
+		}
+	})
+	m, _ := start(t, w)
+	r := order(fold)
+	r.When = WhenUsable
+	o, err := m.Add(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-reached
+	if _, err := m.Remove(o.ID); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	eventually(t, "the install to be refused", func() bool { return len(refusals(w)) > 0 })
+	if err := refusals(w)[0]; !errors.Is(err, ErrRemoved) {
+		t.Fatalf("confirm said %v, want ErrRemoved", err)
+	}
+	time.Sleep(60 * time.Millisecond)
+	if n := w.count(); n != 0 {
+		t.Fatalf("a removed order installed %d times", n)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.reports) != 0 {
+		t.Fatalf("a removed order reported %+v", w.reports)
+	}
+}
+
+// Finding 4: removing an order cancels the context its install runs
+// under, even while another order keeps the device's watcher alive.
+func TestRemoveCancelsTheInstallInFlight(t *testing.T) {
+	w := newWorld()
+	args := w.args(filepath.Join(t.TempDir(), "orders.json"))
+	reached, cancelled := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	args.Install = func(ctx context.Context, o Order, _ DeviceRef, _ Build, _ Confirm) (string, error) {
+		if o.BundleID != "com.example.app" {
+			return "installed the other app", nil
+		}
+		once.Do(func() { close(reached) })
+		<-ctx.Done()
+		close(cancelled)
+		return "", ctx.Err()
+	}
+	m, err := Open(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { m.Run(ctx); close(done) }()
+	t.Cleanup(func() { stop(); <-done })
+	w.set(func() { w.connected["FOLD"], w.usable["FOLD"] = true, true })
+	// Another app's order on the same device: the device stays watched
+	// after the first order goes.
+	other := order(fold)
+	other.BundleID, other.When = "com.example.other", WhenUsable
+	if _, err := m.Add(other); err != nil {
+		t.Fatal(err)
+	}
+	r := order(fold)
+	r.When = WhenUsable
+	o, err := m.Add(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-reached
+	if _, err := m.Remove(o.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("removing the order did not cancel its install")
+	}
+}
+
+// Finding 5: the ledger naming the build is not proof the device holds
+// it. An app that was uninstalled is installed again, not "up to date".
+func TestUninstalledAppIsNotUpToDateBecauseTheLedgerSaysSo(t *testing.T) {
+	w := newWorld()
+	w.set(func() {
+		w.connected["FOLD"], w.usable["FOLD"] = true, true
+		w.ledger["FOLD"] = Ledger{Fingerprint: "fp1", BuiltAt: t0} // spyder installed fp1 once…
+		// …and the app is not on the device any more.
+	})
+	m, _ := start(t, w)
+	r := order(fold)
+	r.When = WhenUsable
+	if _, err := m.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the device to be asked", func() bool { w.mu.Lock(); defer w.mu.Unlock(); return w.probes["FOLD"] > 0 })
+	eventually(t, "reinstall of the missing app", func() bool { return w.count() == 1 })
+}
+
+// Finding 5: an iOS device holding a higher version is never downgraded
+// by an order that has no record of its own.
+func TestIOSWithNoLedgerIsNotDowngraded(t *testing.T) {
+	w := newWorld()
+	w.set(func() {
+		w.connected["PIPPA"], w.usable["PIPPA"] = true, true
+		w.build = Build{Path: "/b/App.app", BundleID: "com.example.app", VersionCode: "41", BuiltAt: t0, Fingerprint: "fp41"}
+		w.installed["PIPPA"] = Installed{Present: true, VersionCode: "42"}
+	})
+	m, _ := start(t, w)
+	r := order(pip)
+	r.When = WhenUsable
+	if _, err := m.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "a check", func() bool { return m.List()[0].Status["Pippa"].State == StateUpToDate })
+	if n := w.count(); n != 0 {
+		t.Fatalf("downgraded the iPad %d times", n)
+	}
+	if d := m.List()[0].Status["Pippa"].Detail; !strings.Contains(d, "never downgrades") {
+		t.Fatalf("detail = %q", d)
+	}
+}
+
+// Finding 7: an idle order on iOS could never fire (locked is not usable,
+// unlocked is in use), so it is refused when it is made, with the reason.
+func TestIdleOrderOnIOSIsRefusedAtRegistration(t *testing.T) {
+	m, err := Open(newWorld().args(filepath.Join(t.TempDir(), "o.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, when := range []string{"", WhenIdle} {
+		r := order(pip)
+		r.When = when
+		_, err := m.Add(r)
+		if err == nil || !strings.Contains(err.Error(), "iOS") || !strings.Contains(err.Error(), "when=usable") {
+			t.Fatalf("when=%q on iOS: %v, want a refusal that says to use when=usable", when, err)
+		}
+	}
+	if len(m.List()) != 0 {
+		t.Fatal("a refused order was registered")
+	}
+	r := order(pip)
+	r.When = WhenUsable
+	if _, err := m.Add(r); err != nil {
+		t.Fatalf("when=usable on iOS: %v", err)
+	}
+}
+
+// Finding 2: a source that runs a host program is not accepted.
+func TestCommandSourceIsRefused(t *testing.T) {
+	m, err := Open(newWorld().args(filepath.Join(t.TempDir(), "o.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, src := range []Source{{Command: "/bin/sh -c id"}, {Glob: "/b/*.apk", Command: "/usr/bin/true"}} {
+		r := order(fold)
+		r.Source = src
+		if _, err := m.Add(r); err == nil || !strings.Contains(err.Error(), "command sources are not accepted") {
+			t.Fatalf("%+v: %v", src, err)
+		}
+	}
+}
+
+// Finding 9: an order is published to the watchers only once it is saved,
+// and a remove that cannot be saved leaves the order in place, in memory
+// and on disk, instead of coming back after a restart.
+func TestAddAndRemoveAreDurableOrDoNotHappen(t *testing.T) {
+	w := newWorld()
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "orders.json")
+	m, err := Open(w.args(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	readOnly := func(ro bool) {
+		mode := os.FileMode(0o700)
+		if ro {
+			mode = 0o500
+		}
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { readOnly(false) })
+
+	readOnly(true)
+	if _, err := m.Add(order(fold)); err == nil || !strings.Contains(err.Error(), "not registered") {
+		t.Fatalf("Add with an unwritable store: %v", err)
+	}
+	if got := m.List(); len(got) != 0 {
+		t.Fatalf("an order that could not be saved is live: %+v", got)
+	}
+	readOnly(false)
+	o, err := m.Add(order(fold))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	readOnly(true)
+	if _, err := m.Remove(o.ID); err == nil || !strings.Contains(err.Error(), "not removed") {
+		t.Fatalf("Remove with an unwritable store: %v", err)
+	}
+	if got := m.List(); len(got) != 1 {
+		t.Fatalf("after a failed remove the order is gone from memory but still on disk: %+v", got)
+	}
+	readOnly(false)
+	if m2, _ := Open(w.args(path)); len(m2.List()) != 1 {
+		t.Fatal("memory and disk disagree after a failed remove")
+	}
+	if _, err := m.Remove(o.ID); err != nil {
+		t.Fatal(err)
+	}
+	if m3, _ := Open(w.args(path)); len(m3.List()) != 0 {
+		t.Fatal("a removed order came back")
+	}
+}
+
+// Finding 10: the order Add returns is a copy. Encoding it while the
+// watcher records statuses must not race (run with -race).
+func TestAddReturnsACopyTheWatcherDoesNotTouch(t *testing.T) {
+	w := newWorld()
+	w.set(func() { w.connected["FOLD"], w.usable["FOLD"] = true, true })
+	m, _ := start(t, w)
+	r := order(fold)
+	r.When = WhenUsable
+	o, err := m.Add(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if _, err := json.Marshal(o); err != nil {
+			t.Fatal(err)
+		}
+		// A new build keeps the watcher writing statuses.
+		w.set(func() {
+			w.build.BuiltAt = w.build.BuiltAt.Add(time.Hour)
+			w.build.Fingerprint += "x"
+		})
+	}
+	if len(o.Status) != 0 {
+		t.Fatalf("the returned order changed under the caller: %+v", o.Status)
 	}
 }

@@ -2557,6 +2557,16 @@ func iosBundleIDFromApp(appPath string) (string, error) {
 	return plist.CFBundleIdentifier, nil
 }
 
+// iosBundleVersionFromApp reads CFBundleVersion from <path>/Info.plist,
+// or "" when it cannot.
+func iosBundleVersionFromApp(appPath string) string {
+	out, err := exec.Command("plutil", "-extract", "CFBundleVersion", "raw", "-o", "-", filepath.Join(appPath, "Info.plist")).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
 // androidBundleIDFromAPK extracts the package name from an APK via
 // `aapt dump badging`. Falls back to a clear error when aapt is absent.
 func androidBundleIDFromAPK(apkPath string) (string, error) {

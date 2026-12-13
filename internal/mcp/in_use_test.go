@@ -67,13 +67,22 @@ func newInUseHandler(t *testing.T) (*Handler, *activityAdapter) {
 }
 
 var (
-	awake   = device.Activity{ScreenOn: true, Unlocked: true, ForegroundKnown: true}
-	asleep  = device.Activity{ScreenOn: false, Unlocked: false, ForegroundKnown: true}
+	// awake is an Android device at its home screen; asleep has its screen off.
+	awake   = device.Activity{ScreenOn: true, Unlocked: true, Home: true, ForegroundKnown: true, ForegroundSupported: true}
+	asleep  = device.Activity{ScreenOn: false, Unlocked: false, Home: true, ForegroundKnown: true, ForegroundSupported: true}
 	appName = "com.example.app"
+	// foldTarget is the Fold as an action pins it.
+	foldTarget = deviceTarget{Alias: "Fold", Platform: "android", ID: "FOLDSERIAL"}
 )
 
 func withForeground(a device.Activity, pkg string) device.Activity {
-	a.Foreground = pkg
+	a.Foreground, a.Home, a.ForegroundKnown = pkg, false, true
+	return a
+}
+
+// unknownForeground is an Android device whose foreground probe failed.
+func unknownForeground(a device.Activity) device.Activity {
+	a.Foreground, a.Home, a.ForegroundKnown, a.ForegroundSupported = "", false, false, true
 	return a
 }
 
@@ -140,9 +149,13 @@ func TestInstallBlocker(t *testing.T) {
 		{"screen off", asleep, "", false},
 		{"locked", device.Activity{ScreenOn: true, Unlocked: false, ForegroundKnown: true}, "", false},
 		{"screen off with the app still in front", withForeground(asleep, appName), "", false},
-		{"on, unlocked, touched a moment ago", device.Activity{ScreenOn: true, Unlocked: true, InputIdle: 20 * time.Second, InputIdleKnown: true}, "", true},
-		{"on, unlocked, untouched for five minutes", device.Activity{ScreenOn: true, Unlocked: true, InputIdle: 5 * time.Minute, InputIdleKnown: true}, "", false},
-		{"on, unlocked, the app in front, untouched for an hour", withForeground(device.Activity{ScreenOn: true, Unlocked: true, InputIdle: time.Hour, InputIdleKnown: true, ForegroundKnown: true}, appName), "", true},
+		{"on, unlocked, touched a moment ago", idleFor(awake, 20*time.Second), "", true},
+		{"on, unlocked, at home, untouched for five minutes", idleFor(awake, 5*time.Minute), "", false},
+		{"on, unlocked, another app in front, untouched for five minutes", idleFor(withForeground(awake, "com.android.settings"), 5*time.Minute), "", false},
+		{"on, unlocked, the app in front, untouched for an hour", idleFor(withForeground(awake, appName), time.Hour), "", true},
+		// Finding 8: when the device does not say what is in front, two
+		// idle minutes are not evidence the owner is not reading the app.
+		{"on, unlocked, foreground unknown, untouched for five minutes", idleFor(unknownForeground(awake), 5*time.Minute), "", true},
 		{"on, unlocked, input age unknown", awake, "", true},
 		{"asleep but an agent holds a lease", asleep, "hw-ptt", true},
 	} {
@@ -154,7 +167,7 @@ func TestInstallBlocker(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			why, err := h.installBlocker(ctx, "Fold", "android", "FOLDSERIAL", []string{appName})
+			why, err := h.installBlocker(ctx, foldTarget, []string{appName})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -169,7 +182,7 @@ func TestInstallBlocker(t *testing.T) {
 	if _, err := h.reservations.Acquire("Fold", "pending:pa-x", time.Hour, ""); err != nil {
 		t.Fatal(err)
 	}
-	if why, _ := h.installBlocker(ctx, "Fold", "android", "FOLDSERIAL", []string{appName}); why != "" {
+	if why, _ := h.installBlocker(ctx, foldTarget, []string{appName}); why != "" {
 		t.Fatalf("spyder's own lease blocked an install: %q", why)
 	}
 }
@@ -195,16 +208,19 @@ func TestLaunchBlocker(t *testing.T) {
 		block bool
 	}{
 		{"the owner is in another app", withForeground(awake, "com.other"), nil, true},
+		// Finding 8: a system app is someone's app, not the home screen.
+		{"the owner is in Settings", withForeground(awake, "com.android.settings"), nil, true},
 		{"locked: nothing to open it over", asleep, nil, true},
 		{"home screen", awake, nil, false},
 		{"the app itself is in front", withForeground(awake, appName), nil, false},
 		{"foreground unknown (iOS)", device.Activity{ScreenOn: true, Unlocked: true}, nil, true},
+		{"foreground probe failed (Android)", unknownForeground(awake), nil, true},
 		{"cannot tell", device.Activity{}, context.DeadlineExceeded, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h, ad := newInUseHandler(t)
 			ad.set(c.act, c.err)
-			if got := h.launchBlocker(context.Background(), "Fold", appName, false); (got != "") != c.block {
+			if got := h.launchBlocker(context.Background(), foldTarget, appName, false); (got != "") != c.block {
 				t.Fatalf("launchBlocker = %q, want block=%v", got, c.block)
 			}
 		})
@@ -225,18 +241,27 @@ func TestRelaunchBlockerAndWasInFront(t *testing.T) {
 		{"app in front", withForeground(awake, appName), false, true},
 		{"launcher after the install killed the app", awake, false, false},
 		{"another app in front", withForeground(awake, "com.other"), true, false},
+		{"Settings in front", withForeground(awake, "com.android.settings"), true, false},
 		{"locked", asleep, true, false},
 		{"foreground unknown (iOS), unlocked", ios, false, true},
+		// Finding 8: Android can say what is in front; when it did not,
+		// that is not permission to take the screen.
+		{"foreground probe failed (Android)", unknownForeground(awake), true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h, ad := newInUseHandler(t)
 			ad.set(c.act, nil)
-			if got := h.launchBlocker(context.Background(), "Fold", appName, true); (got != "") != c.block {
+			if got := h.launchBlocker(context.Background(), foldTarget, appName, true); (got != "") != c.block {
 				t.Fatalf("relaunch blocker = %q, want block=%v", got, c.block)
 			}
-			if got := h.wasInFront(context.Background(), "Fold", appName); got != c.wasInFront {
+			if got := h.wasInFront(context.Background(), foldTarget, appName); got != c.wasInFront {
 				t.Fatalf("wasInFront = %v, want %v", got, c.wasInFront)
 			}
 		})
 	}
+}
+
+func idleFor(a device.Activity, d time.Duration) device.Activity {
+	a.InputIdle, a.InputIdleKnown = d, true
+	return a
 }

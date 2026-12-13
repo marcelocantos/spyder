@@ -39,8 +39,11 @@ A script runs under a reservation on that device (it waits while another
 owner holds it) and sees only verbs that take a device; device and owner
 are filled in, and naming another device fails. Outcomes: done (with the
 script's output), failed (with the tool's own error), expired (naming
-what held it, such as the lock). A daemon restart keeps the action; one
-cut off mid-run runs again when the device is next ready.
+what held it, such as the lock). A daemon restart keeps the action. One
+cut off mid-run runs again when the device is next ready only if it is
+the install/launch shorthand (or has no script); any other script may have
+done part of its work, so it is not run twice: the action ends as failed
+and says so. The ttl also bounds the wait for the device's reservation.
 
 recipes:
 # Tell this thread when the A9 is unlocked, instead of asking the owner.
@@ -68,16 +71,34 @@ to queue an action per build, and the owner never has to plug in twice.
   spyder order list      # per device: up to date, installed, failed (why), deferred, blocked
   spyder order remove so-xxxxxxxx
 
-When it installs: --when idle (the default) waits for the owner to be
-away. Nobody but spyder holds a lease on the device; the screen is off or
-locked, or on with no touch for 2 minutes; and the app is not open on
-screen. --when usable installs as soon as the device is usable, even with
-the app open in front of the owner. After an install the app is opened
-only if the screen is on, unlocked and not showing another app (never on
-iOS, which cannot say what is in front). The same --when idle works on
-'pending add'. On Android a locked screen never blocks an order (adb
-installs behind the lock screen, and a locked phone is an owner who is
-away); an iOS device must be unlocked.
+When it installs: --when idle (the Android default) waits for the owner
+to be away. Nobody but spyder holds a lease on the device; and the screen
+is off or locked, or it is on, the device says what is in front, that is
+not the app, and there has been no touch for 2 minutes. When the device
+cannot say what is in front, the install waits: someone may be reading the
+app. --when usable installs as soon as the device is usable, even with the
+app open in front of the owner. After an install the app is opened only if
+the screen is on and unlocked and the device says the launcher or the app
+itself is in front: never over another app (Settings included), never when
+the device cannot say, and never on iOS, which cannot say what is in
+front. The same --when idle works on 'pending add'. On Android a locked
+screen never blocks an order (adb installs behind the lock screen, and a
+locked phone is an owner who is away); an iOS device must be unlocked.
+
+iOS has no idle: an iPhone or iPad answers only while unlocked and says
+neither what is in front nor when it was last touched, so spyder could
+never see its owner as away. An iOS order or pending action must say
+--when usable; --when idle is refused when it is made.
+
+Asked twice. What a check finds only decides whether to start. Under the
+device's gate, after any warning and immediately before the app is
+replaced, spyder asks it all again: the order still exists, the alias
+still names the hardware the order was made for, the device still lacks
+the build, the build is still the one checked, and (idle) the owner is
+still away. If any answer changed the device is not touched and the order
+shows 'deferred' with the reason. The install sends a private copy of the
+build, so a build rewritten in place mid-transfer cannot reach the device
+half old and half new.
 
 A deferred order is re-checked every 30 s while the device is connected,
 and at once when a lease on it ends. 'order list' shows checked_at per
@@ -100,18 +121,32 @@ order covers one platform (an APK and an iOS build are different
 artifacts) and one app per device.
 
 The latest build is the newest match of --glob by build time (the newest
-file of a bundle for an .app), or the path --command prints (an absolute
-executable, run without a shell). Only builds of the order's bundle id
-count. It installs only when the device is older:
+file of a bundle for an .app). There is no --command source: it ran a host
+program with the daemon's permissions for whoever could add an order. A
+build script writes its output where the glob finds it. Only builds of the
+order's bundle id count. The device is asked on every check (the record of
+past installs is never taken as proof the app is still there), and the
+build installs only when the device is older:
   - not installed: install.
-  - versionCode differs: higher installs, lower never does.
-  - Android, equal versionCode: install if the build is newer than the
+  - version differs (Android versionCode, iOS CFBundleVersion, whole
+    numbers separated by dots): higher installs, lower never does.
+  - spyder's record names this very build as the last it put there:
+    nothing to do.
+  - Android, equal version: install if the build is newer than the
     device's own lastUpdateTime for the app.
-  - iOS (no install time): install if the build is newer than the build
-    spyder last installed there, or if spyder never installed one.
+  - iOS (no install time), equal version: install if the build is newer
+    than the build spyder last installed there, or if spyder has no
+    record.
+  - iOS, no record and versions that cannot be compared: no install, and
+    'order list' says why. Add the order with --adopt if the device
+    already holds the build, or raise the build's version.
 spyder records every install it makes (agent, pending action or order) in
-~/.spyder/installed-builds.json, so one build installs once and a second
-connect does nothing. If a pending action is about to install the same
+~/.spyder/installed-builds.json, once every part (the app and its OBB
+files) is on the device, so one build installs once and a second connect
+does nothing. An app whose OBB files did not arrive is recorded as
+incomplete and installed again. One daemon writes a data directory's
+orders, pending actions and install record; a second daemon on the same
+directory runs without them and says so in its log. If a pending action is about to install the same
 app on the device, the order waits for it and then finds the ledger
 updated. A failed install is reported to the thread/webhook and shown
 under 'failed' in 'order list'; it is retried when the device next
