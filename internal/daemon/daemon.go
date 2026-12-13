@@ -247,7 +247,7 @@ func Run(ctx context.Context, cfg Config) error {
 		// reverse mappings when something (Unity's exit) kills it.
 		if adb, err := exec.LookPath("adb"); err == nil {
 			go adbserver.WatchWireless(ctx, adb)
-			go adbserver.New(adbserver.Args{Adb: adb, OnRestart: mcpHandler.OnADBServerRestart, Idle: mcpHandler.ADBIdle}).Run(ctx)
+			go adbserver.New(adbserver.Args{Adb: adb, OnRestart: mcpHandler.OnADBServerRestart, Quiesce: mcpHandler.QuiesceADB}).Run(ctx)
 		} else {
 			slog.Info("adb server supervisor: adb not on PATH; not watching")
 		}

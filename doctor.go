@@ -92,7 +92,7 @@ xcrun devicectl's view and go-ios's usbmux view.
 	}
 
 	if !report.UsbmuxWedge {
-		if len(report.IOSSetupPressure) > 0 || report.adbLocalNetDenied() {
+		if report.unfixed() {
 			os.Exit(2)
 		}
 		return
@@ -128,6 +128,16 @@ xcrun devicectl's view and go-ios's usbmux view.
 		fmt.Fprintln(os.Stderr, "doctor: usbmux is still missing devices after fix — device-side state may also be stuck (try unplug+replug)")
 		os.Exit(2)
 	}
+	// --fix cures only the usbmux wedge; anything else still fails.
+	if post.unfixed() {
+		os.Exit(2)
+	}
+}
+
+// unfixed reports findings --fix does not cure: iOS setup pressure and a
+// current adb Local Network fault (🎯T196.1).
+func (r doctorReport) unfixed() bool {
+	return len(r.IOSSetupPressure) > 0 || r.adbLocalNetDenied()
 }
 
 // doctorReport is the result of one device-stack probe.
@@ -147,6 +157,9 @@ type doctorReport struct {
 	ADBLocalNetwork *adbserver.LocalNetwork `json:"adb_local_network,omitempty"`
 	ADBServerPID    int                     `json:"adb_server_pid,omitempty"`
 	ADBChargedTo    string                  `json:"adb_charged_to,omitempty"`
+	// ADBChargeUnknown: this macOS does not expose the responsibility
+	// call, so Spyder cannot attribute or auto-recover the adb server.
+	ADBChargeUnknown bool `json:"adb_charge_unknown,omitempty"`
 }
 
 // adbLocalNetStale bounds how old a recorded Local Network fault may be
@@ -154,9 +167,12 @@ type doctorReport struct {
 // the fault lasts.
 const adbLocalNetStale = 10 * time.Minute
 
+// adbLocalNetDenied reports a confirmed or host-wide Local Network fault
+// that is still current. A suspected one is shown but does not fail.
 func (r doctorReport) adbLocalNetDenied() bool {
 	ln := r.ADBLocalNetwork
-	return ln != nil && ln.State != adbserver.LocalNetOK && time.Since(ln.Checked) < adbLocalNetStale
+	return ln != nil && (ln.State == adbserver.LocalNetServerDenied || ln.State == adbserver.LocalNetHostDenied) &&
+		time.Since(ln.Checked) < adbLocalNetStale
 }
 
 // probeDevices runs both `xcrun devicectl list devices` and `bin/ios
@@ -167,7 +183,9 @@ func probeDevices() doctorReport {
 	if ln, err := adbserver.LoadLocalNetwork(); err == nil {
 		r.ADBLocalNetwork = &ln
 	}
-	r.ADBServerPID, r.ADBChargedTo = adbserver.ServerCharge()
+	var known bool
+	r.ADBServerPID, r.ADBChargedTo, known = adbserver.ServerCharge()
+	r.ADBChargeUnknown = !known
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	r.IosBinary = resolveBundledIOSBinary()
@@ -274,13 +292,21 @@ func printDoctorReport(r doctorReport) {
 	if r.ADBServerPID != 0 {
 		fmt.Printf("adb server:              pid %d, Local Network charged to %s\n", r.ADBServerPID, orNone(r.ADBChargedTo))
 	}
-	if r.adbLocalNetDenied() {
-		fmt.Printf("⚠ adb Wi-Fi: %s\n", r.ADBLocalNetwork.Detail)
-		if r.ADBLocalNetwork.WaitingFor != "" {
-			fmt.Printf("   → waiting for: %s\n", r.ADBLocalNetwork.WaitingFor)
+	if r.ADBChargeUnknown {
+		fmt.Println("⚠ adb Wi-Fi: this macOS does not say which process the adb server is charged to; Spyder will not restart it to regain Local Network access")
+	}
+	if ln := r.ADBLocalNetwork; ln != nil && time.Since(ln.Checked) < adbLocalNetStale {
+		switch {
+		case r.adbLocalNetDenied():
+			fmt.Printf("⚠ adb Wi-Fi: %s\n", ln.Detail)
+			if ln.WaitingFor != "" {
+				fmt.Printf("   → restart waiting for: %s\n", ln.WaitingFor)
+			}
+		case ln.State == adbserver.LocalNetSuspected:
+			fmt.Printf("• adb Wi-Fi: %s\n", ln.Detail)
+		case ln.State == adbserver.LocalNetOK && ln.ReachedBy != 0:
+			fmt.Printf("✓ adb Wi-Fi: adb server pid %d attached a phone over Wi-Fi\n", ln.ReachedBy)
 		}
-	} else if ln := r.ADBLocalNetwork; ln != nil && ln.State == adbserver.LocalNetOK {
-		fmt.Printf("✓ adb Wi-Fi: the adb server reached %s (%s) at %s\n", ln.Endpoint, ln.Device, ln.Checked.Format(time.RFC3339))
 	}
 	for _, p := range r.IOSSetupPressure {
 		fmt.Printf("⚠ iOS %s setup slots exhausted on %s (%d/%d occupied, %d refused). Check this device's connection.\n", p.Stage, p.Device, p.Active, p.Limit, p.Refusals)

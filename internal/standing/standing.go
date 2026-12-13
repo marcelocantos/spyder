@@ -312,6 +312,8 @@ type Manager struct {
 	// inflight holds the cancel of each order check that has reached the
 	// install, by order and device, so removing the order stops it.
 	inflight map[string]context.CancelFunc
+	// paused counts Pause holds; checks do not start while it is > 0.
+	paused int
 }
 
 type failure struct {
@@ -325,12 +327,25 @@ type failure struct {
 	Tries       int
 }
 
-// Checking counts order checks under way, from resolving the build
-// through the install, so host-wide work can wait for them.
-func (m *Manager) Checking() int {
+// Pause stops new order checks until release is called, and fails
+// while any check is under way (from resolving the build through the
+// install), so host-wide work (restarting the adb server) never cuts
+// one short. A check that meets the pause returns and runs next time.
+func (m *Manager) Pause() (release func(), busy int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return len(m.inflight)
+	if n := len(m.inflight); n > 0 {
+		return nil, n
+	}
+	m.paused++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.mu.Lock()
+			m.paused--
+			m.mu.Unlock()
+		})
+	}, 0
 }
 
 // Open loads the store.
@@ -901,7 +916,7 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	m.mu.Lock()
-	if _, ok := m.records[o.ID]; !ok {
+	if _, ok := m.records[o.ID]; !ok || m.paused > 0 {
 		m.mu.Unlock()
 		return
 	}

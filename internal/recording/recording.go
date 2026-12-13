@@ -185,3 +185,10 @@ func MakeTempFile(dir, suffix string) (*os.File, error) {
 	}
 	return f, nil
 }
+
+// Count returns the number of active recording sessions.
+func (r *Registry) Count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.sessions)
+}

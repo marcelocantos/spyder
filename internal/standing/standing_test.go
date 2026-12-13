@@ -1205,3 +1205,38 @@ func TestFailureHoldHasReconnectAndTimeBounds(t *testing.T) {
 		})
 	}
 }
+
+// Pause fails while an order check runs and stops new ones while held.
+func TestPauseExcludesOrderChecks(t *testing.T) {
+	m, err := Open(newWorld().args(filepath.Join(t.TempDir(), "o.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	m.inflight["o\x00d"] = func() {}
+	m.mu.Unlock()
+	if r, n := m.Pause(); r != nil || n != 1 {
+		t.Fatalf("paused over a running check: %v %d", r != nil, n)
+	}
+	m.mu.Lock()
+	delete(m.inflight, "o\x00d")
+	m.mu.Unlock()
+	release, _ := m.Pause()
+	if release == nil {
+		t.Fatal("could not pause an idle manager")
+	}
+	m.mu.Lock()
+	paused := m.paused
+	m.mu.Unlock()
+	if paused != 1 {
+		t.Fatalf("paused = %d", paused)
+	}
+	release()
+	release()
+	m.mu.Lock()
+	paused = m.paused
+	m.mu.Unlock()
+	if paused != 0 {
+		t.Fatalf("after release paused = %d", paused)
+	}
+}
