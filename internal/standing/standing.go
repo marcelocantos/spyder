@@ -325,6 +325,14 @@ type failure struct {
 	Tries       int
 }
 
+// Checking counts order checks under way, from resolving the build
+// through the install, so host-wide work can wait for them.
+func (m *Manager) Checking() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.inflight)
+}
+
 // Open loads the store.
 func Open(args *Args) (*Manager, error) {
 	m := &Manager{args: *args, records: map[string]record{}, loops: map[string]context.CancelFunc{}, changed: make(chan struct{}), inflight: map[string]context.CancelFunc{}}

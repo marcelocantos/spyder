@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/marcelocantos/spyder/internal/adbserver"
 	"github.com/marcelocantos/spyder/internal/goios"
 	"github.com/marcelocantos/spyder/internal/wedge"
 )
@@ -91,7 +92,7 @@ xcrun devicectl's view and go-ios's usbmux view.
 	}
 
 	if !report.UsbmuxWedge {
-		if len(report.IOSSetupPressure) > 0 {
+		if len(report.IOSSetupPressure) > 0 || report.adbLocalNetDenied() {
 			os.Exit(2)
 		}
 		return
@@ -142,6 +143,20 @@ type doctorReport struct {
 	IosBinaryError   string                `json:"ios_binary_error,omitempty"`
 	DevicectlError   string                `json:"devicectl_error,omitempty"`
 	IOUSBError       string                `json:"iousb_error,omitempty"`
+	// 🎯T196.1: the adb server's Local Network access for Wi-Fi phones.
+	ADBLocalNetwork *adbserver.LocalNetwork `json:"adb_local_network,omitempty"`
+	ADBServerPID    int                     `json:"adb_server_pid,omitempty"`
+	ADBChargedTo    string                  `json:"adb_charged_to,omitempty"`
+}
+
+// adbLocalNetStale bounds how old a recorded Local Network fault may be
+// and still count: the daemon rewrites it at least once a minute while
+// the fault lasts.
+const adbLocalNetStale = 10 * time.Minute
+
+func (r doctorReport) adbLocalNetDenied() bool {
+	ln := r.ADBLocalNetwork
+	return ln != nil && ln.State != adbserver.LocalNetOK && time.Since(ln.Checked) < adbLocalNetStale
 }
 
 // probeDevices runs both `xcrun devicectl list devices` and `bin/ios
@@ -149,6 +164,10 @@ type doctorReport struct {
 // sees N>0 connected iOS devices and usbmux sees fewer.
 func probeDevices() doctorReport {
 	r := doctorReport{IOSSetupPressure: daemonSetupPressure()}
+	if ln, err := adbserver.LoadLocalNetwork(); err == nil {
+		r.ADBLocalNetwork = &ln
+	}
+	r.ADBServerPID, r.ADBChargedTo = adbserver.ServerCharge()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	r.IosBinary = resolveBundledIOSBinary()
@@ -252,6 +271,17 @@ func daemonSetupPressure() []goios.SetupPressure {
 }
 
 func printDoctorReport(r doctorReport) {
+	if r.ADBServerPID != 0 {
+		fmt.Printf("adb server:              pid %d, Local Network charged to %s\n", r.ADBServerPID, orNone(r.ADBChargedTo))
+	}
+	if r.adbLocalNetDenied() {
+		fmt.Printf("⚠ adb Wi-Fi: %s\n", r.ADBLocalNetwork.Detail)
+		if r.ADBLocalNetwork.WaitingFor != "" {
+			fmt.Printf("   → waiting for: %s\n", r.ADBLocalNetwork.WaitingFor)
+		}
+	} else if ln := r.ADBLocalNetwork; ln != nil && ln.State == adbserver.LocalNetOK {
+		fmt.Printf("✓ adb Wi-Fi: the adb server reached %s (%s) at %s\n", ln.Endpoint, ln.Device, ln.Checked.Format(time.RFC3339))
+	}
 	for _, p := range r.IOSSetupPressure {
 		fmt.Printf("⚠ iOS %s setup slots exhausted on %s (%d/%d occupied, %d refused). Check this device's connection.\n", p.Stage, p.Device, p.Active, p.Limit, p.Refusals)
 	}
@@ -450,4 +480,11 @@ func iosBinaryAlongside(exe string) string {
 		}
 	}
 	return ""
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "(unknown)"
+	}
+	return s
 }
