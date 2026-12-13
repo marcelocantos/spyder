@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/androidobb"
 	"github.com/marcelocantos/spyder/internal/appchannel"
 	"github.com/marcelocantos/spyder/internal/device"
+	"github.com/marcelocantos/spyder/internal/goios"
 	"github.com/marcelocantos/spyder/internal/pending"
 	"github.com/marcelocantos/spyder/internal/standing"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
@@ -1535,5 +1537,30 @@ func TestSystemUIOverTheReplacedAppDoesNotStopTheRelaunch(t *testing.T) {
 	defer cancel2()
 	if why := h.relaunchBlocker(ctx2, foldTarget, appName); why != launchUnknown {
 		t.Fatalf("relaunch with no evidence: %q", why)
+	}
+}
+
+// Transient or not: a failure on the way to the device is retried, a
+// refusal of the build is not.
+func TestTransientDeviceErrorClassification(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"goios: RSD session for X timed out after 15s (tunnel/usbmuxd may be wedged)": true,
+		"device not connected: R58T61ER0ZB":                                           true,
+		"install App.app on X: read tcp: connection reset by peer":                    true,
+		"adb install failed: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]":            false,
+		"adb install failed: Failure [INSTALL_FAILED_VERIFICATION_TIMEOUT]":           false,
+		"install App.app on X: ApplicationVerificationFailed: signature invalid":      false,
+		"refused: \"Fold\" now resolves to a different device":                        false,
+		"the copy says it is com.other":                                               false,
+	} {
+		if got := transientDeviceError(errors.New(msg)); got != want {
+			t.Errorf("%q: transient=%v, want %v", msg, got, want)
+		}
+	}
+	if !transientDeviceError(fmt.Errorf("wrapped: %w", goios.ErrResolveTimeout)) {
+		t.Error("a resolve timeout is transient")
+	}
+	if transientDeviceError(standing.Deferred("the owner is back")) {
+		t.Error("a deferral is not a failure to retry")
 	}
 }

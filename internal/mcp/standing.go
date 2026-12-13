@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/device"
+	"github.com/marcelocantos/spyder/internal/goios"
 	"github.com/marcelocantos/spyder/internal/pending"
 	"github.com/marcelocantos/spyder/internal/standing"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
@@ -205,10 +206,41 @@ func (h *Handler) installStanding(ctx context.Context, o standing.Order, d stand
 		params[warnActionParam] = o.Warn.Action
 		params[warnSecondsParam] = strconv.FormatFloat(o.Warn.Seconds, 'f', -1, 64)
 	}
-	return h.runAction(ctx, pending.Action{
+	out, err := h.runAction(ctx, pending.Action{
 		ID: "order-" + o.ID, Device: d.Alias, DeviceID: d.ID, Platform: d.Platform, When: o.When,
 		Script: pendingShorthand, Params: params, Note: "standing order " + o.ID,
 	}, &actionRunArgs{Confirm: confirm, Fingerprint: b.Fingerprint, BundleID: o.BundleID, Version: b.VersionCode, NoLeaseWait: true})
+	if err != nil && transientDeviceError(err) {
+		err = &standing.Transient{Err: err}
+	}
+	return out, err
+}
+
+// transientDeviceError says whether an install failed on the way to the
+// device (a session or tunnel that timed out, a connection that dropped)
+// rather than at it. The device refusing the build (an install or
+// signing rejection) is never transient: retrying it only repeats the
+// refusal.
+func transientDeviceError(err error) bool {
+	var skip *standing.Skip
+	if errors.As(err, &skip) || errors.Is(err, standing.ErrRemoved) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, goios.ErrResolveTimeout) || errors.Is(err, goios.ErrHandshakeTimeout) || errors.Is(err, goios.ErrStaleTunnel) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, refusal := range []string{"install_failed", "install_parse_failed", "failure [", "signature", "signing", "provision", "applicationverificationfailed", "entitlement", "not signed", "version_downgrade", "refused"} {
+		if strings.Contains(msg, refusal) {
+			return false
+		}
+	}
+	for _, link := range []string{"timed out", "timeout", "tunnel", "device not connected", "device offline", "no devices/emulators found", "connection refused", "connection reset", "broken pipe", "eof", "usbmux", "i/o timeout", "wedged", "rsd"} {
+		if strings.Contains(msg, link) {
+			return true
+		}
+	}
+	return false
 }
 
 // --- reporting -------------------------------------------------------------

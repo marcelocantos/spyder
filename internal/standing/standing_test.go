@@ -1010,3 +1010,82 @@ func TestInstallFailureIsShownAgainAfterATransientResolveFailure(t *testing.T) {
 		t.Fatalf("retried %d time(s) on the same connection", n)
 	}
 }
+
+// Pippa, 2026-12-13: an install failed because the device's session
+// timed out. A failure of the connection, not of the build, is retried
+// on the same connection with a capped backoff, says when, and is
+// reported once; a refusal of the build is not retried.
+func TestTransientFailureIsRetriedOnTheSameConnection(t *testing.T) {
+	old := retrySchedule
+	retrySchedule = []time.Duration{100 * time.Millisecond, 200 * time.Millisecond, 300 * time.Millisecond}
+	t.Cleanup(func() { retrySchedule = old })
+	for _, c := range []struct {
+		name      string
+		err       error
+		transient bool
+	}{
+		{"session timed out", &Transient{Err: errors.New("goios: RSD session timed out")}, true},
+		{"install rejected", errors.New("adb: INSTALL_FAILED_UPDATE_INCOMPATIBLE"), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld()
+			args := w.args(filepath.Join(t.TempDir(), "orders.json"))
+			var tries int
+			fails := 3
+			inner := args.Install
+			args.Install = func(ctx context.Context, o Order, d DeviceRef, b Build, confirm Confirm) (string, error) {
+				w.mu.Lock()
+				tries++
+				n := tries
+				w.mu.Unlock()
+				if n <= fails {
+					return "", c.err
+				}
+				return inner(ctx, o, d, b, confirm)
+			}
+			m, err := Open(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, stop := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() { m.Run(ctx); close(done) }()
+			t.Cleanup(func() { stop(); <-done })
+			w.set(func() { w.connected["FOLD"], w.usable["FOLD"] = true, true })
+			r := order(fold)
+			r.When = WhenUsable
+			if _, err := m.Add(r); err != nil {
+				t.Fatal(err)
+			}
+			status := func() Status { return m.List()[0].Status["Fold"] }
+			eventually(t, "the first failure", func() bool { return status().State == StateFailed })
+			if !c.transient {
+				time.Sleep(700 * time.Millisecond)
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				if tries != 1 {
+					t.Fatalf("a refused build was tried %d times on one connection", tries)
+				}
+				return
+			}
+			if d := status().Detail; !strings.Contains(d, "retrying at") {
+				t.Fatalf("detail = %q, want when it is retried", d)
+			}
+			eventually(t, "the install after the retries", func() bool { return w.count() == 1 })
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			if tries != fails+1 {
+				t.Fatalf("tried %d times, want %d", tries, fails+1)
+			}
+			failedReports := 0
+			for _, rep := range w.reports {
+				if rep.State == StateFailed {
+					failedReports++
+				}
+			}
+			if failedReports != 1 {
+				t.Fatalf("%d failure reports, want the first one only", failedReports)
+			}
+		})
+	}
+}

@@ -219,6 +219,21 @@ func (s *Skip) Error() string { return s.State + ": " + s.Reason }
 // Deferred returns a Skip that leaves the install for a later check.
 func Deferred(reason string) error { return &Skip{State: StateDeferred, Reason: reason} }
 
+// Transient wraps an install failure that came from the connection to
+// the device (a tunnel or session that timed out, a device that dropped
+// off) rather than from the device refusing the build. Such a failure
+// is retried while the device stays connected, on retrySchedule;
+// anything else waits for the next connect or a newer build.
+type Transient struct{ Err error }
+
+func (t *Transient) Error() string { return t.Err.Error() }
+func (t *Transient) Unwrap() error { return t.Err }
+
+// retrySchedule spaces the retries of a transient failure on one
+// connection: the nth retry waits retrySchedule[n], the last entry
+// repeating. A variable so tests can shorten it.
+var retrySchedule = []time.Duration{30 * time.Second, 2 * time.Minute, 5 * time.Minute}
+
 // ErrRemoved is what Confirm returns for an order that was removed after
 // the check that started the install took its copy of it.
 var ErrRemoved = errors.New("the standing order was removed")
@@ -297,6 +312,11 @@ type failure struct {
 	// shown again: while the retry is held back, nothing else must take
 	// its place for good.
 	status Status
+	// transient failures are retried at retryAt on the same connection;
+	// tries counts the failures of this build on it.
+	transient bool
+	retryAt   time.Time
+	tries     int
 }
 
 // Open loads the store.
@@ -877,7 +897,13 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 	m.mu.Lock()
 	f, failedBefore := m.failed[key]
 	m.mu.Unlock()
-	if failedBefore && f.fingerprint == build.Fingerprint && (f.epoch == epoch || time.Since(f.at) < retryGap) {
+	held := f.epoch == epoch || time.Since(f.at) < retryGap
+	if failedBefore && f.transient && f.epoch == epoch {
+		// A failure of the connection, not of the build: retried on this
+		// connection once its time comes.
+		held = time.Now().Before(f.retryAt)
+	}
+	if failedBefore && f.fingerprint == build.Fingerprint && held {
 		// Not retried until the next connect. The order shows what failed
 		// for as long as that holds, even if something in between (a
 		// build directory that could not be read for a moment) put
@@ -921,13 +947,29 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 	now := time.Now()
 	rep := Report{Order: o, Device: d, Build: build, Output: truncate(out)}
 	st := Status{Detail: why, Build: build.Path}
+	quiet := false
 	if err != nil {
 		st.State, st.Error = StateFailed, truncate(err.Error())
 		rep.State, rep.Error = StateFailed, st.Error
+		f := failure{fingerprint: build.Fingerprint, epoch: epoch, at: now, tries: 1}
+		var transient *Transient
+		if errors.As(err, &transient) {
+			m.mu.Lock()
+			if prev, ok := m.failed[key]; ok && prev.transient && prev.epoch == epoch && prev.fingerprint == build.Fingerprint {
+				f.tries = prev.tries + 1
+				quiet = true // reported the first time; the status says the rest
+			}
+			m.mu.Unlock()
+			f.transient = true
+			f.retryAt = now.Add(retrySchedule[min(f.tries-1, len(retrySchedule)-1)])
+			st.Detail = fmt.Sprintf("failed, retrying at %s (try %d; the connection to the device failed, not the build)", f.retryAt.Format("15:04"), f.tries+1)
+			rep.Error += "\nIt is retried at " + f.retryAt.Format("15:04") + " while the device stays connected."
+		}
+		f.status = st
 		m.mu.Lock()
-		m.failed[key] = failure{fingerprint: build.Fingerprint, epoch: epoch, at: now, status: st}
+		m.failed[key] = f
 		m.mu.Unlock()
-		slog.Warn("standing order: install failed", "order", o.ID, "device", d.Alias, "error", err)
+		slog.Warn("standing order: install failed", "order", o.ID, "device", d.Alias, "error", err, "transient", f.transient, "retry_at", f.retryAt)
 	} else {
 		st.State, st.InstalledAt = StateInstalled, &now
 		rep.State = StateInstalled
@@ -936,7 +978,9 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 		m.mu.Unlock()
 	}
 	m.setStatus(o.ID, d, st)
-	m.deliver(ctx, o.ID, d, rep)
+	if !quiet {
+		m.deliver(ctx, o.ID, d, rep)
+	}
 }
 
 // deliver reports an outcome with retries and records whether it got there.

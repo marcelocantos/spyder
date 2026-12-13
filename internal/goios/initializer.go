@@ -23,6 +23,20 @@ func (r *Resolver) deviceInit(udid string) *sync.Mutex {
 	return m
 }
 
+// ResetDeviceInitializer gives udid a fresh initializer lock. Whoever
+// holds the old one keeps it until it finishes, but nothing new waits
+// behind it. It is the way out when a holder is stuck for good.
+func (r *Resolver) ResetDeviceInitializer(udid string) {
+	if r == nil || udid == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.deviceInitMu != nil {
+		delete(r.deviceInitMu, udid)
+	}
+}
+
 // WithDeviceInitializer runs fn while this process's RSD/XPC initializer
 // lock for udid is held. A nil resolver or empty UDID runs fn unlocked.
 func (r *Resolver) WithDeviceInitializer(udid string, fn func() error) error {

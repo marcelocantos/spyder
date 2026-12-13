@@ -91,6 +91,16 @@ type Resolver struct {
 	// boots caches the RSD BootSessionUUID. It changes across a reboot
 	// and stays put for one boot. Invalidate drops it.
 	boots map[string]bootSnap
+
+	// timeouts counts consecutive resolve timeouts per UDID, and
+	// recovering marks a UDID whose recovery is under way.
+	timeouts   map[string]int
+	recovering map[string]bool
+	// hostWedged says whether the host's USB stack is wedged (usbmuxd
+	// sees fewer devices than the kernel); per-device recovery cannot
+	// help then and is left to the wedge monitor. A field so tests can
+	// replace it.
+	hostWedged func() bool
 }
 
 type bootSnap struct {
@@ -139,6 +149,9 @@ func New(host string, port int) *Resolver {
 		cache:      map[string]*entry{},
 		inflight:   map[string]chan struct{}{},
 		boots:      map[string]bootSnap{},
+		timeouts:   map[string]int{},
+		recovering: map[string]bool{},
+		hostWedged: func() bool { w, _, _, err := wedge.IsWedged(); return err == nil && w },
 	}
 	r.resolveFn = r.resolve
 	r.reestablishFn = r.ReestablishTunnel
@@ -375,14 +388,70 @@ func (r *Resolver) resolveWithTimeoutContext(ctx context.Context, udid string) (
 	}()
 	select {
 	case res := <-ch:
+		r.noteResolve(udid, false)
 		return res.dev, res.major, res.err
 	case <-time.After(resolveTimeout):
 		wedge.Capture(udid, "goios.resolve.timeout")
 		slog.Error("goios resolve: timed out", "udid", udid, "timeout", resolveTimeout.String())
+		r.noteResolve(udid, true)
 		return ios.DeviceEntry{}, 0, fmt.Errorf(
-			"goios: RSD session for %s timed out after %s (tunnel/usbmuxd may be wedged)",
-			udid, resolveTimeout)
+			"%w: goios: RSD session for %s timed out after %s (tunnel/usbmuxd may be wedged)",
+			ErrResolveTimeout, udid, resolveTimeout)
 	}
+}
+
+// ErrResolveTimeout marks a resolve that did not finish in time.
+var ErrResolveTimeout = errors.New("device session timed out")
+
+// resolveTimeoutsBeforeRecovery is how many resolves of one device in a
+// row may time out before spyder recovers that device on its own. A
+// variable so tests can lower it.
+var resolveTimeoutsBeforeRecovery = 3
+
+// noteResolve counts consecutive timeouts per device. At
+// resolveTimeoutsBeforeRecovery, unless the whole host is wedged (which
+// the wedge monitor handles), it recovers the device in the background:
+// it gives the device a fresh initializer lock, so nothing still holding
+// the old one can queue later resolves behind it, drops its cached
+// session, and re-establishes its tunnel. Before this, one hung resolve
+// left the device unusable until the daemon restarted.
+func (r *Resolver) noteResolve(udid string, timedOut bool) {
+	r.mu.Lock()
+	if r.timeouts == nil {
+		r.timeouts, r.recovering = map[string]int{}, map[string]bool{}
+	}
+	if !timedOut {
+		delete(r.timeouts, udid)
+		r.mu.Unlock()
+		return
+	}
+	r.timeouts[udid]++
+	n := r.timeouts[udid]
+	if n < resolveTimeoutsBeforeRecovery || r.recovering[udid] {
+		r.mu.Unlock()
+		return
+	}
+	r.recovering[udid] = true
+	hostWedged := r.hostWedged
+	r.mu.Unlock()
+	go func() {
+		defer func() {
+			r.mu.Lock()
+			delete(r.recovering, udid)
+			delete(r.timeouts, udid)
+			r.mu.Unlock()
+		}()
+		if hostWedged != nil && hostWedged() {
+			slog.Warn("goios: resolves of a device keep timing out, but the host's USB stack is wedged; leaving recovery to the wedge monitor", "udid", udid, "timeouts", n)
+			return
+		}
+		slog.Warn("goios: resolves of a device keep timing out; resetting its initializer and re-establishing its tunnel", "udid", udid, "timeouts", n)
+		r.ResetDeviceInitializer(udid)
+		r.Invalidate(udid)
+		if err := r.reestablishFn(udid); err != nil {
+			slog.Error("goios: re-establishing the tunnel after repeated timeouts failed", "udid", udid, "error", err)
+		}
+	}()
 }
 
 // resolve performs the tunnel-info → RSD-handshake → enriched-DeviceEntry
@@ -444,29 +513,27 @@ func (r *Resolver) resolve(udid string) (ios.DeviceEntry, int, error) {
 	dev.UserspaceTUNPort = info.UserspaceTUNPort
 
 	// The handshake is the in-process RSD/XPC initializer. Hold the
-	// per-device lock so a runwda restart cannot overlap it (🎯T167).
-	var enriched ios.DeviceEntry
+	// per-device lock so a runwda restart cannot overlap it (🎯T167),
+	// and only for the handshake, which ends by handshakeTimeout
+	// whatever the tunnel does: a lock held by a hung handshake queued
+	// every later resolve of the device behind it until a restart.
+	var rsdProvider ios.RsdHandshakeResponse
 	initErr := r.WithDeviceInitializer(udid, func() error {
-		rsdService, err := ios.NewWithAddrPortDevice(info.Address, info.RsdPort, dev)
-		if err != nil {
-			return fail("NewRSD",
-				fmt.Errorf("goios: connect RSD %s:%d: %w", info.Address, info.RsdPort, err))
-		}
-		defer rsdService.Close()
-		rsdProvider, err := rsdService.Handshake()
+		var err error
+		rsdProvider, err = rsdHandshakeFn(context.Background(), info.Address, info.RsdPort, dev)
 		if err != nil {
 			return fail("Handshake",
-				fmt.Errorf("goios: RSD handshake for %s: %w", udid, err))
-		}
-		enriched, err = ios.GetDeviceWithAddress(udid, info.Address, rsdProvider)
-		if err != nil {
-			return fail("Enrich",
-				fmt.Errorf("goios: enrich device %s: %w", udid, err))
+				fmt.Errorf("goios: RSD handshake for %s at %s:%d: %w", udid, info.Address, info.RsdPort, err))
 		}
 		return nil
 	})
 	if initErr != nil {
 		return ios.DeviceEntry{}, major, initErr
+	}
+	enriched, err := ios.GetDeviceWithAddress(udid, info.Address, rsdProvider)
+	if err != nil {
+		return ios.DeviceEntry{}, major, fail("Enrich",
+			fmt.Errorf("goios: enrich device %s: %w", udid, err))
 	}
 	enriched.UserspaceTUN = dev.UserspaceTUN
 	enriched.UserspaceTUNHost = dev.UserspaceTUNHost

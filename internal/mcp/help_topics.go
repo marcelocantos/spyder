@@ -182,8 +182,12 @@ orders, pending actions and install record; a second daemon on the same
 directory runs without them and says so in its log. If a pending action is about to install the same
 app on the device, the order waits for it and then finds the ledger
 updated. A failed install is reported to the thread/webhook and shown
-under 'failed' in 'order list'; it is retried when the device next
-connects or a newer build appears, never in a loop.
+under 'failed' in 'order list'. A failure on the way to the device (a
+session or tunnel that timed out, a connection that dropped) is retried
+while the device stays connected, after 30 s, 2 min, then every 5 min,
+and 'order list' says "failed, retrying at HH:MM"; it is reported once.
+A refusal of the build (an install or signing rejection) is retried only
+when the device next connects or a newer build appears, never in a loop.
 
 recipes:
 emit(order_add(bundle_id="com.example.app", devices=["Fold"],
