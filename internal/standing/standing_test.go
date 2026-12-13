@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -1383,4 +1384,38 @@ func TestPauseExcludesOrderChecks(t *testing.T) {
 	if paused != 0 {
 		t.Fatalf("after release paused = %d", paused)
 	}
+}
+
+// A device that is not connected says why Wi-Fi cannot stand in for USB,
+// and the reason follows what discovery last saw (🎯T322).
+func TestWaitingDeviceSaysWhyWiFiCannotBeUsed(t *testing.T) {
+	defer func(d time.Duration) { absentRefresh = d }(absentRefresh)
+	absentRefresh = 5 * time.Millisecond
+	w := newWorld()
+	var why atomic.Value
+	why.Store("it is on Wi-Fi but was never enrolled on this Mac; connect it by USB once to enroll it")
+	args := w.args(filepath.Join(t.TempDir(), "orders.json"))
+	args.Absent = func(id string) string { return why.Load().(string) }
+	m, err := Open(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { m.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	if _, err := m.Add(order(fold)); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the Wi-Fi reason", func() bool {
+		st := m.List()[0].Status["Fold"]
+		return st.State == StateWaiting && strings.Contains(st.Detail, "Wi-Fi cannot be used: it is on Wi-Fi but was never enrolled")
+	})
+	why.Store("")
+	eventually(t, "plain not connected", func() bool {
+		return m.List()[0].Status["Fold"].Detail == "not connected"
+	})
+	// Connecting still ends the wait.
+	w.set(func() { w.connected["FOLD"], w.usable["FOLD"] = true, true })
+	eventually(t, "install once connected", func() bool { return w.count() == 1 })
 }

@@ -12,14 +12,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/adbserver"
+	"github.com/marcelocantos/spyder/internal/inventory"
 )
 
 // FrameStats is a windowed FPS sample derived from dumpsys gfxinfo.
@@ -45,6 +48,12 @@ type adbCommand struct {
 	command
 	cmd            *exec.Cmd
 	stdout, stderr bytes.Buffer
+	// Set for a command rewritten for a Wi-Fi route (🎯T322).
+	route  *adbserver.Route
+	stdin  string // local file fed to a guarded write
+	around bool   // prove identity before and after (adb reverse)
+	err    error  // the command could not be guarded; never sent
+	serial string // the hardware id the command names
 }
 
 // Probes and actions share the request's route. A read is not evidence
@@ -56,29 +65,84 @@ func androidSelector(ctx context.Context, id string) []string {
 	return []string{"-s", id}
 }
 
+// unattendedRoute is replaceable in tests.
+var unattendedRoute = adbserver.UnattendedRoute
+
 // Resolve adb and assemble its argument vector before observing activity.
 func newAdbCommand(c command, args []string) *adbCommand {
+	a := &adbCommand{command: c}
 	// Keep the policy, reservation and ledger keyed by hardware serial.
-	// Only the final interactive adb selector changes. Unattended work
-	// must never follow a network address or a recyclable transport id.
+	// Only the final adb selector changes. Unattended work never follows
+	// a network address or a recyclable transport id on the strength of
+	// an earlier check: over Wi-Fi each command carries its own guard.
 	if len(args) >= 3 && args[0] == "-s" {
-		args = append(androidSelector(c.ctx, args[1]), args[2:]...)
+		a.serial = args[1]
+		switch {
+		case interactive(c.ctx):
+			args = append(androidSelector(c.ctx, args[1]), args[2:]...)
+		case WirelessAllowed(c.ctx) && inventory.StableAndroidID(args[1]):
+			route := unattendedRoute(c.ctx, args[1])
+			if route.Wireless {
+				w, err := route.Wrap(args[2:])
+				if err != nil {
+					a.err = fmt.Errorf("%s on %s over Wi-Fi: %w", c.operation, args[1], err)
+				}
+				args, a.stdin, a.route = w.Args, w.Stdin, &route
+				a.around = w.ProveAround
+			}
+		}
 	}
-	a := &adbCommand{command: c, cmd: exec.CommandContext(c.ctx, "adb", args...)}
+	a.cmd = exec.CommandContext(c.ctx, "adb", args...)
 	a.cmd.Stdout, a.cmd.Stderr = &a.stdout, &a.stderr
 	a.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	a.cmd.WaitDelay = 2 * time.Second
 	return a
 }
+
 func (c *adbCommand) send(p *permit) ([]byte, []byte, error) {
 	if err := c.consume(p); err != nil {
 		return nil, nil, err
 	}
-	if androidAdb != nil {
-		return androidAdb(c.ctx, c.cmd.Args[1:]...)
+	if c.err != nil {
+		return nil, nil, c.err
 	}
-	err := c.cmd.Run()
-	return c.stdout.Bytes(), c.stderr.Bytes(), err
+	if c.around && !c.route.Prove(c.ctx) {
+		return nil, nil, c.identityErr()
+	}
+	var stdout, stderr []byte
+	var err error
+	if androidAdb != nil {
+		stdout, stderr, err = androidAdb(c.ctx, c.cmd.Args[1:]...)
+	} else {
+		if c.stdin != "" {
+			f, ferr := os.Open(c.stdin)
+			if ferr != nil {
+				return nil, nil, ferr
+			}
+			defer f.Close()
+			c.cmd.Stdin = f
+		}
+		err = c.cmd.Run()
+		stdout, stderr = c.stdout.Bytes(), c.stderr.Bytes()
+	}
+	if c.route != nil && adbserver.Mismatched(stdout, stderr) {
+		return stdout, stderr, c.identityErr()
+	}
+	if c.around && !c.route.Prove(c.ctx) {
+		// The command may have reached another phone that took the
+		// transport number meanwhile. adb reverse leaves nothing on a
+		// phone beyond its connection; drop the mapping all the same.
+		if len(c.cmd.Args) > 0 && slices.Contains(c.cmd.Args, "reverse") && !slices.Contains(c.cmd.Args, "--list") {
+			undo := append(slices.Clone(c.route.Selector), "reverse", "--remove", c.cmd.Args[len(c.cmd.Args)-1])
+			_ = exec.CommandContext(context.WithoutCancel(c.ctx), "adb", undo...).Run()
+		}
+		return stdout, stderr, c.identityErr()
+	}
+	return stdout, stderr, err
+}
+
+func (c *adbCommand) identityErr() error {
+	return fmt.Errorf("%s on %s: %w", c.operation, c.serial, adbserver.ErrIdentity)
 }
 
 func androidAdbBG(args ...string) (stdout, stderr []byte, err error) {

@@ -182,26 +182,36 @@ func EndpointID(ctx context.Context, inv *inventory.Store, ref string) (string, 
 // wireless attachment can stand in for a missing USB serial. On failure
 // preserve adb's normal error for the requested serial.
 func Select(ctx context.Context, id string) []string {
-	usb := []string{"-s", id}
-	inv := inventory.New()
+	if t, wireless := pick(ctx, inventory.New(), id); wireless {
+		return t.Selector()
+	}
+	return []string{"-s", id}
+}
+
+// pick finds the attachment that reaches inventory device id: its USB
+// transport when one is online (wireless false), else a wireless
+// attachment that proved the enrolled identity (wireless true). With
+// neither, it returns the zero Transport and false.
+func pick(ctx context.Context, inv *inventory.Store, id string) (t Transport, wireless bool) {
 	if !known(inv, id) {
-		return usb
+		return Transport{}, false
 	}
 	if frame := attachments.Load(); frame != nil {
 		if row, ok := frame.routes.Load(id); ok {
-			return row.(Transport).Selector()
+			t := row.(Transport)
+			return t, t.Wireless()
 		}
 	}
 	rows, err := Census(ctx, "adb")
 	if err != nil {
-		return usb
+		return Transport{}, false
 	}
 	for _, t := range rows {
 		if t.Online && t.Name == id {
 			if t.frame != nil {
 				t.frame.routes.Store(id, t)
 			}
-			return usb
+			return t, false
 		}
 	}
 	// One hung phone must not spend the budget of another.
@@ -230,10 +240,10 @@ func Select(ctx context.Context, id string) []string {
 			if t.frame != nil {
 				t.frame.routes.Store(id, t)
 			}
-			return t.Selector()
+			return t, true
 		}
 	}
-	return usb
+	return Transport{}, false
 }
 
 type service struct{ instance, address string }
@@ -348,6 +358,7 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 		if expected != "" && id != expected {
 			if t.frame == nil || t.frame == attachments.Load() {
 				reject(ctx, adb, t.Name, rejectUnproven, "")
+				noteBlocked(expected, "its Wi-Fi attachment did not prove the identity enrolled over USB; connect it by USB once to enroll it again")
 				seen[t.Name] = true
 			}
 			continue
@@ -365,6 +376,7 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 		seen[s.address] = true
 		if _, err := loadKey(id); err != nil {
 			slog.Debug("adb: connect USB once to enroll wireless device", "device", id)
+			noteBlocked(id, "it is on Wi-Fi but was never enrolled on this Mac; connect it by USB once to enroll it")
 			continue
 		}
 		// adb connect can exit zero on failure. Re-read the transport
@@ -387,6 +399,7 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 				why = "rejected wireless attachment: " + noteNoRoute(ctx, DefaultAddr, id, s.address)
 			}
 			reject(ctx, adb, s.address, why, out)
+			noteBlocked(id, strings.TrimPrefix(why, "rejected wireless attachment: "))
 			continue
 		}
 		noteReachable(id, s.address)
