@@ -238,6 +238,11 @@ test-live-runs-archive:
 	go test ./internal/daemon -run '^TestRunsArchive_Live$$' -count=1 -v
 
 # Run in the lab pool, with a paired ASUS. The test starts its own daemon.
+.PHONY: test-wireless-standing
+test-wireless-standing: build
+	@test -n "$$SPYDER_LIVE_WIFI_SERIAL" -a -n "$$SPYDER_LIVE_WIFI_APK" || (echo 'Set SPYDER_LIVE_WIFI_SERIAL (a reserved lab phone) and SPYDER_LIVE_WIFI_APK'; exit 1)
+	go test -v -count=1 -timeout 10m -run '^TestWirelessStandingOrder_Live$$' ./internal/daemon
+
 .PHONY: test-wireless
 test-wireless: build
 	@test -n "$$SPYDER_LIVE_WIFI_SERIAL" || (echo 'Set SPYDER_LIVE_WIFI_SERIAL to the lab ASUS serial'; exit 1)
