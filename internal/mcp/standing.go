@@ -60,6 +60,9 @@ func (h *Handler) StandingArgs() standing.Args {
 		Last:    h.lastInstalled,
 		Busy:    h.standingBusy,
 		Idle:    h.standingIdle,
+		Sounding: func(ctx context.Context, d standing.DeviceRef, bundleID string) string {
+			return h.audioBlocker(ctx, deviceTarget{Alias: d.Alias, Platform: d.Platform, ID: d.ID}, []string{bundleID})
+		},
 		Install: h.installStanding,
 		Report:  h.reportStanding,
 	}
