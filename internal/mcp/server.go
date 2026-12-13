@@ -20,6 +20,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/marcelocantos/spyder/internal/adbserver"
 	"github.com/marcelocantos/spyder/internal/agent"
 	"github.com/marcelocantos/spyder/internal/androidobb"
 	"github.com/marcelocantos/spyder/internal/appchannel"
@@ -683,7 +684,13 @@ func (h *Handler) StartDeviceListeners(ctx context.Context) {
 // streaming endpoint. Returns the adapter and the platform-specific device
 // id. The caller must not hold h.mu when calling this; it acquires the lock
 // internally.
-func (h *Handler) ResolveAdapterForStream(dev string) (device.Adapter, string, error) {
+func (h *Handler) ResolveAdapterForStream(ctx context.Context, dev string) (device.Adapter, string, error) {
+	// The streaming endpoint also bypasses withLifecycle's normalization.
+	if serial, err := adbserver.EndpointID(ctx, h.inventory, dev); err != nil {
+		return nil, "", err
+	} else if serial != "" {
+		dev = serial
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	adapter, _, id, err := h.resolveAdapter(dev)
@@ -1006,6 +1013,7 @@ func (h *Handler) contextHandlers() map[string]contextToolFunc {
 	return map[string]contextToolFunc{
 		"launch_app":         h.handleLaunchAppContext,
 		"perf_fps":           h.handlePerfFPSContext,
+		"log_capture_start":  h.handleLogCaptureStartContext,
 		"launch_player":      h.handleLaunchPlayerContext,
 		"app_spawn":          h.handleAppSpawnContext,
 		"ensure_session":     h.handleEnsureSessionContext,

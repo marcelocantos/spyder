@@ -10,11 +10,16 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/marcelocantos/spyder/internal/adbserver"
 	"github.com/marcelocantos/spyder/internal/device"
+	"github.com/marcelocantos/spyder/internal/inventory"
+	"github.com/marcelocantos/spyder/internal/logcapture"
 	spydermcp "github.com/marcelocantos/spyder/internal/mcp"
 	"github.com/marcelocantos/spyder/internal/network"
 	"github.com/marcelocantos/spyder/internal/rest"
@@ -151,4 +156,87 @@ func TestLogStream_WrongMethod_Returns405(t *testing.T) {
 	if resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("status = %d; want 405", resp.StatusCode)
 	}
+}
+
+// Both user streams must deliver a line on a Wi-Fi-only phone. Exercise
+// the real Android adapter, including selection and logcat parsing. The
+// fake logcat stays open so a response buffered until EOF fails the test.
+func TestWirelessLogStreams(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SPYDER_DATA_DIR", dir)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	const inv = `[{"alias":"Phone","platform":"android","android_serial":"SERIAL"}]`
+	const adb = `#!/bin/sh
+case "$*" in
+ 'devices -l') echo '192.168.1.2:3333 device transport_id:7';;
+ '-s SERIAL shell getprop ro.serialno'|'-t 7 shell getprop ro.serialno') echo SERIAL;;
+ '-s SERIAL shell umask '*) cat > "$SPYDER_DATA_DIR/key";;
+ *' shell { printf '*) set -- $4; { printf %s "$4" | tr -d ';'; cat "$SPYDER_DATA_DIR/key"; } | shasum -a 256;;
+ '-t 7 logcat --format=threadtime'*)
+   echo '04-15 14:23:01.123  1234  5678 I TestTag : over wifi'
+   exec sleep 15;;
+ *) exit 1;;
+esac
+`
+	for file, data := range map[string]string{"inventory.json": inv, "adb": adb} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(data), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	usb := adbserver.ParseTransports("SERIAL device usb:1 transport_id:1")[0]
+	if _, err := adbserver.EnrollUSB(t.Context(), "adb", inventory.New(), usb); err != nil {
+		t.Fatal(err)
+	}
+	captures := logcapture.NewManager()
+	defer captures.Close()
+	h := spydermcp.NewHandler(spydermcp.WithLogCapture(captures))
+	ts := httptest.NewServer(rest.NewHandler(h))
+	defer ts.Close()
+	for _, ref := range []string{"Phone", "192.168.1.2:3333"} {
+		t.Run("follow "+ref, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+rest.StreamPath, strings.NewReader(`{"device":"`+ref+`"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := ts.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			line, err := bufio.NewReader(resp.Body).ReadString('\n')
+			if err != nil || !strings.HasPrefix(line, "data: ") || !strings.Contains(line, "over wifi") {
+				t.Fatalf("SSE line %q: %v", line, err)
+			}
+		})
+	}
+	t.Run("capture", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		result, err := h.Dispatch(ctx, "log_capture_start", map[string]any{"device": "Phone"})
+		cancel() // caller is gone, but the session must still run
+		if err != nil || result.IsError {
+			t.Fatalf("start: %+v %v", result, err)
+		}
+		sessions := captures.List()
+		if len(sessions) != 1 {
+			t.Fatalf("sessions %+v", sessions)
+		}
+		id := sessions[0].SessionID
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			got, err := captures.Get(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Lines) > 0 && got.Lines[0].Message == "over wifi" {
+				if _, err := captures.Stop(id); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("capture never received a Wi-Fi log line")
+	})
 }

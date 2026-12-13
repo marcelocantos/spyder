@@ -167,7 +167,12 @@ network attachment must report the expected serial and answer a fresh
 challenge using the USB key. Offline and unverified network rows are
 hidden. A live USB connection takes priority. Otherwise the same alias
 and UUID appear with `wireless_adb: true`. Use the alias for state,
-screenshots, app listings and interactive deploys.
+screenshots, app listings, live logs, managed log captures and interactive
+deploys.
+
+The marker protects against a network peer that merely claims a serial.
+A host with adb shell access to the phone can copy the marker and answer
+the same challenges. Only authorize trusted debugging hosts.
 
 Standing orders and pending actions still require USB on Android. adb
 can recycle transport numbers across server restarts between the last

@@ -21,6 +21,7 @@ package rest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -85,7 +86,11 @@ func (lh *logStreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Regex:     req.Regex,
 	}
 
-	adapter, id, err := lh.h.ResolveAdapterForStream(req.Device)
+	// SSE bypasses Handler.Dispatch. Keep the HTTP cancellation signal
+	// while opting in to the same verified routes as an interactive read.
+	ctx, cancel := context.WithCancel(device.WithInteractive(r.Context()))
+	defer cancel()
+	adapter, id, err := lh.h.ResolveAdapterForStream(ctx, req.Device)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -111,11 +116,9 @@ func (lh *logStreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no") // nginx: disable proxy buffering
 	w.WriteHeader(http.StatusOK)
 
-	flusher, canFlush := w.(http.Flusher)
+	writer := http.NewResponseController(w)
 
 	out := make(chan device.LogLine, 64)
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
 
 	// Run the adapter's stream in a goroutine; close out when done.
 	go func() {
@@ -140,8 +143,8 @@ func (lh *logStreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if _, err := fmt.Fprintf(w, "\n"); err != nil {
 				return
 			}
-			if canFlush {
-				flusher.Flush()
+			if err := writer.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+				return
 			}
 		case <-ctx.Done():
 			return

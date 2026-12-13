@@ -42,6 +42,8 @@ case "$*" in
  '-t 7 shell pm list packages -3') echo package:com.example.wifi;;
  '-s PHONE shell pm list packages -3') grep -q '^PHONE device' "$SPYDER_DATA_DIR/devices" || exit 1; echo package:com.example.usb;;
  '-t 7 shell am force-stop com.example.app') exit 0;;
+ '-t 7 shell getprop ro.build.id') echo TESTBUILD;;
+ '-t 7 shell dumpsys package com.example.wifi') echo 'Package [com.example.wifi]'; echo ' versionName=2.0';;
  *' shell getprop ro.product.model') echo Model;;
  *' shell getprop ro.build.version.release') echo 16;;
  *) exit 1;;
@@ -75,6 +77,12 @@ esac
 	check(mdns, "com.example.wifi", true)
 	check(wifi+mdns, "com.example.wifi", true)
 	check(wifi, "com.example.wifi", true)
+	t.Run("reserve records version probes over Wi-Fi", func(t *testing.T) {
+		params := h.runOpenParams("Fold", "PHONE", "test", "", map[string]any{"app_bundle_id": "com.example.wifi"}, true)
+		if params.DeviceOS.Build != "TESTBUILD" || params.App.Version != "2.0" {
+			t.Fatalf("provenance: %+v", params)
+		}
+	})
 	r := dispatchJSON(t, h, "list_apps", map[string]any{"device": "192.168.1.2:3333"})
 	if r.IsError || !strings.Contains(resultText(t, &r), "com.example.wifi") {
 		t.Fatalf("raw endpoint did not resolve through the hardware id: %v", resultText(t, &r))

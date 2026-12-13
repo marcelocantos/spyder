@@ -250,7 +250,9 @@ func (m *Manager) Start(ctx context.Context, ad Adapter, p StartParams) (*Sessio
 		return nil, fmt.Errorf("logcapture: id: %w", err)
 	}
 
-	streamCtx, cancel := context.WithCancel(context.Background())
+	// Stop and the TTL own this session's lifetime. Retain the caller's
+	// routing intent after the start request and its deadline have ended.
+	streamCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	s := &Session{
 		ID:        id,
 		Device:    p.Device,

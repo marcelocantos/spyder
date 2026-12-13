@@ -81,6 +81,10 @@ type statusWriter struct {
 	wrote  bool
 }
 
+// Unwrap lets http.ResponseController flush individual SSE events
+// through the access logger even when a device produces very few lines.
+func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
 func (s *statusWriter) WriteHeader(code int) {
 	if !s.wrote {
 		s.status = code

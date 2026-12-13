@@ -82,7 +82,7 @@ func (h *Handler) runOpenParams(dev, canonical, owner, note string, args map[str
 	if err != nil || adapter == nil {
 		return p
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), provenanceProbeTimeout)
+	ctx, cancel := context.WithTimeout(device.WithInteractive(context.Background()), provenanceProbeTimeout)
 	defer cancel()
 	if pr, ok := adapter.(device.OSVersionProber); ok {
 		if v, err := pr.OSVersion(ctx, id); err == nil {

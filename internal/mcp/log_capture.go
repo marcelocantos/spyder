@@ -19,6 +19,10 @@ import (
 // log_capture_get (peek, keep capturing) or log_capture_stop (drain and
 // tear down). (🎯T60.)
 func (h *Handler) handleLogCaptureStart(args map[string]any) (*mcpgo.CallToolResult, error) {
+	return h.handleLogCaptureStartContext(device.WithInteractive(context.Background()), args)
+}
+
+func (h *Handler) handleLogCaptureStartContext(ctx context.Context, args map[string]any) (*mcpgo.CallToolResult, error) {
 	if h.logCapture == nil {
 		return toolErr("log capture not configured")
 	}
@@ -65,7 +69,7 @@ func (h *Handler) handleLogCaptureStart(args map[string]any) (*mcpgo.CallToolRes
 	maxBytes, _ := args["max_bytes"].(float64)
 	maxLines, _ := args["max_lines"].(float64)
 
-	sess, err := h.logCapture.Start(context.Background(), adapter, logcapture.StartParams{
+	sess, err := h.logCapture.Start(ctx, adapter, logcapture.StartParams{
 		Device:    dev,
 		DeviceID:  id,
 		Filter:    filter,

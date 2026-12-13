@@ -308,7 +308,7 @@ func TestHandleLogs_SinceLaunchUnknown(t *testing.T) {
 
 func TestResolveAdapterForStream(t *testing.T) {
 	h := newTestHandler(t)
-	adapter, id, err := h.ResolveAdapterForStream("iPad")
+	adapter, id, err := h.ResolveAdapterForStream(t.Context(), "iPad")
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}

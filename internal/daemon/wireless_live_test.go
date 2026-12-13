@@ -5,6 +5,8 @@ package daemon
 
 import (
 	"bytes"
+	"context"
+	"crypto/rand"
 	"encoding/json"
 	"image/png"
 	"net"
@@ -21,6 +23,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/adbserver"
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/inventory"
+	"github.com/marcelocantos/spyder/internal/logcapture"
 	"github.com/marcelocantos/spyder/internal/pending"
 	"github.com/marcelocantos/spyder/internal/requester"
 	"github.com/marcelocantos/spyder/internal/usbmuxstub"
@@ -184,6 +187,63 @@ exec "$TEST_REAL_ADB" "$@"
 		t.Fatalf("pending action did not reach %s", name)
 	}
 	waitMarker("attached")
+	// Read one fresh, tagged line through both CLI paths. A single line
+	// must reach --follow before logcat exits. Capture must keep working
+	// after the short-lived start request has returned.
+	checkLogs := func() {
+		t.Helper()
+		const tag = "SpyderT196"
+		marker := rand.Text()
+		var capture struct {
+			ID string `json:"session_id"`
+		}
+		if err := json.Unmarshal(cli("log", alias, "--capture", "--tag", tag, "--regex", marker, "--json"), &capture); err != nil || capture.ID == "" {
+			t.Fatalf("capture start: %v", err)
+		}
+		defer cli("log", "--capture-stop", capture.ID, "--json")
+		ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+		defer cancel()
+		follow := exec.CommandContext(ctx, bin, "log", alias, "--follow", "--tag", tag, "--regex", marker, "--json")
+		stdout, err := follow.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := follow.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { cancel(); _ = follow.Wait() }()
+		sel := adbserver.Select(ctx, serial)
+		if sel[0] != "-t" {
+			t.Fatal("no verified wireless route for test log")
+		}
+		if err := exec.CommandContext(ctx, "adb", append(sel, "shell", "log", "-t", tag, marker)...).Run(); err != nil {
+			t.Fatal(err)
+		}
+		dec := json.NewDecoder(stdout)
+		for {
+			var line device.LogLine
+			if err := dec.Decode(&line); err != nil {
+				t.Fatalf("follow did not deliver the test line: %v", err)
+			}
+			if line.Tag == tag && line.Message == marker {
+				break
+			}
+		}
+		for ctx.Err() == nil {
+			var result logcapture.GetResult
+			if err := json.Unmarshal(cli("log", "--capture-get", capture.ID, "--json"), &result); err != nil {
+				t.Fatal(err)
+			}
+			for _, line := range result.Lines {
+				if line.Tag == tag && line.Message == marker {
+					t.Log("ASUS CLI follow and managed capture both delivered the fresh Wi-Fi log line")
+					return
+				}
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Fatal("managed capture did not deliver the test line")
+	}
 	check := func() {
 		t.Helper()
 		deadline := time.Now().Add(45 * time.Second)
@@ -227,6 +287,7 @@ exec "$TEST_REAL_ADB" "$@"
 		if err := json.Unmarshal(cli("list-apps", alias, "--json"), &apps); err != nil || len(apps) == 0 {
 			t.Fatalf("list-apps: %v", err)
 		}
+		checkLogs()
 		path := filepath.Join(t.TempDir(), "shot.png")
 		cli("screenshot", alias, "--output", path)
 		raw, err := os.ReadFile(path)
