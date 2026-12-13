@@ -511,3 +511,25 @@ func TestWarnAndRelaunchAreValidatedAndPersisted(t *testing.T) {
 		t.Fatalf("reloaded order = %+v", got)
 	}
 }
+
+// An app's devices belong to the orders that already name it (🎯T315).
+func TestAnAppIsNotCarriedToANewDevice(t *testing.T) {
+	m, err := Open(newWorld().args(filepath.Join(t.TempDir(), "o.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := m.Add(order(fold))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Add(order(lab)); err == nil || !strings.Contains(err.Error(), "kept on Fold") {
+		t.Fatalf("a second order carried the app to another device: %v", err)
+	}
+	// Removing the order is the deliberate way to change the set.
+	if _, err := m.Remove(o.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Add(order(lab)); err != nil {
+		t.Fatal(err)
+	}
+}

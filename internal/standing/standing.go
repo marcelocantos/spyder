@@ -359,6 +359,32 @@ func (m *Manager) Add(req Request) (Order, error) {
 			}
 		}
 	}
+	// An app's devices belong to the orders that already name it: a later
+	// order may not carry the app to a device none of them covers. Moving
+	// the app to another device means removing its orders first, a
+	// deliberate act, so a demo or a stray order cannot put the owner's
+	// app on a lab phone (🎯T315, the ASUS, 2026-12-13).
+	var covered []string
+	var owners []string
+	for _, x := range m.records {
+		if x.BundleID == r.BundleID {
+			owners = append(owners, x.ID)
+			for _, y := range x.Devices {
+				if !slices.Contains(covered, y.Alias) {
+					covered = append(covered, y.Alias)
+				}
+			}
+		}
+	}
+	if len(owners) > 0 {
+		for _, d := range r.Devices {
+			if !slices.Contains(covered, d.Alias) {
+				m.mu.Unlock()
+				slices.Sort(covered)
+				return Order{}, fmt.Errorf("%s is kept on %s by %s; it is not carried to %s unless those orders are removed first", r.BundleID, strings.Join(covered, ", "), strings.Join(owners, ", "), d.Alias)
+			}
+		}
+	}
 	m.records[r.ID] = r
 	err := m.saveLocked()
 	m.mu.Unlock()
@@ -596,6 +622,11 @@ func parseVersion(s string) (int64, bool) {
 }
 
 func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch int) {
+	// An order acts on the hardware ids it names and nothing else.
+	if !slices.ContainsFunc(o.Devices, func(x DeviceRef) bool { return x.ID == d.ID && x.Platform == d.Platform }) {
+		m.setStatus(o.ID, d, Status{State: StateFailed, Error: "refused: " + d.ID + " is not a device this order names"})
+		return
+	}
 	key := o.ID + "\x00" + d.ID
 	build, err := m.args.Resolve(ctx, o)
 	if err != nil {
