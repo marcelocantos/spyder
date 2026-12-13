@@ -350,7 +350,7 @@ func TestForeignADBClients(t *testing.T) {
 	ps := strings.Join([]string{
 		"5999 1 adb -L tcp:5037 fork-server server --reply-fd 4",
 		"700 42 adb -s R58T61ER0ZB shell getprop", // Spyder's own read
-		"701 88 /opt/homebrew/bin/adb logcat",    // the owner's terminal
+		"701 88 /opt/homebrew/bin/adb logcat",     // the owner's terminal
 		"702 88 adbkit something",
 		"703 88 /usr/bin/grep adb",
 	}, "\n")
