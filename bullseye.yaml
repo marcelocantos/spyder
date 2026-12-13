@@ -6652,6 +6652,8 @@ targets:
       Restored from git revision dda2660bbefd41e5b776b6a8788528f0e5eb5df7 on 2026-12-14: Carry the existing Pippa target into its isolated implementation branch
 
       Spyder logged 16 deferrals because Jevons had no spyder-busy file. On attempt 17 it waited six seconds for the Orthograph standing order so-swna6aaa. No launch step was requested or logged for Jevons. Neither the final lock state nor the audio verdict was recorded. The owner wants a reliably stopped app to count as audio-idle independently of screen state. Verify on a disposable lab iOS fixture only.
+
+      CV 3197 passed the local gate for c83315db. CV 3226 exercised that code once on the approved paired Jevons iPad under an exclusive lease. Build 1 was stopped. The pending update installed build 2 on attempt 1 with only an install step, and build 2 was stopped. The standing order installed build 3 once. A separate device check found build 3 installed with no fixture process. CV 3226 failed its additional check on the standing order because the test left the default guarded launch enabled. The iOS foreground guard withheld the launch. The test verified fixture removal and lease release. The test now requests launch and relaunch false explicitly, verified through the CLI and isolated daemon offline. The one-time iPad run was not repeated.
     tags:
     - ios
     - pending
