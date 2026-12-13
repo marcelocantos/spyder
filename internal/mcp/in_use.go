@@ -283,6 +283,9 @@ func (h *Handler) leaseChanged(id, owner string) string {
 		if r.Device != id && h.deviceIDForRef(r.Device) != id {
 			continue
 		}
+		if r.IsSettling() && owner == "" {
+			continue // spyder cleaning up after a lease, not a holder
+		}
 		if owner == "" || r.Owner != owner {
 			return "leased by " + r.Owner
 		}

@@ -490,7 +490,7 @@ func (h *Handler) handleResolve(args map[string]any) (*mcpgo.CallToolResult, err
 		h.mu.Lock()
 		defer h.mu.Unlock()
 
-		candidates := h.buildCandidates(sel.Platform)
+		candidates := h.selectorCandidates(sel)
 		info, err := selector.Resolve(sel, candidates, h.pool)
 		if err != nil {
 			return toolErr("resolve: %v", err)
@@ -1133,9 +1133,15 @@ func (h *Handler) resolveReserveDevice(args map[string]any) (string, *mcpgo.Call
 func (h *Handler) selectorCandidates(sel selector.Selector) []selector.Candidate {
 	all := h.buildCandidates(sel.Platform)
 	kept := all[:0]
+	q := h.resvQueue()
 	for _, c := range all {
 		if c.Entry.Attrs["availability"] == personalDaily || containsString(c.Entry.Tags, "personal") {
 			continue
+		}
+		// A device the queue is waiting for is not free to a caller
+		// outside it; the store would refuse it anyway.
+		if !c.IsReserved && q.Wants(h.canonicalDevice(c.Info.UUID)) > 0 {
+			c.IsReserved = true
 		}
 		kept = append(kept, c)
 	}
@@ -1289,6 +1295,12 @@ func isHexRune(r rune) bool {
 }
 
 func (h *Handler) handleReserve(args map[string]any) (*mcpgo.CallToolResult, error) {
+	return h.handleReserveContext(context.Background(), args)
+}
+
+// handleReserveContext is reserve. ctx is the caller's: a queued caller
+// that goes away leaves the queue and holds nothing.
+func (h *Handler) handleReserveContext(ctx context.Context, args map[string]any) (*mcpgo.CallToolResult, error) {
 	if h.reservations == nil {
 		return toolErr("reservations not configured on this server")
 	}
@@ -1298,8 +1310,9 @@ func (h *Handler) handleReserve(args map[string]any) (*mcpgo.CallToolResult, err
 	}
 	ttl := time.Duration(optNumber(args, "ttl_seconds")) * time.Second
 	note := optString(args, "note")
+	h.installLeaseHooks()
 	if optString(args, "ticket") != "" {
-		return h.reserveQueued(args, owner, ttl, note)
+		return h.reserveQueued(ctx, args, owner, ttl, note)
 	}
 
 	// Waiters already in the queue get any free device they accept
@@ -1310,7 +1323,7 @@ func (h *Handler) handleReserve(args map[string]any) (*mcpgo.CallToolResult, err
 		return res, nil
 	}
 	if optNumber(args, "wait_seconds") > 0 {
-		return h.reserveQueued(args, owner, ttl, note)
+		return h.reserveQueued(ctx, args, owner, ttl, note)
 	}
 	return res, nil
 }
@@ -1336,13 +1349,9 @@ func (h *Handler) reserveNow(args map[string]any, owner string, ttl time.Duratio
 		}
 	}
 
-	r, err := h.reservations.Acquire(dev, owner, ttl, note)
+	r, err := h.reservations.AcquireWith(dev, owner, ttl, note, optBoolArg(args, "allow_sleep", false))
 	if err != nil {
-		msg := err.Error()
-		if n := h.resvQueue().Wants(h.canonicalDevice(dev)); n > 0 {
-			msg += fmt.Sprintf("; %d waiting in the queue for it", n)
-		}
-		res, _ := toolErr("%s. Pass wait_seconds to queue for it (first come, first served).", msg)
+		res, _ := toolErr("%v. Pass wait_seconds to queue for it (first come, first served).", err)
 		return res
 	}
 	h.openRunOnReserve(dev, owner, note, args)
@@ -1393,6 +1402,11 @@ func (h *Handler) handleRelease(args map[string]any) (*mcpgo.CallToolResult, err
 	if err != nil {
 		return toolErr("%v", err)
 	}
+	h.installLeaseHooks()
+	// Someone else's live lease: refuse before touching the device.
+	if held, ok := h.reservations.Get(dev); ok && held.Owner != owner && !held.IsSettling() {
+		return toolErr("%v", &reservations.Conflict{Reservation: held})
+	}
 
 	h.mu.Lock()
 	canonical := h.canonicalDevice(dev)
@@ -1400,19 +1414,45 @@ func (h *Handler) handleRelease(args map[string]any) (*mcpgo.CallToolResult, err
 	h.stopRecordingForOwner(canonical, owner)
 	h.mu.Unlock()
 
+	// Clear a network profile this owner applied while it still holds
+	// the device, so the clear finishes before anyone else gets it.
+	// Errors are reported but do not fail the release. If the daemon dies
+	// before release, the emulator keeps the profile until the next
+	// explicit clear or emulator restart (documented in the tool
+	// description).
+	var networkNote string
+	h.mu.Lock()
+	applied, hasProfile := h.networkByDevice[dev]
+	if hasProfile && applied.owner == owner {
+		delete(h.networkByDevice, dev)
+		adapter, _, id, resolveErr := h.resolveAdapter(dev)
+		h.mu.Unlock()
+		if resolveErr == nil {
+			if clearErr := adapter.ClearNetwork(id); clearErr != nil {
+				networkNote = fmt.Sprintf(" (network clear failed: %v — clear manually if needed)", clearErr)
+			}
+		}
+	} else {
+		h.mu.Unlock()
+	}
+
+	// The store holds the device as settling from here; settleDevice
+	// (from the store observer) stops the apps this holder left running
+	// and restores stay-awake before the next holder gets it.
+	leftRunning := h.launched.OnDevice(h.deviceIDForRef(dev))
 	if err := h.reservations.Release(dev, owner); err != nil {
 		return toolErr("%v", err)
 	}
-	// A teardown may have cleared stay-awake (🎯T318): put it back before
-	// the next holder starts. The store observer does this too; this
-	// covers a handler whose hooks are not installed yet.
-	h.kickStayAwake(dev)
+	if len(leftRunning) == 0 {
+		// Nothing slow to stop: settle now, so the release returns with
+		// stay-awake restored and the device handed on.
+		h.settleDevice(reservations.Reservation{Device: canonical, Owner: owner})
+	}
 	h.playerForwards.cleanup(canonical)
 	h.playerForwards.cleanup(dev)
 
 	// Close the matching run, if any. Best-effort.
 	if h.runs != nil {
-		canonical := h.canonicalDevice(dev)
 		if run, lerr := h.runs.Active(canonical, owner); lerr == nil && run != nil {
 			if cerr := h.runs.CloseWith(run.ID, closeParams); cerr != nil {
 				slog.Error("runs: close on release failed",
@@ -1420,46 +1460,18 @@ func (h *Handler) handleRelease(args map[string]any) (*mcpgo.CallToolResult, err
 			}
 		}
 	}
-
-	// Best-effort network clear: if this owner applied a network profile
-	// on this device, clear it on reservation release.  Errors are
-	// surfaced in the result text but do not fail the release.  This
-	// covers the normal-exit path; if the daemon dies before release the
-	// emulator retains the applied profile until the next explicit clear
-	// or emulator restart (documented in the tool description).
-	h.mu.Lock()
-	applied, hasProfile := h.networkByDevice[dev]
-	if hasProfile && applied.owner == owner {
-		delete(h.networkByDevice, dev)
-		// Resolve the adapter while still under the lock (same pattern
-		// as all other handler methods).
-		adapter, _, id, resolveErr := h.resolveAdapter(dev)
-		h.mu.Unlock()
-		if resolveErr == nil {
-			if clearErr := adapter.ClearNetwork(id); clearErr != nil {
-				return toolText(h.stopAfterRelease(dev, owner, fmt.Sprintf(
-					"released reservation on %s (network clear failed: %v — clear manually if needed)",
-					dev, clearErr,
-				)))
-			}
-		}
-	} else {
-		h.mu.Unlock()
-	}
-
-	return toolText(h.stopAfterRelease(dev, owner, fmt.Sprintf("released reservation on %s", dev)))
+	return toolText(h.stopAfterRelease(dev, owner, fmt.Sprintf("released reservation on %s%s", dev, networkNote)))
 }
 
-// stopAfterRelease stops the apps spyder launched on a released device
-// (🎯T194.2) in the background and says so in the release text.
+// stopAfterRelease says in the release text which apps spyder launched
+// on the device and is stopping (🎯T194.2). The stop itself runs in
+// settleDevice, before the device is handed to anyone else.
 func (h *Handler) stopAfterRelease(dev, owner, text string) string {
-	id := h.deviceIDForRef(dev)
-	bundles := h.launched.OnDevice(id)
+	bundles := h.launched.OnDevice(h.deviceIDForRef(dev))
 	if len(bundles) == 0 {
 		return text
 	}
-	go h.stopTracked(id, h.launched.candidates(id, bundles), "lease released by "+owner, false)
-	return fmt.Sprintf("%s; stopping %s", text, strings.Join(bundles, ", "))
+	return fmt.Sprintf("%s; stopping %s before handing it on", text, strings.Join(bundles, ", "))
 }
 
 // handleNetwork applies or clears a network condition profile on a device.

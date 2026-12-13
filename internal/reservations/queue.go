@@ -35,11 +35,18 @@ const DefaultHoldEstimate = 15 * time.Minute
 // holdSamples is how many recent holds per device feed the estimate.
 const holdSamples = 10
 
+// DefaultStale drops a waiter that has not called for this long: its
+// caller has gone and must not hold the queue up.
+const DefaultStale = 90 * time.Second
+
 // Waiter is one caller in the queue.
 type Waiter struct {
-	Ticket string        `json:"ticket"`
-	Owner  string        `json:"owner"`
-	Want   string        `json:"want"` // what the caller asked for: a device or a selector
+	Ticket string `json:"ticket"`
+	Owner  string `json:"owner"`
+	Want   string `json:"want"` // what the caller asked for: a device or a selector
+	// Pinned is true when the caller named one device; a selector waiter
+	// is never granted a personal device.
+	Pinned bool          `json:"pinned,omitempty"`
 	Note   string        `json:"note,omitempty"`
 	TTL    time.Duration `json:"-"`
 	// Candidates are the canonical device keys this waiter accepts, in
@@ -62,6 +69,7 @@ type Queue struct {
 	waiters []*Waiter
 	holds   map[string][]time.Duration // device → recent hold durations
 	changed chan struct{}              // closed and replaced on each change
+	stale   time.Duration
 }
 
 // NewQueue returns an empty queue. now may be nil (time.Now).
@@ -69,7 +77,43 @@ func NewQueue(now func() time.Time) *Queue {
 	if now == nil {
 		now = time.Now
 	}
-	return &Queue{now: now, holds: map[string][]time.Duration{}, changed: make(chan struct{})}
+	return &Queue{now: now, holds: map[string][]time.Duration{}, changed: make(chan struct{}), stale: DefaultStale}
+}
+
+// SetStale changes how long a silent waiter keeps its place.
+func (q *Queue) SetStale(d time.Duration) {
+	q.mu.Lock()
+	q.stale = d
+	q.mu.Unlock()
+}
+
+// liveLocked reports whether w still holds its place: before its
+// deadline and heard from within the stale window.
+func (q *Queue) liveLocked(w *Waiter, now time.Time) bool {
+	return !now.After(w.Deadline) && now.Sub(w.LastSeen) <= q.stale
+}
+
+// ahead returns how many live, unserved waiters accepting key are ahead
+// of owner (all of them when owner is not waiting for key), and the
+// first. The store calls it under its own lock, so it touches nothing
+// but the queue.
+func (q *Queue) ahead(key, owner string) (head string, n int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	now := q.now()
+	for _, w := range q.waiters {
+		if w.Granted != "" || !q.liveLocked(w, now) || !slices.Contains(w.Candidates, key) {
+			continue
+		}
+		if w.Owner == owner {
+			return head, n
+		}
+		if n == 0 {
+			head = w.Owner
+		}
+		n++
+	}
+	return head, n
 }
 
 // signalLocked wakes everyone blocked in Changed.
@@ -87,16 +131,15 @@ func (q *Queue) Changed() <-chan struct{} {
 
 // Join adds a waiter, or returns the existing one when the same owner is
 // already waiting for the same thing (a retried call keeps its place).
-func (q *Queue) Join(owner, want, note string, ttl, wait time.Duration, candidates []string) Waiter {
+// A rejoin never extends the waiter's deadline: the wait it asked for
+// first is the wait it gets.
+func (q *Queue) Join(owner, want string, pinned bool, note string, ttl, wait time.Duration, candidates []string) Waiter {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	now := q.now()
 	for _, w := range q.waiters {
-		if w.Owner == owner && w.Want == want {
+		if w.Owner == owner && w.Want == want && q.liveLocked(w, now) {
 			w.LastSeen = now
-			if d := now.Add(wait); d.After(w.Deadline) {
-				w.Deadline = d
-			}
 			if candidates != nil {
 				w.Candidates = slices.Clone(candidates)
 			}
@@ -107,6 +150,7 @@ func (q *Queue) Join(owner, want, note string, ttl, wait time.Duration, candidat
 		Ticket:     newTicket(),
 		Owner:      owner,
 		Want:       want,
+		Pinned:     pinned,
 		Note:       note,
 		TTL:        ttl,
 		Candidates: slices.Clone(candidates),
@@ -119,15 +163,36 @@ func (q *Queue) Join(owner, want, note string, ttl, wait time.Duration, candidat
 	return *w
 }
 
-// Get returns a waiter by ticket and marks it seen.
+// Get returns a waiter by ticket without touching it.
 func (q *Queue) Get(ticket string) (Waiter, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for _, w := range q.waiters {
 		if w.Ticket == ticket {
-			w.LastSeen = q.now()
 			return *w, true
 		}
+	}
+	return Waiter{}, false
+}
+
+// Touch is the waiter's heartbeat. It checks the deadline and the stale
+// window first: a waiter that has already lost its place is removed and
+// reported gone, never revived by a late call.
+func (q *Queue) Touch(ticket string) (Waiter, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	now := q.now()
+	for i, w := range q.waiters {
+		if w.Ticket != ticket {
+			continue
+		}
+		if !q.liveLocked(w, now) {
+			q.waiters = slices.Delete(q.waiters, i, i+1)
+			q.signalLocked()
+			return *w, false
+		}
+		w.LastSeen = now
+		return *w, true
 	}
 	return Waiter{}, false
 }
@@ -139,6 +204,19 @@ func (q *Queue) SetCandidates(ticket string, candidates []string) {
 	for _, w := range q.waiters {
 		if w.Ticket == ticket {
 			w.Candidates = slices.Clone(candidates)
+		}
+	}
+}
+
+// Regrant withdraws a waiter's grant; it keeps its place and waits for
+// another device.
+func (q *Queue) Regrant(ticket string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, w := range q.waiters {
+		if w.Ticket == ticket {
+			w.Granted = ""
+			q.signalLocked()
 		}
 	}
 }
@@ -157,17 +235,18 @@ func (q *Queue) Leave(ticket string) {
 }
 
 // Prune removes waiters that are past their deadline or have not been
-// seen for stale (a caller that died while waiting), and returns them. A
+// heard from within the stale window (a caller that died while
+// waiting), and returns them. A
 // granted waiter is pruned too: its grant is a short claim reservation
 // that lapses on its own.
-func (q *Queue) Prune(stale time.Duration) []Waiter {
+func (q *Queue) Prune() []Waiter {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	now := q.now()
 	var gone []Waiter
 	kept := q.waiters[:0]
 	for _, w := range q.waiters {
-		if now.After(w.Deadline) || now.Sub(w.LastSeen) > stale {
+		if !q.liveLocked(w, now) {
 			gone = append(gone, *w)
 			continue
 		}
@@ -206,14 +285,15 @@ func (q *Queue) Wants(key string) int {
 
 // Serve hands free devices to waiters in queue order. For each unserved
 // waiter, earliest first, it offers that waiter's candidates in order;
-// free(key) says whether a device can be taken now ("" when it can, or
-// why not), and grant(waiter, key) takes it on the waiter's behalf. A
+// free(waiter, key) says whether that waiter can take the device now (""
+// when it can, or why not), and grant(waiter, key) takes it on the
+// waiter's behalf. A
 // device granted in this pass is not offered again. Serve returns the
 // waiters it served.
 //
 // free and grant run without the queue lock held, so they may consult
 // the reservation store and the inventory.
-func (q *Queue) Serve(free func(key string) string, grant func(w Waiter, key string) bool) []Waiter {
+func (q *Queue) Serve(free func(w Waiter, key string) string, grant func(w Waiter, key string) bool) []Waiter {
 	pending := q.Waiters()
 	taken := map[string]bool{}
 	var served []Waiter
@@ -233,7 +313,7 @@ func (q *Queue) Serve(free func(key string) string, grant func(w Waiter, key str
 				why = append(why, key+": promised to an earlier waiter")
 				continue
 			}
-			if reason := free(key); reason != "" {
+			if reason := free(w, key); reason != "" {
 				why = append(why, key+": "+reason)
 				continue
 			}

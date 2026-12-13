@@ -25,12 +25,19 @@ import (
 //
 // spyder owns "stay awake while plugged in" on lab phones. Every
 // stayAwakeInterval it reads the setting on each managed, USB-attached
-// device; when something has cleared it (a rig's `svc power stayon
-// false` at teardown), spyder writes it back, wakes the screen if the
-// phone fell asleep but has not locked yet, and says who cleared it: an
-// event, a log line, the device row's stay_awake block, and a desktop
-// notification. A reservation's release or expiry checks that device at
-// once, so a holder's teardown is undone before the next holder starts.
+// device, several at a time; when something has cleared or narrowed it
+// (a rig's `svc power stayon false` or `svc power stayon usb` at
+// teardown), spyder writes the device's own value back, wakes the screen
+// if the phone fell asleep but has not locked yet, and says who did it:
+// an event, a log line, the device row's stay_awake block, and a desktop
+// notification.
+//
+// When a lease ends, the device settles before anyone else gets it:
+// spyder stops the apps the holder left running and restores stay-awake,
+// then hands the device on (see settleDevice).
+//
+// A holder testing sleep reserves with allow_sleep: spyder leaves the
+// setting alone for that lease and restores it when the lease ends.
 //
 // Managed devices are physical Android devices in the inventory that are
 // not the owner's own (availability personal-daily, or tagged personal):
@@ -43,6 +50,9 @@ const (
 	// phones) and locks a few seconds later, so the cycle must be well
 	// inside that.
 	stayAwakeInterval = 5 * time.Second
+	// stayAwakeParallel is how many devices one pass checks at once, so
+	// a pass over the whole lab fits in the interval.
+	stayAwakeParallel = 4
 	// stayAwakeTimeout bounds one device's check.
 	stayAwakeTimeout = 15 * time.Second
 	// stayAwakeAttr is the inventory attribute that opts a device out.
@@ -51,14 +61,17 @@ const (
 	// stayAwakeBannerEvery limits desktop notifications per device; the
 	// event and the log line are never limited.
 	stayAwakeBannerEvery = 10 * time.Minute
-	// stayAwakeBlameSlack allows for the device's clock and the clear
-	// landing just after the holder released.
+	// stayAwakeBlameSlack allows for the device's clock being a little
+	// off when no lease covers the clear exactly.
 	stayAwakeBlameSlack = 30 * time.Second
 	// stayAwakeBlameAfter is how long after a release a clear is still
 	// put down to the holder who just released.
 	stayAwakeBlameAfter = 5 * time.Minute
 	// stayAwakeLeaseHistory is how many holds per device are remembered.
 	stayAwakeLeaseHistory = 20
+	// settleTTL bounds settling: cleanup that takes longer hands the
+	// device over anyway.
+	settleTTL = 90 * time.Second
 )
 
 // leaseSpan is one hold on a device, for blaming a clear on its holder.
@@ -67,19 +80,27 @@ type leaseSpan struct {
 	from, to time.Time // to is zero while held
 }
 
-type stayAwakeState struct {
-	adb    stayawake.Adb
-	banner health.Notifier
-	now    func() time.Time
-	loc    *time.Location
-	kick   chan string
+// stayAwakePassStats is the last pass's cadence, for the log and tests.
+type stayAwakePassStats struct {
+	Devices  int
+	Duration time.Duration
+	At       time.Time
+}
 
+type stayAwakeState struct {
 	mu         sync.Mutex
+	adb        stayawake.Adb
+	banner     health.Notifier
+	now        func() time.Time
+	loc        *time.Location
+	active     bool                         // a loop or test owns the devices; settle may touch them
 	statePath  string                       // where wants persist; "" keeps them in memory
-	wants      map[string]int               // serial → the device's own value, learned
+	wants      map[string]int               // serial → the device's own value
 	by         map[string]*stayawake.Status // serial → status
 	leases     map[string][]leaseSpan       // reservation device key → holds
 	lastBanner map[string]time.Time
+	lastPass   stayAwakePassStats
+	settling   map[string]*sync.Mutex // device key → one settle at a time
 }
 
 // SetStayAwakeNotifier sets where spyder posts a desktop notification
@@ -119,7 +140,7 @@ func (h *Handler) SetStayAwakeStatePath(path string) {
 	}
 }
 
-// setWantLocked records serial's learned value and persists it.
+// setWantLocked records serial's own value and persists it.
 func (s *stayAwakeState) setWantLocked(serial string, v int) {
 	if s.wants[serial] == v {
 		return
@@ -146,8 +167,11 @@ func (h *Handler) StartStayAwake(ctx context.Context) {
 		return
 	}
 	s := h.stayAwake()
+	s.mu.Lock()
+	s.active = true
+	s.mu.Unlock()
 	h.installLeaseHooks()
-	slog.Info("stay-awake: holding stay_on_while_plugged_in on lab Android devices", "interval", stayAwakeInterval)
+	slog.Info("stay-awake: holding stay_on_while_plugged_in on lab Android devices", "interval", stayAwakeInterval, "parallel", stayAwakeParallel)
 	t := time.NewTicker(stayAwakeInterval)
 	defer t.Stop()
 	for {
@@ -156,8 +180,6 @@ func (h *Handler) StartStayAwake(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-		case ref := <-s.kick:
-			h.stayAwakePass(ctx, h.deviceIDForRef(ref))
 		}
 	}
 }
@@ -167,7 +189,7 @@ func (h *Handler) StartStayAwake(ctx context.Context) {
 func (h *Handler) SetStayAwakeForTest(adb stayawake.Adb, now func() time.Time, banner health.Notifier) func(context.Context) {
 	s := h.stayAwake()
 	s.mu.Lock()
-	s.adb, s.now, s.banner, s.loc = adb, now, banner, time.UTC
+	s.adb, s.now, s.banner, s.loc, s.active = adb, now, banner, time.UTC, true
 	s.mu.Unlock()
 	h.installLeaseHooks()
 	return func(ctx context.Context) { h.stayAwakePass(ctx, "") }
@@ -179,31 +201,26 @@ func (h *Handler) stayAwake() *stayAwakeState {
 			adb:        runAdbLAN,
 			now:        time.Now,
 			loc:        time.Local,
-			kick:       make(chan string, 16),
 			by:         map[string]*stayawake.Status{},
 			wants:      map[string]int{},
 			leases:     map[string][]leaseSpan{},
 			lastBanner: map[string]time.Time{},
+			settling:   map[string]*sync.Mutex{},
 		}
 	})
 	return h.stayAwakeSt
 }
 
-// kickStayAwake asks for an immediate check of one device. It never
-// blocks: a full queue means a pass is coming anyway.
-func (h *Handler) kickStayAwake(ref string) {
-	select {
-	case h.stayAwake().kick <- ref:
-	default:
-	}
-}
-
 // noteLeaseForStayAwake records holds for blame. It runs under the
 // reservation store's lock: no store calls, no I/O.
 func (h *Handler) noteLeaseForStayAwake(kind string, r reservations.Reservation) {
+	if r.IsSettling() {
+		return
+	}
 	s := h.stayAwake()
-	now := s.now()
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
 	spans := s.leases[r.Device]
 	switch kind {
 	case "acquired":
@@ -220,7 +237,6 @@ func (h *Handler) noteLeaseForStayAwake(kind string, r reservations.Reservation)
 		spans = spans[len(spans)-stayAwakeLeaseHistory:]
 	}
 	s.leases[r.Device] = spans
-	s.mu.Unlock()
 }
 
 // stayAwakeManaged reports whether spyder holds stay-awake on serial.
@@ -238,34 +254,94 @@ func (h *Handler) stayAwakeManaged(serial string) bool {
 	return !strings.EqualFold(strings.TrimSpace(e.Attrs[stayAwakeAttr]), stayAwakeOff)
 }
 
-// stayAwakePass checks every managed device, or only `only`.
+// stayAwakePass checks every managed device, or only `only`, several at
+// a time. It lists devices with one `adb devices`, not the full device
+// census, so a pass over the lab fits in the interval.
 func (h *Handler) stayAwakePass(ctx context.Context, only string) {
-	for _, d := range h.lanTargets(only) {
-		if !h.stayAwakeManaged(d.UUID) {
-			continue
-		}
-		dctx, cancel := context.WithTimeout(ctx, stayAwakeTimeout)
-		h.stayAwakeCheck(dctx, d.UUID)
+	s := h.stayAwake()
+	s.mu.Lock()
+	adb := s.adb
+	s.mu.Unlock()
+	start := time.Now()
+	var serials []string
+	if only != "" {
+		serials = []string{only}
+	} else {
+		lctx, cancel := context.WithTimeout(ctx, stayAwakeTimeout)
+		attached, err := stayawake.Attached(lctx, adb)
 		cancel()
+		if err != nil {
+			slog.Debug("stay-awake: adb devices failed", "error", err)
+			return
+		}
+		serials = attached
+	}
+	var managed []string
+	for _, serial := range serials {
+		if h.stayAwakeManaged(serial) {
+			managed = append(managed, serial)
+		}
+	}
+	sem := make(chan struct{}, stayAwakeParallel)
+	var wg sync.WaitGroup
+	for _, serial := range managed {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			dctx, cancel := context.WithTimeout(ctx, stayAwakeTimeout)
+			defer cancel()
+			h.stayAwakeCheck(dctx, serial)
+		}()
+	}
+	wg.Wait()
+	took := time.Since(start)
+	s.mu.Lock()
+	s.lastPass = stayAwakePassStats{Devices: len(managed), Duration: took, At: start}
+	s.mu.Unlock()
+	if only == "" && took > stayAwakeInterval {
+		slog.Warn("stay-awake: a pass took longer than the cycle", "devices", len(managed), "took", took.Round(time.Millisecond), "interval", stayAwakeInterval)
 	}
 }
 
-// stayAwakeCheck reads one device's setting and restores it when it no
-// longer covers the device's own value (cleared, or narrowed by a rig's
-// `svc power stayon usb`).
+// allowSleepHolder returns the holder of a live allow_sleep lease on
+// serial, or "".
+func (h *Handler) allowSleepHolder(serial string) string {
+	if h.reservations == nil {
+		return ""
+	}
+	if r, ok := h.reservations.Get(h.canonicalDevice(serial)); ok && r.AllowSleep {
+		return r.Owner
+	}
+	return ""
+}
+
+// stayAwakeCheck reads one device's setting and restores the device's
+// own value when the setting no longer covers it (cleared, or narrowed by
+// a rig's `svc power stayon usb`).
 func (h *Handler) stayAwakeCheck(ctx context.Context, serial string) {
 	s := h.stayAwake()
 	s.mu.Lock()
 	adb, now, loc := s.adb, s.now(), s.loc
-	s.mu.Unlock()
-	v, err := stayawake.Read(ctx, adb, serial)
-	s.mu.Lock()
 	st := s.by[serial]
 	if st == nil {
 		st = &stayawake.Status{Want: s.wants[serial]}
 		s.by[serial] = st
 	}
 	st.CheckedAt = now
+	s.mu.Unlock()
+
+	if holder := h.allowSleepHolder(serial); holder != "" {
+		s.mu.Lock()
+		st.PausedBy = holder
+		s.mu.Unlock()
+		return
+	}
+
+	v, err := stayawake.Read(ctx, adb, serial)
+	s.mu.Lock()
+	st.PausedBy = ""
 	if err != nil {
 		st.Error = "read: " + err.Error()
 		s.mu.Unlock()
@@ -273,48 +349,53 @@ func (h *Handler) stayAwakeCheck(ctx context.Context, serial string) {
 		return
 	}
 	st.Value = v
-	want := st.Want
+	want := s.wants[serial]
 	if want != 0 && stayawake.Covers(v, want) {
-		st.Error = ""
-		if v != want { // wider than spyder knew: the owner widened it
+		st.Error, st.Want = "", want
+		s.mu.Unlock()
+		if v != want && h.leaseHolder(serial) == "" {
+			// Wider than spyder knew, with nobody holding the device:
+			// the owner widened it. A holder's change is never adopted.
+			s.mu.Lock()
 			st.Want = v
 			s.setWantLocked(serial, v)
+			s.mu.Unlock()
 		}
-		s.mu.Unlock()
 		return
 	}
 	s.mu.Unlock()
 
 	// Not covered, or the first look at this device. Settings history
-	// says what the owner's value was, and when, by which package, it
-	// was cleared or narrowed.
+	// says when, by which package, it was cleared or narrowed, and, on a
+	// first look, what the device's own value was before that.
 	hist, herr := stayawake.History(ctx, adb, serial, now, loc)
 	if herr != nil {
 		slog.Debug("stay-awake: settings history unreadable", "device", serial, "error", herr)
 	}
-	learned := stayawake.Learn(want, v, hist)
-	if learned == 0 {
-		learned = stayawake.DefaultValue
-	}
-	if stayawake.Covers(v, learned) {
-		// First look, and the device already has its widest value.
+	if want == 0 {
+		want = stayawake.OwnValue(v, hist)
+		if want == 0 {
+			want = stayawake.DefaultValue
+		}
 		s.mu.Lock()
-		st.Want, st.Error = learned, ""
-		s.setWantLocked(serial, learned)
+		st.Want = want
+		s.setWantLocked(serial, want)
 		s.mu.Unlock()
-		return
+		if stayawake.Covers(v, want) {
+			return
+		}
 	}
 	var clearedAt time.Time
 	pkg := ""
 	if c, ok := stayawake.LastClear(hist); ok {
 		clearedAt, pkg = c.At, c.Package
 	}
-	werr := stayawake.Write(ctx, adb, serial, learned)
+	werr := stayawake.Write(ctx, adb, serial, want)
 	if werr == nil {
 		if got, rerr := stayawake.Read(ctx, adb, serial); rerr != nil {
 			werr = rerr
-		} else if got != learned {
-			werr = fmt.Errorf("wrote %d, reads back %d", learned, got)
+		} else if got != want {
+			werr = fmt.Errorf("wrote %d, reads back %d", want, got)
 		}
 	}
 	woke := false
@@ -326,13 +407,11 @@ func (h *Handler) stayAwakeCheck(ctx context.Context, serial string) {
 	by := h.blameStayAwake(serial, clearedAt, pkg)
 
 	s.mu.Lock()
-	st.Want = learned
-	s.setWantLocked(serial, learned)
 	if werr != nil {
 		st.Error = "restore: " + werr.Error()
 	} else {
 		st.Error = ""
-		st.Value = learned
+		st.Value = want
 		st.Restores++
 		at := now
 		st.LastRestoredAt = &at
@@ -360,7 +439,7 @@ func (h *Handler) stayAwakeCheck(ctx context.Context, serial string) {
 		when = " at " + clearedAt.In(loc).Format("15:04:05")
 	}
 	data := map[string]string{
-		"value": strconv.Itoa(learned), "found": strconv.Itoa(v),
+		"value": strconv.Itoa(want), "found": strconv.Itoa(v),
 		"cleared_by": by, "woke": strconv.FormatBool(woke),
 	}
 	if !clearedAt.IsZero() {
@@ -368,19 +447,19 @@ func (h *Handler) stayAwakeCheck(ctx context.Context, serial string) {
 	}
 	if werr != nil {
 		data["error"] = werr.Error()
-		slog.Error("stay-awake: could not restore", "device", name, "serial", serial, "found", v, "want", learned, "cleared_by", by, "error", werr)
+		slog.Error("stay-awake: could not restore", "device", name, "serial", serial, "found", v, "want", want, "cleared_by", by, "error", werr)
 		h.publishNotification(notify.Event{Event: "power.stay_awake_failed", DeviceID: serial, Data: data})
 		if banner != nil && bannerDue {
 			_ = banner.Notify("spyder-stay-awake-"+serial, "spyder could not keep "+name+" awake",
-				fmt.Sprintf("Stay-awake was %s%s by %s, and restoring %d failed: %v", what, when, by, learned, werr))
+				fmt.Sprintf("Stay-awake was %s%s by %s, and restoring %d failed: %v", what, when, by, want, werr))
 		}
 		return
 	}
-	slog.Warn("stay-awake: restored", "device", name, "serial", serial, "found", v, "value", learned,
+	slog.Warn("stay-awake: restored", "device", name, "serial", serial, "found", v, "value", want,
 		"cleared_at", clearedAt, "cleared_by", by, "woke", woke)
 	h.publishNotification(notify.Event{Event: "power.stay_awake_restored", DeviceID: serial, Data: data})
 	if banner != nil && bannerDue {
-		msg := fmt.Sprintf("Stay-awake %s%s by %s. Restored to %d.", what, when, by, learned)
+		msg := fmt.Sprintf("Stay-awake %s%s by %s. Restored to %d.", what, when, by, want)
 		if woke {
 			msg += " Screen woken before it locked."
 		}
@@ -388,8 +467,22 @@ func (h *Handler) stayAwakeCheck(ctx context.Context, serial string) {
 	}
 }
 
+// leaseHolder returns the owner of a live, non-settling lease on serial.
+func (h *Handler) leaseHolder(serial string) string {
+	if h.reservations == nil {
+		return ""
+	}
+	if r, ok := h.reservations.Get(h.canonicalDevice(serial)); ok && !r.IsSettling() {
+		return r.Owner
+	}
+	return ""
+}
+
 // blameStayAwake names who most likely cleared the setting at t: the
-// reservation holder at that moment, else one that released just before.
+// holder whose lease covers t exactly; failing that, the nearest lease
+// within stayAwakeBlameSlack (the device's clock may be a little off);
+// failing that, a holder that released within stayAwakeBlameAfter
+// before t.
 func (h *Handler) blameStayAwake(serial string, t time.Time, pkg string) string {
 	via := ""
 	switch pkg {
@@ -410,28 +503,42 @@ func (h *Handler) blameStayAwake(serial string, t time.Time, pkg string) string 
 	}
 	now := s.now()
 	s.mu.Unlock()
-	var holder, recent string
+
+	var spans []leaseSpan
+	for dev, sp := range leases {
+		if h.deviceIDForRef(dev) == serial {
+			spans = append(spans, sp...)
+		}
+	}
+	exact, near, recent := "", "", ""
+	nearBy := stayAwakeBlameSlack + time.Nanosecond
 	var recentTo time.Time
-	for dev, spans := range leases {
-		if h.deviceIDForRef(dev) != serial {
+	for _, sp := range spans {
+		end := sp.to
+		if end.IsZero() {
+			end = now
+		}
+		if !t.Before(sp.from) && !t.After(end) {
+			exact = sp.owner // later spans win: the latest lease covering t
 			continue
 		}
-		for _, sp := range spans {
-			end := sp.to
-			if end.IsZero() {
-				end = now
-			}
-			if !t.Before(sp.from.Add(-stayAwakeBlameSlack)) && !t.After(end.Add(stayAwakeBlameSlack)) {
-				holder = sp.owner
-			}
-			if !sp.to.IsZero() && !t.Before(sp.to) && t.Sub(sp.to) <= stayAwakeBlameAfter && sp.to.After(recentTo) {
-				recent, recentTo = sp.owner, sp.to
-			}
+		// Distance from t to the span.
+		d := sp.from.Sub(t)
+		if t.After(end) {
+			d = t.Sub(end)
+		}
+		if d <= stayAwakeBlameSlack && d < nearBy {
+			near, nearBy = sp.owner, d
+		}
+		if !sp.to.IsZero() && t.After(sp.to) && t.Sub(sp.to) <= stayAwakeBlameAfter && sp.to.After(recentTo) {
+			recent, recentTo = sp.owner, sp.to
 		}
 	}
 	switch {
-	case holder != "":
-		return "reservation holder " + holder + via
+	case exact != "":
+		return "reservation holder " + exact + via
+	case near != "":
+		return "reservation holder " + near + " (within " + nearBy.Round(time.Second).String() + " of its lease)" + via
 	case recent != "":
 		return fmt.Sprintf("reservation holder %s, %s after releasing it%s", recent, t.Sub(recentTo).Round(time.Second), via)
 	}
@@ -452,21 +559,60 @@ func (h *Handler) stayAwakeStatusFor(serial string) *stayawake.Status {
 	return &c
 }
 
-// installLeaseHooks attaches the reservation observers the queue and
-// stay-awake need, once.
+// settleDevice cleans up after a lease on r.Device ended and only then
+// hands the device on: it stops the apps the holder left running, puts
+// stay-awake back, ends the settling hold and serves the queue. It is
+// safe to call more than once; only the first call for a settling hold
+// does the work.
+func (h *Handler) settleDevice(r reservations.Reservation) {
+	if h.reservations == nil {
+		return
+	}
+	s := h.stayAwake()
+	s.mu.Lock()
+	m := s.settling[r.Device]
+	if m == nil {
+		m = &sync.Mutex{}
+		s.settling[r.Device] = m
+	}
+	active := s.active
+	s.mu.Unlock()
+	m.Lock()
+	defer m.Unlock()
+	if cur, ok := h.reservations.Get(r.Device); !ok || !cur.IsSettling() {
+		return // already settled (or never settling)
+	}
+	id := h.deviceIDForRef(r.Device)
+	if bundles := h.launched.OnDevice(id); len(bundles) > 0 {
+		h.stopTracked(id, h.launched.candidates(id, bundles), "lease ended: "+r.Owner, false)
+	}
+	if active && h.stayAwakeManaged(id) {
+		ctx, cancel := context.WithTimeout(context.Background(), stayAwakeTimeout)
+		h.stayAwakeCheck(ctx, id)
+		cancel()
+	}
+	h.reservations.Settled(r.Device)
+}
+
+// installLeaseHooks turns on settling and attaches the reservation
+// observers the queue and stay-awake need, once.
 func (h *Handler) installLeaseHooks() {
 	h.leaseHookOnce.Do(func() {
 		if h.reservations == nil {
 			return
 		}
+		h.reservations.EnableSettling(settleTTL)
 		h.reservations.AddOnChange(func(kind string, r reservations.Reservation) {
+			// Runs under the store lock: anything that touches the store
+			// or a device goes on its own goroutine.
 			h.noteLeaseForStayAwake(kind, r)
-			if kind == "released" || kind == "expired" {
-				h.resvQueue().NoteHold(r.Device, time.Since(r.CreatedAt))
-				// A holder's teardown may have cleared stay-awake; check
-				// now, before the next holder starts. Both run outside
-				// the store lock.
-				h.kickStayAwake(r.Device)
+			switch kind {
+			case "released", "expired":
+				if !r.IsSettling() {
+					h.resvQueue().NoteHold(r.Device, time.Since(r.CreatedAt))
+					go h.settleDevice(r)
+				}
+			case "settled":
 				go h.serveQueue()
 			}
 		})

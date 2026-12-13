@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +16,9 @@ import (
 	"time"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
+
+	"github.com/marcelocantos/spyder/internal/device"
+	"github.com/marcelocantos/spyder/internal/reservations"
 )
 
 func shortQueueTimes(t *testing.T) {
@@ -149,5 +154,191 @@ func TestReserveQueue_ConflictMentionsQueue(t *testing.T) {
 	text, isErr, _ := queueCall(h, "reserve", map[string]any{"device": "iPad", "owner": "x"})
 	if !isErr || !strings.Contains(text, "wait_seconds") {
 		t.Fatalf("conflict should point at wait_seconds: %s", text)
+	}
+}
+
+func joinQueue(t *testing.T, h *Handler, owner string) queueStatus {
+	t.Helper()
+	text, isErr, err := queueCall(h, "reserve", map[string]any{"device": "iPad", "owner": owner, "wait_seconds": 60.0, "ttl_seconds": 3600.0})
+	if err != nil || isErr {
+		t.Fatalf("%s join: %v %s", owner, err, text)
+	}
+	var st queueStatus
+	if err := json.Unmarshal([]byte(text), &st); err != nil || !st.Queued {
+		t.Fatalf("%s not queued: %s", owner, text)
+	}
+	return st
+}
+
+// A waiter whose caller goes away while waiting leaves the queue and
+// holds nothing; the device goes to the next waiter.
+func TestReserveQueue_CancelWhileWaiting(t *testing.T) {
+	shortQueueTimes(t)
+	h, s := newHandlerWithReservations(t, nil, nil)
+	_, _ = s.Acquire("iPad", "holder", time.Hour, "")
+	w := joinQueue(t, h, "gone")
+	next := joinQueue(t, h, "next")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan string, 1)
+	go func() {
+		res, _ := h.handleReserveContext(ctx, map[string]any{"device": "iPad", "owner": "gone", "ticket": w.Ticket})
+		tc, _ := res.Content[0].(mcpgo.TextContent)
+		done <- tc.Text
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case text := <-done:
+		if !strings.Contains(text, "cancelled") {
+			t.Fatalf("cancelled waiter answered %s", text)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled waiter did not return")
+	}
+	if _, ok := h.resvQueue().Get(w.Ticket); ok {
+		t.Fatal("cancelled waiter still queued")
+	}
+	if err := s.Release("iPad", "holder"); err != nil {
+		t.Fatal(err)
+	}
+	text, isErr, _ := queueCall(h, "reserve", map[string]any{"device": "iPad", "owner": "next", "ticket": next.Ticket})
+	if isErr || !strings.Contains(text, `"owner": "next"`) {
+		t.Fatalf("next waiter not served: %s", text)
+	}
+}
+
+// Forced interleaving: the device is granted, then the caller goes away
+// before claiming it. It must not end up with a full lease: the claim is
+// given back and the next waiter is served.
+func TestReserveQueue_CancelBetweenGrantAndClaim(t *testing.T) {
+	shortQueueTimes(t)
+	h, s := newHandlerWithReservations(t, nil, nil)
+	_, _ = s.Acquire("iPad", "holder", time.Hour, "")
+	w := joinQueue(t, h, "gone")
+	next := joinQueue(t, h, "next")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var once sync.Once
+	queueBeforeClaim = func() { once.Do(cancel) }
+	t.Cleanup(func() { queueBeforeClaim = nil })
+
+	done := make(chan string, 1)
+	go func() {
+		res, _ := h.handleReserveContext(ctx, map[string]any{"device": "iPad", "owner": "gone", "ticket": w.Ticket, "ttl_seconds": 3600.0})
+		tc, _ := res.Content[0].(mcpgo.TextContent)
+		done <- tc.Text
+	}()
+	time.Sleep(50 * time.Millisecond)
+	if _, isErr, _ := queueCall(h, "release", map[string]any{"device": "iPad", "owner": "holder"}); isErr {
+		t.Fatal("holder release failed")
+	}
+	select {
+	case text := <-done:
+		if !strings.Contains(text, "cancelled") {
+			t.Fatalf("caller that went away got %s", text)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("caller did not return")
+	}
+	if r, ok := s.Get("iPad"); ok && r.Owner == "gone" {
+		t.Fatalf("a caller that went away holds the device until %v", r.ExpiresAt)
+	}
+	queueBeforeClaim = nil
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		text, isErr, _ := queueCall(h, "reserve", map[string]any{"device": "iPad", "owner": "next", "ticket": next.Ticket})
+		if !isErr && strings.Contains(text, `"owner": "next"`) {
+			break
+		}
+		if isErr || time.Now().After(deadline) {
+			t.Fatalf("next waiter not served: %s", text)
+		}
+	}
+}
+
+// Forced interleaving: the holder's lease ends and a poller asks before
+// the queue's grant has run. The store refuses the poller: the device is
+// promised to the waiter (or settling), never free to whoever is fastest.
+func TestReserveQueue_PollerCannotBeatTheGrant(t *testing.T) {
+	shortQueueTimes(t)
+	queueRecheck = time.Hour // no background serve
+	h, s := newHandlerWithReservations(t, nil, nil)
+	_, _ = s.Acquire("iPad", "holder", time.Hour, "")
+	joinQueue(t, h, "waiter")
+	if err := s.Release("iPad", "holder"); err != nil { // straight to the store: no serve yet
+		t.Fatal(err)
+	}
+	for _, owner := range []string{"poller", "pending:act-1", "pending:standing-scr"} {
+		if _, err := s.Acquire("iPad", owner, time.Minute, ""); !reservations.IsConflict(err) {
+			t.Fatalf("%s took the device ahead of the queue: %v", owner, err)
+		}
+	}
+	text, isErr, _ := queueCall(h, "reserve", map[string]any{"device": "iPad", "owner": "poller2"})
+	if !isErr {
+		t.Fatalf("plain reserve took the device ahead of the queue: %s", text)
+	}
+}
+
+// A ticket is bound to the request it was issued for.
+func TestReserveQueue_TicketCannotRetarget(t *testing.T) {
+	shortQueueTimes(t)
+	h, s := newHandlerWithReservations(t, nil, nil)
+	_, _ = s.Acquire("iPad", "holder", time.Hour, "")
+	_, _ = s.Acquire("Pixel", "holder", time.Hour, "")
+	w := joinQueue(t, h, "a")
+	text, isErr, _ := queueCall(h, "reserve", map[string]any{"device": "Pixel", "owner": "a", "ticket": w.Ticket})
+	if !isErr || !strings.Contains(text, "cannot be moved") {
+		t.Fatalf("ticket retargeted: %s", text)
+	}
+}
+
+// A selector waiter is never granted a personal device, even one that
+// became personal (inventory edited) after the waiter joined: eligibility
+// is checked again at grant. resolve never answers a selector with one.
+func TestReserveQueue_PersonalRecheckedAtGrant(t *testing.T) {
+	shortQueueTimes(t)
+	h, s := newHandlerWithReservations(t, nil, &stubAdapter{list: func() ([]device.Info, error) {
+		return []device.Info{{UUID: "LAB1", Platform: "android", Model: "SM-A235F"}}, nil
+	}})
+	invPath := filepath.Join(os.Getenv("HOME"), ".spyder", "inventory.json")
+	write := func(attrs string) {
+		inv := `[{"alias": "Lab", "platform": "android", "android_serial": "LAB1", "attrs": ` + attrs + `}]`
+		if err := os.WriteFile(invPath, []byte(inv), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{}`)
+	_, _ = s.Acquire("Lab", "holder", time.Hour, "")
+	text, isErr, _ := queueCall(h, "reserve", map[string]any{"selector": `{"platform":"android"}`, "owner": "w", "wait_seconds": 60.0})
+	if isErr || !strings.Contains(text, `"queued": true`) {
+		t.Fatalf("selector waiter not queued: %s", text)
+	}
+	time.Sleep(20 * time.Millisecond) // inventory mtime must move
+	write(`{"availability": "personal-daily"}`)
+	if err := s.Release("Lab", "holder"); err != nil {
+		t.Fatal(err)
+	}
+	// Wait out settling, then serve: a grant would happen now.
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		if r, ok := s.Get("Lab"); !ok || !r.IsSettling() {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("device never settled")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	h.serveQueue()
+	time.Sleep(50 * time.Millisecond)
+	if r, ok := s.Get("Lab"); ok && r.Owner == "w" {
+		t.Fatal("selector waiter granted a device that became personal")
+	}
+	if text, isErr, _ := queueCall(h, "resolve", map[string]any{"selector": `{"platform":"android"}`}); !isErr {
+		t.Fatalf("resolve answered a selector with a personal device: %s", text)
+	}
+	// Naming it is still allowed.
+	if text, isErr, _ := queueCall(h, "reserve", map[string]any{"device": "Lab", "owner": "me-by-name"}); isErr && !strings.Contains(text, "queue") {
+		t.Fatalf("named personal device refused: %s", text)
 	}
 }
