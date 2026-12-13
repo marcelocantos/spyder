@@ -111,7 +111,8 @@ func (h *Handler) SetPending(m *pending.Manager) { h.pending = m }
 // RunPending runs the pending-action jobs until ctx ends.
 func (h *Handler) RunPending(ctx context.Context) {
 	if h.pending != nil {
-		h.pending.Run(ctx)
+		// Pending actions reach a phone over verified Wi-Fi (🎯T322).
+		h.pending.Run(device.AllowWireless(ctx))
 	}
 }
 
@@ -286,7 +287,9 @@ func (r *actionRun) read(ctx context.Context, what string, ask func(ctx context.
 func (h *Handler) runAction(ctx context.Context, a pending.Action, args *actionRunArgs) (string, error) {
 	// Everything below is unattended: an adapter reached with this
 	// context refuses any device change made outside device.Mutate.
-	ctx = device.WithUnattended(ctx)
+	// A phone with no USB attachment is reached over a verified Wi-Fi
+	// attachment, every command guarded on the device (🎯T322).
+	ctx = device.AllowWireless(device.WithUnattended(ctx))
 	if strings.TrimSpace(a.Script) == "" {
 		// A notify-only action: the transition is the news (🎯T314).
 		return a.Device + " is " + pendingReadyWord(a) + ".", nil

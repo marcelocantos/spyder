@@ -419,6 +419,7 @@ func noteNoRoute(ctx context.Context, addr, device, endpoint string) string {
 // evidence is cleared, and the server is known to reach the LAN. Other
 // phones' evidence stands.
 func noteReachable(device, endpoint string) {
+	clearBlocked(device)
 	pid := cachedServerPID(DefaultAddr)
 	localNet.Lock()
 	stale := localNet.st.ReachedBy != pid

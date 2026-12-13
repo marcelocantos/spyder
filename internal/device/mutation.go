@@ -55,6 +55,24 @@ func Unattended(ctx context.Context) bool {
 	v, _ := ctx.Value(unattendedKey{}).(bool)
 	return v
 }
+
+type wirelessKey struct{}
+
+// AllowWireless lets unattended commands under ctx reach a device over a
+// verified Wi-Fi attachment when it has no USB attachment (🎯T322). Each
+// such command carries its own on-device identity guard (adbserver.Route).
+// Only pending actions and standing orders set it; other unattended work
+// (the lab power policy, idle halt) stays on USB.
+func AllowWireless(ctx context.Context) context.Context {
+	return context.WithValue(ctx, wirelessKey{}, true)
+}
+
+// WirelessAllowed reports AllowWireless.
+func WirelessAllowed(ctx context.Context) bool {
+	v, _ := ctx.Value(wirelessKey{}).(bool)
+	return v
+}
+
 func currentPolicy(ctx context.Context) *policy {
 	p, _ := ctx.Value(policyKey{}).(*policy)
 	return p

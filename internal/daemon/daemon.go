@@ -636,7 +636,7 @@ func openOrders(handler *spydermcp.Handler) {
 	// device only once it is authorised.
 	if pend, err := pending.Open(&pending.Args{
 		Path:      filepath.Join(paths.Base(), "pending.json"),
-		Wait:      notify.WaitDevice,
+		Wait:      notify.WaitReachable,
 		Ready:     device.Usable,
 		Reachable: device.Reachable,
 		Idle:      handler.PendingIdle,
@@ -653,7 +653,8 @@ func openOrders(handler *spydermcp.Handler) {
 	}
 	standingArgs := handler.StandingArgs()
 	standingArgs.Path = filepath.Join(paths.Base(), "orders.json")
-	standingArgs.Wait = notify.WaitDevice
+	standingArgs.Wait = notify.WaitReachable
+	standingArgs.Absent = adbserver.WirelessBlocker
 	standingArgs.Ready = device.Reachable
 	standingArgs.Connection = device.ConnectionID
 	if orders, err := standing.Open(&standingArgs); err != nil {

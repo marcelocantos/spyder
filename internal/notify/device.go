@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/marcelocantos/spyder/internal/adbserver"
 	"github.com/marcelocantos/spyder/internal/goios"
 )
 
@@ -224,5 +225,41 @@ func readADBEvents(reader io.Reader, emit func(Event)) error {
 			}
 		}
 		previous = current
+	}
+}
+
+// wirelessPoll is how often WaitReachable looks for a verified Wi-Fi
+// attachment. USB attachment still ends the wait at once.
+var wirelessPoll = 3 * time.Second
+
+// wirelessAttached is replaceable in tests.
+var wirelessAttached = func(ctx context.Context, id string) bool {
+	r := adbserver.UnattendedRoute(ctx, id)
+	return r.Attached && r.Wireless
+}
+
+// WaitReachable is WaitDevice for pending actions and standing orders
+// (🎯T322): an Android device also counts as connected while a Wi-Fi
+// attachment proves the identity enrolled over USB. Every command those
+// send over Wi-Fi carries its own on-device guard (adbserver.Route).
+func WaitReachable(ctx context.Context, platform, id string) error {
+	if platform != "android" {
+		return WaitDevice(ctx, platform, id)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	usb := make(chan error, 1)
+	go func() { usb <- WaitDevice(ctx, platform, id) }()
+	for {
+		if wirelessAttached(ctx, id) {
+			return nil
+		}
+		select {
+		case err := <-usb:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wirelessPoll):
+		}
 	}
 }

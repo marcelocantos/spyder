@@ -54,6 +54,15 @@ could mutate the device through verbs that are not re-checked at the
 moment they act (ensure_session, deploy_app, launch_player, taps and
 typing). Run a script yourself with app_exec.
 
+Connected means USB or Wi-Fi (🎯T322). An Android phone with no USB
+attachment is reached over a Wi-Fi adb attachment that proves the
+identity planted over USB when it was first plugged in; every command
+sent that way carries the check itself, run on the phone just before
+the command, so a recycled adb transport cannot carry it to another
+phone. USB is used whenever it is there. A phone that was never enrolled,
+or whose Wi-Fi attachment does not prove itself, waits, and a standing
+order says why.
+
 An action that waited for its owner to be away (--when idle) opens the
 app only if they still are, and the device says the launcher or the app
 itself is in front. That holds on every device, lab ones included.
