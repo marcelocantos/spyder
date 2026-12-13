@@ -628,12 +628,13 @@ func openOrders(handler *spydermcp.Handler) {
 	// The device wait is the notification one, which admits an Android
 	// device only once it is authorised.
 	if pend, err := pending.Open(&pending.Args{
-		Path:   filepath.Join(paths.Base(), "pending.json"),
-		Wait:   notify.WaitDevice,
-		Ready:  device.Usable,
-		Idle:   handler.PendingIdle,
-		Run:    handler.RunPendingAction,
-		Report: handler.ReportPendingAction,
+		Path:      filepath.Join(paths.Base(), "pending.json"),
+		Wait:      notify.WaitDevice,
+		Ready:     device.Usable,
+		Reachable: device.Reachable,
+		Idle:      handler.PendingIdle,
+		Run:       handler.RunPendingAction,
+		Report:    handler.ReportPendingAction,
 	}); err != nil {
 		slog.Error("pending actions unavailable", "error", err)
 	} else {
@@ -647,6 +648,7 @@ func openOrders(handler *spydermcp.Handler) {
 	standingArgs.Path = filepath.Join(paths.Base(), "orders.json")
 	standingArgs.Wait = notify.WaitDevice
 	standingArgs.Ready = device.Reachable
+	standingArgs.Connection = device.ConnectionID
 	if orders, err := standing.Open(&standingArgs); err != nil {
 		slog.Error("standing orders unavailable", "error", err)
 	} else {

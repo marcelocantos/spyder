@@ -23,6 +23,7 @@ import (
 	"time"
 
 	goios_ios "github.com/danielpaulus/go-ios/ios"
+	"github.com/danielpaulus/go-ios/ios/afc"
 	"github.com/danielpaulus/go-ios/ios/appservice"
 	"github.com/danielpaulus/go-ios/ios/crashreport"
 	"github.com/danielpaulus/go-ios/ios/diagnostics"
@@ -228,15 +229,7 @@ func NewIOSAdapter() *IOSAdapter {
 		),
 		asPool: goios.NewServicePool(
 			resolver,
-			func(dev goios_ios.DeviceEntry) (*appservice.Connection, error) {
-				c, err := appservice.New(dev)
-				// A device without its developer disk image mounted resets
-				// app-service connects; mount it and retry once (🎯T191).
-				if isDDIUnavailable(err) && ddi.heal(dev.Properties.SerialNumber) {
-					c, err = appservice.New(dev)
-				}
-				return c, err
-			},
+			appservice.New,
 			func(c *appservice.Connection) error {
 				return c.Close()
 			},
@@ -1108,7 +1101,7 @@ func (a *IOSAdapter) ListAppsContext(ctx context.Context, id string) ([]AppInfo,
 	if id == "" {
 		return nil, errors.New("device identifier is empty")
 	}
-	lease, err := a.ipPool.AcquireLease(ctx, id)
+	lease, err := openService(ctx, ctx, a.ipPool, id)
 	if err != nil {
 		if ctx.Err() == nil {
 			a.goios.InvalidateSession(id)
@@ -1184,7 +1177,25 @@ func (a *IOSAdapter) LaunchApp(id, bundleID string, env map[string]string) error
 
 // LaunchAppContext is LaunchApp that ends with ctx.
 func (a *IOSAdapter) LaunchAppContext(ctx context.Context, id, bundleID string, env map[string]string) error {
-	return Mutate(ctx, "launch", nil, func(ctx context.Context) (Staged, error) { return a.StageLaunch(ctx, id, bundleID, env) })
+	return Mutate(ctx, id, "launch", nil, func(ctx context.Context) (Staged, error) { return a.StageLaunch(ctx, id, bundleID, env) })
+}
+
+// DDI recovery may mount an image. No unattended service open
+// (including a PID read) can request that side effect.
+// A service open can outlive its timeout only while holding a bounded
+// slot. No successful late lease can reach the RPC that requested it.
+func openService[T any](open, lifetime context.Context, pool *goios.ServicePool[T], id string) (*goios.ServiceLease[T], error) {
+	return bounded(open, func() (*goios.ServiceLease[T], error) {
+		return pool.AcquireLease(lifetime, id)
+	}, func(l *goios.ServiceLease[T]) { l.Release() })
+}
+
+func (a *IOSAdapter) appserviceLease(open, ctx context.Context, id string) (*goios.ServiceLease[*appservice.Connection], error) {
+	lease, err := openService(open, ctx, a.asPool, id)
+	if err != nil && !Unattended(ctx) && open.Err() == nil && ctx.Err() == nil && a.ddi != nil && isDDIUnavailable(err) && a.ddi.heal(id) {
+		return openService(open, ctx, a.asPool, id)
+	}
+	return lease, err
 }
 
 // StageLaunch is a launch's preparation, for Mutate, under ctx and
@@ -1203,8 +1214,8 @@ func (a *IOSAdapter) StageLaunch(ctx context.Context, id, bundleID string, env m
 	}
 	octx, cancel := context.WithTimeout(ctx, iosServiceOpen)
 	defer cancel()
-	if _, err := bounded(octx, func() (struct{}, error) { return struct{}{}, a.writeAppStreamConfig(octx, id, bundleID, env) }, nil); err != nil {
-		if octx.Err() != nil {
+	if err := a.writeAppStreamConfig(octx, id, bundleID, env); err != nil {
+		if octx.Err() != nil || Unattended(ctx) {
 			return Staged{}, fmt.Errorf("launch %s on %s: writing its stream config: %w", bundleID, id, err)
 		}
 		// Non-fatal: argv/env may still work (simulator, some OS versions).
@@ -1233,17 +1244,22 @@ func (a *IOSAdapter) StageLaunch(ctx context.Context, id, bundleID string, env m
 		}, func(p *instruments.ProcessControl) { p.Close() })
 		if err != nil {
 			if octx.Err() == nil {
-				a.goios.Invalidate(id)
+				a.goios.InvalidateSession(id)
 			}
 			return Staged{}, wrapMissingDDI(fmt.Errorf("launch %s on %s: instruments.ProcessControl: %w", bundleID, id, err))
 		}
+		closePC := sync.OnceFunc(func() { pc.Close() })
 		return Staged{
-			Cleanup: func() { pc.Close() },
-			Commit: func(ctx context.Context) error {
-				if err := CheckStage(ctx, "launch"); err != nil {
+			cleanup: closePC,
+			commit: func(ctx context.Context) error {
+				stop := context.AfterFunc(ctx, closePC)
+				defer stop()
+				c := command{ctx, id, "launch", "launch"}
+				p, err := c.authorize()
+				if err != nil {
 					return err
 				}
-				if _, err := pc.LaunchAppWithArgs(bundleID, args, envArg, nil); err != nil {
+				if err := c.launchDTX(p, pc, bundleID, args, envArg); err != nil {
 					if notInstalled(err) {
 						return fmt.Errorf("app not installed: %s", bundleID)
 					}
@@ -1253,42 +1269,45 @@ func (a *IOSAdapter) StageLaunch(ctx context.Context, id, bundleID string, env m
 			},
 		}, nil
 	}
-	type lease struct {
-		conn    *appservice.Connection
-		release func()
-	}
-	l, err := bounded(octx, func() (lease, error) {
-		c, release, err := a.asPool.Acquire(id)
-		return lease{c, release}, err
-	}, func(l lease) { l.release() })
+
+	// The open deadline ends on return from preparation. The lease must
+	// instead live until the action is cancelled or cleanup releases it.
+	leaseCtx, endLease := context.WithCancel(ctx)
+	l, err := a.appserviceLease(octx, leaseCtx, id)
 	if err != nil {
-		if octx.Err() == nil {
-			a.goios.Invalidate(id)
-		}
+		endLease()
 		return Staged{}, fmt.Errorf("appservice on %s: %w", id, err)
 	}
 	return Staged{
-		Cleanup: l.release,
-		Commit: func(ctx context.Context) error {
-			if err := CheckStage(ctx, "launch"); err != nil {
-				return err
+		cleanup: func() { l.Release(); endLease() },
+		commit: func(ctx context.Context) error {
+			var err error
+			if Unattended(ctx) || ctx.Done() != nil {
+				_, err = launchAppserviceContext(ctx, id, l.Conn, bundleID, args, envArg, appserviceLaunchRetryDelays)
+			} else {
+				_, err = launchViaAppservice(l.Conn, bundleID, args, envArg)
 			}
-			if _, err := launchViaAppservice(l.conn, bundleID, args, envArg); err != nil {
-				if notInstalled(err) {
-					return fmt.Errorf("app not installed: %s", bundleID)
-				}
-				// A CoreDevice-level rejection arrived over a healthy
-				// connection; only transport failures warrant dropping the
-				// pooled connection.
-				var cde *appservice.CoreDeviceError
-				if !errors.As(err, &cde) {
-					a.asPool.Invalidate(id)
-				}
-				return fmt.Errorf("launch %s on %s: %w", bundleID, id, err)
+			if err == nil {
+				return nil
 			}
-			return nil
+			if notInstalled(err) {
+				return fmt.Errorf("app not installed: %s", bundleID)
+			}
+			var cde *appservice.CoreDeviceError
+			if !errors.As(err, &cde) {
+				l.Invalidate()
+			}
+			return fmt.Errorf("launch %s on %s: %w", bundleID, id, err)
 		},
 	}, nil
+}
+
+func (c *command) launchDTX(p *permit, pc *instruments.ProcessControl, bundle string, args []any, env map[string]any) error {
+	if err := c.consume(p); err != nil {
+		return err
+	}
+	_, err := pc.LaunchAppWithArgs(bundle, args, env, nil)
+	return err
 }
 
 // launchArgsFromEnv maps known address keys into process argv. Sandboxed
@@ -1341,41 +1360,85 @@ func (a *IOSAdapter) writeAppStreamConfig(ctx context.Context, id, bundleID stri
 	if addr == "" && name == "" && spyderEnv == "" {
 		return nil
 	}
-	dev, err := a.goios.Session(id)
+	dev, err := a.goios.SessionContext(ctx, id)
 	if err != nil {
 		return fmt.Errorf("session: %w", err)
 	}
-	afcClient, err := house_arrest.New(dev, bundleID)
+	client, err := bounded(ctx, func() (*afc.Client, error) { return house_arrest.New(dev, bundleID) }, func(c *afc.Client) { _ = c.Close() })
 	if err != nil {
 		return fmt.Errorf("house_arrest: %w", err)
 	}
-	defer afcClient.Close()
+	closeClient := sync.OnceFunc(func() { _ = client.Close() })
+	defer closeClient()
+	stop := context.AfterFunc(ctx, closeClient)
+	defer stop()
 
-	// Ensure Documents exists (first launch of a fresh install may not
-	// have created it yet; MkDir is idempotent enough for our purposes).
-	_ = afcClient.MkDir("Documents")
-
-	if addr != "" {
-		if err := afcClient.WriteToFile(strings.NewReader(addr+"\n"), "Documents/stream_addr"); err != nil {
-			return fmt.Errorf("write Documents/stream_addr: %w", err)
+	if _, err := client.Stat("Documents"); err != nil {
+		c := command{ctx, id, "launch", "create Documents"}
+		p, err := c.authorize()
+		if err != nil {
+			return err
 		}
-		slog.Info("wrote app Documents/stream_addr",
-			"device", id, "bundle", bundleID, "addr", addr)
+		if err := c.mkdir(p, client); err != nil {
+			return err
+		}
 	}
-	if name != "" {
-		if err := afcClient.WriteToFile(strings.NewReader(name+"\n"), "Documents/server_name"); err != nil {
-			return fmt.Errorf("write Documents/server_name: %w", err)
+	for _, file := range []struct{ path, data string }{
+		{"Documents/stream_addr", addr}, {"Documents/server_name", name}, {"Documents/spyder_env", spyderEnv},
+	} {
+		if file.data == "" {
+			continue
 		}
-		slog.Info("wrote app Documents/server_name",
-			"device", id, "bundle", bundleID, "name", name)
-	}
-	if spyderEnv != "" {
-		if err := afcClient.WriteToFile(strings.NewReader(spyderEnv), "Documents/spyder_env"); err != nil {
-			return fmt.Errorf("write Documents/spyder_env: %w", err)
+		data := []byte(strings.TrimSuffix(file.data, "\n") + "\n")
+		if err := writeConfigFile(ctx, id, client, file.path, data); err != nil {
+			return fmt.Errorf("write %s: %w", file.path, err)
 		}
-		slog.Info("wrote app Documents/spyder_env", "device", id, "bundle", bundleID)
 	}
 	return nil
+}
+
+func (c *command) mkdir(p *permit, client *afc.Client) error {
+	if err := c.consume(p); err != nil {
+		return err
+	}
+	return client.MkDir("Documents")
+}
+
+// AFC's WriteToFile combines Stat, a destructive open and a write.
+// Ask separately at the two destructive boundaries.
+func writeConfigFile(ctx context.Context, id string, client *afc.Client, path string, data []byte) error {
+	open := command{ctx, id, "launch", "open " + path}
+	p, err := open.authorize()
+	if err != nil {
+		return err
+	}
+	f, err := open.openConfig(p, client, path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	write := command{ctx, id, "launch", "write " + path}
+	p, err = write.authorize()
+	if err != nil {
+		return err
+	}
+	return write.writeConfig(p, f, data)
+}
+func (c *command) openConfig(p *permit, client *afc.Client, path string) (*afc.File, error) {
+	if err := c.consume(p); err != nil {
+		return nil, err
+	}
+	return client.Open(path, afc.WRITE_ONLY_CREATE_TRUNC)
+}
+func (c *command) writeConfig(p *permit, f *afc.File, data []byte) error {
+	if err := c.consume(p); err != nil {
+		return err
+	}
+	n, err := f.Write(data)
+	if err == nil && n != len(data) {
+		return io.ErrShortWrite
+	}
+	return err
 }
 
 // spyderEnvFile renders env's SPYDER_* entries (launch_player touch_probe /
@@ -1444,13 +1507,47 @@ func isTransientAppserviceLaunchError(err error) bool {
 }
 
 func launchViaAppserviceRetry(conn appserviceLaunchConn, bundleID string, args []interface{}, env map[string]interface{}, delays []time.Duration, sleep func(time.Duration)) (int, error) {
-	pid, err := conn.LaunchApp(bundleID, args, env, nil, appserviceTerminateExisting)
+	attempt := func() (int, error) {
+		c := command{ctx: context.Background(), action: "launch", operation: "launch"}
+		p, err := c.authorize()
+		if err != nil {
+			return 0, err
+		}
+		return c.launch(p, conn, bundleID, args, env)
+	}
+	pid, err := attempt()
 	for i := 0; err != nil && isTransientAppserviceLaunchError(err) && i < len(delays); i++ {
 		slog.Info("iOS launch rejected as transient; retrying", "bundle_id", bundleID, "attempt", i+2, "delay", delays[i], "error", err)
 		sleep(delays[i])
-		pid, err = conn.LaunchApp(bundleID, args, env, nil, appserviceTerminateExisting)
+		pid, err = attempt()
 	}
 	return pid, err
+}
+
+// Every retry is a new submission. Backoff holds no authority.
+func launchAppserviceContext(ctx context.Context, id string, conn appserviceLaunchConn, bundle string, args []any, env map[string]any, delays []time.Duration) (int, error) {
+	for attempt := 0; ; attempt++ {
+		c := command{ctx, id, "launch", "launch"}
+		p, err := c.authorize()
+		if err != nil {
+			return 0, err
+		}
+		pid, err := c.launch(p, conn, bundle, args, env)
+		if !isTransientAppserviceLaunchError(err) || attempt >= len(delays) {
+			return pid, err
+		}
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(delays[attempt]):
+		}
+	}
+}
+func (c *command) launch(p *permit, conn appserviceLaunchConn, bundle string, args []any, env map[string]any) (int, error) {
+	if err := c.consume(p); err != nil {
+		return 0, err
+	}
+	return conn.LaunchApp(bundle, args, env, nil, appserviceTerminateExisting)
 }
 
 // wrapMissingDDI adds a helpful hint to errors that look like the
@@ -1494,6 +1591,9 @@ func (a *IOSAdapter) TerminateAppContext(ctx context.Context, id, bundleID strin
 		return err
 	}
 	if a.pidProbe != nil && a.pidProbe.Kill != nil {
+		if err := checkAdapterCommand(ctx, id, "terminate"); err != nil {
+			return err
+		}
 		return a.pidProbe.Kill(id, bundleID, pid)
 	}
 	if err := ctx.Err(); err != nil {
@@ -1511,18 +1611,23 @@ func (a *IOSAdapter) TerminateAppContext(ctx context.Context, id, bundleID strin
 		if err != nil {
 			return fmt.Errorf("terminate %s on %s: %w", bundleID, id, err)
 		}
-		pc, err := instruments.NewProcessControl(dev)
+		pc, err := bounded(ctx, func() (*instruments.ProcessControl, error) { return instruments.NewProcessControl(dev) }, func(pc *instruments.ProcessControl) { pc.Close() })
 		if err != nil {
 			if ctx.Err() == nil {
 				a.goios.InvalidateSession(id)
 			}
 			return wrapMissingDDI(fmt.Errorf("terminate %s on %s: instruments.ProcessControl: %w", bundleID, id, err))
 		}
-		defer pc.Close()
-		if err := CheckStage(ctx, "terminate"); err != nil {
+		closePC := sync.OnceFunc(func() { pc.Close() })
+		defer closePC()
+		stop := context.AfterFunc(ctx, closePC)
+		defer stop()
+		c := command{ctx, id, "terminate", "instruments terminate"}
+		p, err := c.authorize()
+		if err != nil {
 			return err
 		}
-		if err := pc.KillProcess(uint64(pid)); err != nil {
+		if err := c.killDTX(p, pc, pid); err != nil {
 			return fmt.Errorf("terminate %s (pid %d) on %s: %w", bundleID, pid, id, err)
 		}
 		return nil
@@ -1533,15 +1638,27 @@ func (a *IOSAdapter) TerminateAppContext(ctx context.Context, id, bundleID strin
 	// are a separate OS/actor question, not prevented by this preference.
 	if _, lookErr := exec.LookPath("xcrun"); lookErr == nil {
 		ended := goios.LifecyclePhase(ctx, "terminate.coredevice", "device_id", id)
-		_, stderr, termErr := runDevicectlContext(ctx, "device", "process", "terminate",
-			"--device", id, "--pid", fmt.Sprintf("%d", pid))
+		c := command{ctx, id, "terminate", "devicectl terminate"}
+		p, err := c.authorize()
+		if err != nil {
+			ended(err)
+			return err
+		}
+		_, stderr, termErr := c.terminate(p, pid)
 		ended(termErr)
 		if termErr == nil {
 			slog.Info("iOS app terminated gracefully", "device", id, "bundle_id", bundleID, "pid", pid)
 			return nil
 		}
-		if _, pidErr := a.AppPIDContext(ctx, id, bundleID); pidErr != nil && strings.HasPrefix(pidErr.Error(), "app not running") {
-			return nil
+		current, pidErr := a.AppPIDContext(ctx, id, bundleID)
+		if pidErr != nil {
+			if strings.HasPrefix(pidErr.Error(), "app not running") {
+				return nil
+			}
+			return pidErr
+		}
+		if current != pid {
+			return fmt.Errorf("refusing fallback termination: %s changed PID", bundleID)
 		}
 		slog.Warn("iOS graceful termination failed; falling back to go-ios SIGKILL",
 			"device", id, "bundle_id", bundleID, "pid", pid,
@@ -1550,7 +1667,7 @@ func (a *IOSAdapter) TerminateAppContext(ctx context.Context, id, bundleID strin
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	lease, err := a.asPool.AcquireLease(ctx, id)
+	lease, err := a.appserviceLease(ctx, ctx, id)
 	if err != nil {
 		if ctx.Err() == nil {
 			a.goios.InvalidateSession(id)
@@ -1558,11 +1675,14 @@ func (a *IOSAdapter) TerminateAppContext(ctx context.Context, id, bundleID strin
 		return fmt.Errorf("appservice on %s: %w", id, err)
 	}
 	defer lease.Release()
-	if err := CheckStage(ctx, "terminate"); err != nil {
+	ended := goios.LifecyclePhase(ctx, "terminate.kill_process", "device_id", id)
+	c := command{ctx, id, "terminate", "appservice terminate"}
+	p, err := c.authorize()
+	if err != nil {
+		ended(err)
 		return err
 	}
-	ended := goios.LifecyclePhase(ctx, "terminate.kill_process", "device_id", id)
-	err = lease.Conn.KillProcess(pid)
+	err = c.kill(p, lease.Conn, pid)
 	ended(err)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -1574,6 +1694,25 @@ func (a *IOSAdapter) TerminateAppContext(ctx context.Context, id, bundleID strin
 		return fmt.Errorf("terminate %s (pid %d) on %s: %w", bundleID, pid, id, err)
 	}
 	return nil
+}
+
+func (c *command) killDTX(p *permit, pc *instruments.ProcessControl, pid int) error {
+	if err := c.consume(p); err != nil {
+		return err
+	}
+	return pc.KillProcess(uint64(pid))
+}
+func (c *command) kill(p *permit, conn *appservice.Connection, pid int) error {
+	if err := c.consume(p); err != nil {
+		return err
+	}
+	return conn.KillProcess(pid)
+}
+func (c *command) terminate(p *permit, pid int) ([]byte, []byte, error) {
+	if err := c.consume(p); err != nil {
+		return nil, nil, err
+	}
+	return runDevicectlContext(c.ctx, "device", "process", "terminate", "--device", c.id, "--pid", fmt.Sprintf("%d", pid))
 }
 
 // AppPID returns the pid of a running app by bundle id. Implemented
@@ -1680,7 +1819,7 @@ func (a *IOSAdapter) AppPIDContext(ctx context.Context, id, bundleID string) (in
 		return 0, fmt.Errorf("app not running: %s", bundleID)
 	}
 	acquire := func(ctx context.Context, id string) (IOSProcessListConn, func(), func(), error) {
-		lease, err := a.asPool.AcquireLease(ctx, id)
+		lease, err := a.appserviceLease(ctx, ctx, id)
 		if err != nil {
 			a.goios.InvalidateSession(id)
 			return nil, func() {}, func() {}, err
@@ -1810,7 +1949,7 @@ func (a *IOSAdapter) installedAppFolder(id, bundleID string) (string, error) {
 }
 
 func (a *IOSAdapter) installedAppFolderContext(ctx context.Context, id, bundleID string) (string, error) {
-	lease, err := a.ipPool.AcquireLease(ctx, id)
+	lease, err := openService(ctx, ctx, a.ipPool, id)
 	if err != nil {
 		return "", fmt.Errorf("installation_proxy: %w", err)
 	}
@@ -1989,11 +2128,8 @@ func (a *IOSAdapter) Rotate(id, orientation string) error {
 	if !ok {
 		return fmt.Errorf("unsupported orientation %q; valid values: portrait, landscape-left, landscape-right, portrait-upside-down", orientation)
 	}
-	_, stderr, err := runCapture("xcrun", "simctl", "io", id, "rotate", arg)
-	if err != nil {
-		return fmt.Errorf("simctl rotate: %v\n%s", err, truncate(string(stderr), 240))
-	}
-	return nil
+	_, err := simChange(context.Background(), nil, "io", id, "rotate", arg)
+	return err
 }
 
 // StartRecording is not supported on iOS physical devices. Use an iOS
@@ -2022,7 +2158,7 @@ func (a *IOSAdapter) InstallApp(id, path string) error {
 // closes the transfer connection, which fails the transfer before the
 // device commits the new app.
 func (a *IOSAdapter) InstallAppContext(ctx context.Context, id, path string) error {
-	return Mutate(ctx, "install", nil, func(ctx context.Context) (Staged, error) { return a.StageInstall(ctx, id, path) })
+	return Mutate(ctx, id, "install", nil, func(ctx context.Context) (Staged, error) { return a.StageInstall(ctx, id, path) })
 }
 
 // iosServiceOpen bounds opening one device service (the session and the
@@ -2051,19 +2187,22 @@ func (a *IOSAdapter) StageInstall(ctx context.Context, id, path string) (Staged,
 	}, func(c *zipconduit.Connection) { _ = c.Close() })
 	if err != nil {
 		if octx.Err() == nil {
-			a.goios.Invalidate(id)
+			a.goios.InvalidateSession(id)
 		}
 		return Staged{}, fmt.Errorf("zipconduit on %s: %w", id, err)
 	}
+	closeConn := sync.OnceFunc(func() { _ = conn.Close() })
 	return Staged{
-		Cleanup: func() { _ = conn.Close() },
-		Commit: func(ctx context.Context) error {
-			if err := CheckStage(ctx, "install"); err != nil {
+		cleanup: closeConn,
+		commit: func(ctx context.Context) error {
+			stop := context.AfterFunc(ctx, closeConn)
+			defer stop()
+			c := command{ctx, id, "install", "install"}
+			p, err := c.authorize()
+			if err != nil {
 				return err
 			}
-			stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-			defer stop()
-			if err := conn.SendFile(path); err != nil {
+			if err := c.install(p, conn, path); err != nil {
 				if ctx.Err() != nil {
 					return fmt.Errorf("install cancelled: %w", ctx.Err())
 				}
@@ -2072,6 +2211,13 @@ func (a *IOSAdapter) StageInstall(ctx context.Context, id, path string) (Staged,
 			return nil
 		},
 	}, nil
+}
+
+func (c *command) install(p *permit, conn *zipconduit.Connection, path string) error {
+	if err := c.consume(p); err != nil {
+		return err
+	}
+	return conn.SendFile(path)
 }
 
 // UninstallApp removes an app by bundle identifier via go-ios's
@@ -2086,14 +2232,23 @@ func (a *IOSAdapter) UninstallApp(id, bundleID string) error {
 		return fmt.Errorf("installation_proxy on %s: %w", id, err)
 	}
 	defer release()
-	if err := CheckStage(context.Background(), "uninstall"); err != nil {
+	c := command{context.Background(), id, "uninstall", "uninstall"}
+	p, err := c.authorize()
+	if err != nil {
 		return err
 	}
-	if err := conn.Uninstall(bundleID); err != nil {
+	if err := c.uninstall(p, conn, bundleID); err != nil {
 		a.ipPool.Invalidate(id)
 		return fmt.Errorf("uninstall %s on %s: %w", bundleID, id, err)
 	}
 	return nil
+}
+
+func (c *command) uninstall(p *permit, conn *installationproxy.Connection, bundle string) error {
+	if err := c.consume(p); err != nil {
+		return err
+	}
+	return conn.Uninstall(bundle)
 }
 
 // ApplyNetwork is not yet implemented for iOS.

@@ -337,7 +337,7 @@ func (a *AndroidAdapter) LaunchApp(id, bundleID string, env map[string]string) e
 
 // LaunchAppContext is LaunchApp that ends with ctx.
 func (a *AndroidAdapter) LaunchAppContext(ctx context.Context, id, bundleID string, env map[string]string) error {
-	return Mutate(ctx, "launch", nil, func(ctx context.Context) (Staged, error) { return a.StageLaunch(ctx, id, bundleID, env) })
+	return Mutate(ctx, id, "launch", nil, func(ctx context.Context) (Staged, error) { return a.StageLaunch(ctx, id, bundleID, env) })
 }
 
 // StageLaunch is a launch's preparation, for Mutate: it resolves the
@@ -346,6 +346,9 @@ func (a *AndroidAdapter) LaunchAppContext(ctx context.Context, id, bundleID stri
 func (a *AndroidAdapter) StageLaunch(ctx context.Context, id, bundleID string, env map[string]string) (Staged, error) {
 	if id == "" || bundleID == "" {
 		return Staged{}, errors.New("device id and bundle_id are required")
+	}
+	if Unattended(ctx) && !validPackageName(bundleID) {
+		return Staged{}, errors.New("invalid Android package")
 	}
 	if err := CheckStage(ctx, "launch preparation"); err != nil {
 		return Staged{}, err
@@ -371,7 +374,7 @@ func (a *AndroidAdapter) StageLaunch(ctx context.Context, id, bundleID string, e
 			args = append(args, "--es", k, v)
 		}
 	}
-	return Staged{Commit: func(ctx context.Context) error {
+	return Staged{commit: func(ctx context.Context) error {
 		out, stderr, err := mutatingAdb(ctx, "launch", args...)
 		combined := string(stderr) + " " + string(out)
 		if isAndroidDeviceNotConnected(combined) {
@@ -394,7 +397,7 @@ func (a *AndroidAdapter) StageLaunch(ctx context.Context, id, bundleID string, e
 // androidLauncherComponent returns "package/activity" for the package's
 // MAIN/LAUNCHER activity via `cmd package resolve-activity --brief`.
 func androidLauncherComponent(ctx context.Context, id, bundleID string) (string, error) {
-	out, stderr, err := androidAdb(ctx,
+	out, stderr, err := adbProbe(ctx,
 		"-s", id, "shell", "cmd", "package", "resolve-activity", "--brief",
 		"-a", "android.intent.action.MAIN",
 		"-c", "android.intent.category.LAUNCHER",
@@ -748,7 +751,7 @@ func (a *AndroidAdapter) StartRecording(id, dest string) (func() error, int, err
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
-	if err := cmd.Start(); err != nil {
+	if err := startRecordingCommand(id, cmd); err != nil {
 		return nil, 0, fmt.Errorf("adb screenrecord: %w", err)
 	}
 
@@ -757,7 +760,7 @@ func (a *AndroidAdapter) StartRecording(id, dest string) (func() error, int, err
 		// SIGINT the local adb shell; it propagates to screenrecord on device.
 		if sigErr := cmd.Process.Signal(syscall.SIGINT); sigErr != nil && !errors.Is(sigErr, os.ErrProcessDone) {
 			// Fall back to killing screenrecord on device via adb killall.
-			_, _, _ = androidAdbBG("-s", id, "shell", "killall", "-SIGINT", "screenrecord")
+			_, _, _ = mutatingAdb(context.Background(), "stop recording", "-s", id, "shell", "killall", "-SIGINT", "screenrecord")
 		}
 		// Wait for the local adb shell to exit.
 		done := make(chan error, 1)
@@ -793,7 +796,7 @@ func (a *AndroidAdapter) StopRecording(id string, pid int) error {
 		return fmt.Errorf("adb StopRecording: find process %d: %w", pid, err)
 	}
 	if sigErr := proc.Signal(syscall.SIGINT); sigErr != nil && !errors.Is(sigErr, os.ErrProcessDone) {
-		_, _, _ = androidAdbBG("-s", id, "shell", "killall", "-SIGINT", "screenrecord")
+		_, _, _ = mutatingAdb(context.Background(), "stop recording", "-s", id, "shell", "killall", "-SIGINT", "screenrecord")
 	}
 	return nil
 }
@@ -813,7 +816,7 @@ func (a *AndroidAdapter) InstallApp(id, path string) error {
 // kills adb, which abandons the install session, so the app on the
 // device is either the old one or the new one, never a mix.
 func (a *AndroidAdapter) InstallAppContext(ctx context.Context, id, path string) error {
-	return Mutate(ctx, "install", nil, func(ctx context.Context) (Staged, error) { return a.StageInstall(ctx, id, path) })
+	return Mutate(ctx, id, "install", nil, func(ctx context.Context) (Staged, error) { return a.StageInstall(ctx, id, path) })
 }
 
 // StageInstall is an install's preparation, for Mutate: the settings
@@ -830,11 +833,14 @@ func (a *AndroidAdapter) StageInstall(ctx context.Context, id, path string) (Sta
 	if err := CheckStage(ctx, "install preparation"); err != nil {
 		return Staged{}, err
 	}
-	suppressPlayProtectPrompts(ctx, id)
+	// Unattended installs never change device-wide package verification.
+	if !Unattended(ctx) {
+		suppressPlayProtectPrompts(ctx, id)
+	}
 	if err := ctx.Err(); err != nil {
 		return Staged{}, fmt.Errorf("install cancelled while the device was being prepared: %w", err)
 	}
-	return Staged{Commit: func(ctx context.Context) error { return a.submitInstall(ctx, id, path) }}, nil
+	return Staged{commit: func(ctx context.Context) error { return a.submitInstall(ctx, id, path) }}, nil
 }
 
 // submitInstall is the install and only the install.
@@ -912,7 +918,7 @@ func (a *AndroidAdapter) AppPIDContext(ctx context.Context, id, bundleID string)
 	if _, err := exec.LookPath("adb"); err != nil {
 		return 0, fmt.Errorf("adb not found in PATH: %w", err)
 	}
-	out, stderr, err := androidAdb(ctx, "-s", id, "shell", "pidof", bundleID)
+	out, stderr, err := adbProbe(ctx, "-s", id, "shell", "pidof", bundleID)
 	if isAndroidDeviceNotConnected(string(stderr)) {
 		return 0, fmt.Errorf("device not connected: %s", id)
 	}
@@ -1265,4 +1271,18 @@ func (a *AndroidAdapter) ScreenshotContext(ctx context.Context, id string) ([]by
 	// one; see ScreenshotDisplay (🎯T296).
 	res, err := a.ScreenshotDisplay(ctx, id, "")
 	return res.PNG, err
+}
+
+// SetAndroidWiFi is the interactive reconnect tool's one write. Its
+// enable and disable submissions each require a live context.
+func SetAndroidWiFi(ctx context.Context, id string, enable bool) error {
+	op := "svc wifi disable"
+	if enable {
+		op = "svc wifi enable"
+	}
+	_, stderr, err := mutatingAdb(ctx, op, "-s", id, "shell", op)
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(stderr)))
+	}
+	return nil
 }

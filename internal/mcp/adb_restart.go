@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/adbserver"
+	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/notify"
 )
 
@@ -58,10 +59,29 @@ func (h *Handler) restoreReverses(ev adbserver.Event, pending []adbReverse) {
 	var failed []string
 	restored := 0
 	deadline := time.Now().Add(reverseRestoreWait)
+nextMapping:
 	for _, r := range pending {
 		var err error
 		for {
-			if err = reverseAppChannel(context.Background(), r.deviceID, r.port); err == nil || time.Now().After(deadline) {
+			// A listener may have been unwound since the restart. Hold
+			// its registration through one send so cleanup always wins.
+			h.reverseMu.Lock()
+			if !h.reverses[r] {
+				h.reverseMu.Unlock()
+				continue nextMapping
+			}
+			ctx, cancel := context.WithDeadline(context.Background(), deadline)
+			err = device.Mutate(device.WithUnattended(ctx), r.deviceID, "launch", func(ctx context.Context) error {
+				if !h.reverses[r] || device.Operation(ctx) != "port reverse" {
+					return device.ErrOutsideStage
+				}
+				return ctx.Err()
+			}, func(ctx context.Context) (device.Staged, error) {
+				return device.Staged{}, reverseAppChannel(ctx, r.deviceID, r.port)
+			})
+			cancel()
+			h.reverseMu.Unlock()
+			if err == nil || time.Now().After(deadline) {
 				break
 			}
 			time.Sleep(time.Second)

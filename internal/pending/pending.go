@@ -25,6 +25,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/marcelocantos/spyder/internal/inventory"
 )
 
 const (
@@ -167,6 +169,8 @@ type Args struct {
 	// why. An error means the device could not be asked; the job goes
 	// back to waiting for it to connect.
 	Ready func(ctx context.Context, platform, id string) (ok bool, reason string, err error)
+	// Reachable permits an idle Android install behind a secure lock.
+	Reachable func(ctx context.Context, platform, id string) (ok bool, reason string, err error)
 	// Idle reports whether the owner is away from a usable device, and if
 	// not, why. Used by when=idle; nil means always idle.
 	Idle func(ctx context.Context, a Action) (ok bool, reason string, err error)
@@ -247,6 +251,9 @@ func (m *Manager) Add(req Request) (Action, error) {
 	}
 	if req.Platform != "ios" && req.Platform != "android" {
 		return Action{}, errors.New("platform must be ios or android")
+	}
+	if req.Platform == "android" && !inventory.StableAndroidID(req.DeviceID) {
+		return Action{}, errors.New("a wireless adb endpoint is not a stable hardware id")
 	}
 	switch req.When {
 	case "":
@@ -436,6 +443,10 @@ func (m *Manager) job(ctx, daemon context.Context, id string) {
 	if !ok || !r.Active() {
 		return
 	}
+	if r.Platform == "android" && !inventory.StableAndroidID(r.DeviceID) {
+		m.finish(daemon, id, StateFailed, "", "refused: a wireless adb endpoint is not a stable hardware id")
+		return
+	}
 	expire := func(detail string) {
 		why := "did not connect"
 		switch r.When {
@@ -572,7 +583,11 @@ func (m *Manager) backToWaiting(id, reason string) bool {
 // be asked (it went away) or ctx ends.
 func (m *Manager) awaitReady(ctx context.Context, id string, r record) error {
 	for {
-		ok, reason, err := m.args.Ready(ctx, r.Platform, r.DeviceID)
+		probe := m.args.Ready
+		if r.When == WhenIdle && r.Params["install"] != "" && m.args.Reachable != nil {
+			probe = m.args.Reachable
+		}
+		ok, reason, err := probe(ctx, r.Platform, r.DeviceID)
 		if err != nil {
 			return fmt.Errorf("readiness: %w", err)
 		}

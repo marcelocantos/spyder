@@ -545,7 +545,7 @@ func FindUINodes(t UITree, sel UISelector) []*UINode {
 
 // dumpUITreeOnce tries exec-out to stdout, then falls back to a temp file.
 func dumpUITreeOnce(ctx context.Context, id string) ([]byte, error) {
-	stdout, stderr, err := androidAdb(ctx, "-s", id, "exec-out", "uiautomator", "dump", "/dev/tty")
+	stdout, stderr, err := adbProbe(ctx, "-s", id, "exec-out", "uiautomator", "dump", "/dev/tty")
 	if err == nil && bytes.Contains(stdout, []byte("<hierarchy")) {
 		return stdout, nil
 	}
@@ -558,7 +558,7 @@ func dumpUITreeOnce(ctx context.Context, id string) ([]byte, error) {
 	}
 	// Fallback: dump to a device temp file and cat it back.
 	const tmp = "/data/local/tmp/spyder-ui-dump.xml"
-	stdout, stderr, err = androidAdb(ctx, "-s", id, "shell", "uiautomator", "dump", tmp)
+	stdout, stderr, err = mutatingAdb(ctx, "UI dump", "-s", id, "shell", "uiautomator", "dump", tmp)
 	combined = string(stderr) + string(stdout)
 	if strings.Contains(strings.ToLower(combined), "could not get idle state") {
 		return nil, ErrUIIdle
@@ -566,7 +566,7 @@ func dumpUITreeOnce(ctx context.Context, id string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("uiautomator dump: %w\n%s", err, truncate(combined, 200))
 	}
-	out, stderr, err := androidAdb(ctx, "-s", id, "exec-out", "cat", tmp)
+	out, stderr, err := adbProbe(ctx, "-s", id, "exec-out", "cat", tmp)
 	_, _, _ = mutatingAdb(ctx, "temp file removal", "-s", id, "shell", "rm", "-f", tmp)
 	if err != nil {
 		return nil, fmt.Errorf("read ui dump: %w\n%s", err, truncate(string(stderr), 200))
@@ -745,7 +745,7 @@ func (a *AndroidAdapter) ScreenSecureContext(ctx context.Context, id string, scr
 	if _, err := exec.LookPath("adb"); err != nil {
 		return ScreenSecureInfo{}, fmt.Errorf("adb not found in PATH: %w", err)
 	}
-	stdout, stderr, err := androidAdb(ctx, "-s", id, "shell", "dumpsys", "window")
+	stdout, stderr, err := adbProbe(ctx, "-s", id, "shell", "dumpsys", "window")
 	if err != nil {
 		msg := string(stderr)
 		if isAndroidDeviceNotConnected(msg) {
@@ -755,14 +755,14 @@ func (a *AndroidAdapter) ScreenSecureContext(ctx context.Context, id string, scr
 	}
 	info := ScreenSecureInfo{WindowSecureInfo: ParseDumpsysWindowSecure(string(stdout))}
 
-	if pw, _, perr := androidAdb(ctx, "-s", id, "shell", "dumpsys", "power"); perr == nil {
+	if pw, _, perr := adbProbe(ctx, "-s", id, "shell", "dumpsys", "power"); perr == nil {
 		if m := wakefulnessRe.FindSubmatch(pw); m != nil {
 			awake := string(m[1]) == "Awake"
 			info.ScreenAwake = &awake
 		}
 	}
 	if screenshot {
-		png, _, serr := androidAdb(ctx, "-s", id, "exec-out", "screencap", "-p")
+		png, _, serr := adbProbe(ctx, "-s", id, "exec-out", "screencap", "-p")
 		if serr != nil {
 			info.ScreenshotError = truncate(serr.Error(), 200)
 		} else if black, berr := PNGIsBlack(png); berr != nil {

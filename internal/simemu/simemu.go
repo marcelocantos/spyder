@@ -8,12 +8,15 @@
 package simemu
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/marcelocantos/spyder/internal/device"
 )
 
 // --------------------------------------------------------------------------
@@ -170,7 +173,7 @@ func ParseSimRuntimesJSON(data []byte) ([]SimRuntime, error) {
 // name is the human-readable name; deviceTypeID and runtimeID are the
 // full identifier strings from SimDeviceTypes() and SimRuntimes().
 func SimCreate(name, deviceTypeID, runtimeID string) (string, error) {
-	out, err := runCapture("xcrun", "simctl", "create", name, deviceTypeID, runtimeID)
+	out, err := device.CreateSimulator(context.Background(), name, deviceTypeID, runtimeID)
 	if err != nil {
 		return "", fmt.Errorf("simctl create: %w", err)
 	}
@@ -184,17 +187,17 @@ func SimCreate(name, deviceTypeID, runtimeID string) (string, error) {
 // SimBoot boots a simulator by UDID. Idempotent — booting an already-booted
 // simulator returns an error from simctl which we surface as-is.
 func SimBoot(udid string) error {
-	_, err := runCapture("xcrun", "simctl", "boot", udid)
+	err := device.BootSimulator(context.Background(), udid, false)
 	if err != nil {
 		return fmt.Errorf("simctl boot %s: %w", udid, err)
 	}
-	QuietSimAudio(udid)
+	QuietSimAudio(context.Background(), udid)
 	return nil
 }
 
 // SimShutdown shuts down a booted simulator by UDID.
 func SimShutdown(udid string) error {
-	_, err := runCapture("xcrun", "simctl", "shutdown", udid)
+	err := device.ShutdownSimulator(context.Background(), udid)
 	if err != nil {
 		return fmt.Errorf("simctl shutdown %s: %w", udid, err)
 	}
@@ -203,7 +206,7 @@ func SimShutdown(udid string) error {
 
 // SimDelete deletes a simulator by UDID. The simulator must be shut down first.
 func SimDelete(udid string) error {
-	_, err := runCapture("xcrun", "simctl", "delete", udid)
+	err := device.DeleteSimulator(context.Background(), udid)
 	if err != nil {
 		return fmt.Errorf("simctl delete %s: %w", udid, err)
 	}
@@ -314,7 +317,7 @@ func AVDNameForSerial(serial string) string {
 
 // AVDShutdown sends the `emu kill` command via adb to the given emulator serial.
 func AVDShutdown(serial string) error {
-	_, err := runCapture("adb", "-s", serial, "emu", "kill")
+	err := device.ShutdownEmulator(context.Background(), serial)
 	if err != nil {
 		return fmt.Errorf("adb emu kill %s: %w", serial, err)
 	}
@@ -337,6 +340,12 @@ func AVDDelete(name string) error {
 // runCapture runs cmd with args, returning stdout bytes on success or a
 // combined error (stderr included) on failure.
 func runCapture(name string, args ...string) ([]byte, error) {
+	if name == "xcrun" && (len(args) < 2 || args[0] != "simctl" || args[1] != "list") {
+		return nil, device.ErrOutsideStage
+	}
+	if name == "adb" && (len(args) != 5 || args[0] != "-s" || args[2] != "emu" || args[3] != "avd" || args[4] != "name") {
+		return nil, device.ErrOutsideStage
+	}
 	started := time.Now()
 	path, err := sdkTool(name)
 	if err != nil {

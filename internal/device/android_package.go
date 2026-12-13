@@ -33,7 +33,7 @@ func AndroidPackageState(ctx context.Context, id, bundleID string) (PackageState
 	if strings.ContainsAny(bundleID, " '\"`$;&|\\\n") || bundleID == "" {
 		return PackageState{}, fmt.Errorf("invalid bundle id %q", bundleID)
 	}
-	out, stderr, err := androidAdb(ctx, "-s", id, "shell", androidPackageScript(bundleID))
+	out, stderr, err := adbProbe(ctx, "-s", id, "shell", androidPackageScript(bundleID))
 	if err != nil {
 		return PackageState{}, fmt.Errorf("adb: %s", truncate(strings.TrimSpace(string(stderr)+" "+err.Error()), 160))
 	}

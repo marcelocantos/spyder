@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/simemu"
 )
 
@@ -90,6 +91,9 @@ type Simctl interface {
 type XcrunSimctl struct{}
 
 func simctl(ctx context.Context, args ...string) ([]byte, error) {
+	if len(args) < 2 || !(args[0] == "list" || (args[0] == "runtime" && args[1] == "list")) {
+		return nil, device.ErrOutsideStage
+	}
 	cmd := exec.CommandContext(ctx, "xcrun", append([]string{"simctl"}, args...)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -285,7 +289,7 @@ func (XcrunSimctl) Runtimes(ctx context.Context) ([]Runtime, error) {
 }
 
 func (XcrunSimctl) Create(ctx context.Context, name, deviceType, runtime string) (string, error) {
-	out, err := simctl(ctx, "create", name, deviceType, runtime)
+	out, err := device.CreateSimulator(ctx, name, deviceType, runtime)
 	if err != nil {
 		return "", err
 	}
@@ -299,21 +303,19 @@ func (XcrunSimctl) Create(ctx context.Context, name, deviceType, runtime string)
 // Boot boots and waits: `bootstatus -b` boots a shut-down device and
 // returns when its boot has finished.
 func (XcrunSimctl) Boot(ctx context.Context, udid string) error {
-	if _, err := simctl(ctx, "bootstatus", udid, "-b"); err != nil {
+	if err := device.BootSimulator(ctx, udid, true); err != nil {
 		return err
 	}
-	simemu.QuietSimAudio(udid)
+	simemu.QuietSimAudio(ctx, udid)
 	return nil
 }
 
 func (XcrunSimctl) Shutdown(ctx context.Context, udid string) error {
-	_, err := simctl(ctx, "shutdown", udid)
-	return err
+	return device.ShutdownSimulator(ctx, udid)
 }
 
 func (XcrunSimctl) Delete(ctx context.Context, udid string) error {
-	_, err := simctl(ctx, "delete", udid)
-	return err
+	return device.DeleteSimulator(ctx, udid)
 }
 
 // parseSimctlTime parses simctl's RFC 3339 timestamps; zero on failure.
@@ -362,6 +364,5 @@ func ParseRuntimeImagesJSON(data []byte) ([]RuntimeImage, error) {
 }
 
 func (XcrunSimctl) DeleteRuntime(ctx context.Context, imageID string) error {
-	_, err := simctl(ctx, "runtime", "delete", imageID)
-	return err
+	return device.DeleteSimulatorRuntime(ctx, imageID)
 }

@@ -32,14 +32,106 @@ func NewSimulatorAdapter() *SimulatorAdapter { return &SimulatorAdapter{} }
 const simctlTimeout = 60 * time.Second
 
 func runSimctl(ctx context.Context, args ...string) ([]byte, error) {
+	if len(args) < 2 {
+		return nil, errors.New("missing simctl target")
+	}
+	switch args[0] {
+	case "list", "listapps":
+	case "spawn":
+		if len(args) != 4 || args[2] != "launchctl" || args[3] != "list" {
+			return nil, ErrOutsideStage
+		}
+	case "io":
+		if len(args) < 3 || args[2] != "screenshot" {
+			return nil, ErrOutsideStage
+		}
+	default:
+		return nil, ErrOutsideStage
+	}
 	cmd := exec.CommandContext(ctx, "xcrun", append([]string{"simctl"}, args...)...)
+	return cmd.Output()
+}
+
+// No external package can supply a free-form simctl command.
+func simChange(ctx context.Context, env map[string]string, op, id string, args ...string) ([]byte, error) {
+	limit := simctlTimeout
+	if op == "install" || op == "bootstatus" {
+		limit = 5 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "xcrun", append([]string{"simctl", op, id}, args...)...)
+	if len(env) > 0 {
+		cmd.Env = os.Environ()
+		for k, v := range env {
+			cmd.Env = append(cmd.Env, "SIMCTL_CHILD_"+k+"="+v)
+		}
+	}
+	c := command{ctx, id, op, op}
+	p, err := c.authorize()
+	if err != nil {
+		return nil, err
+	}
+	return c.simctl(p, cmd)
+}
+func (c *command) simctl(p *permit, cmd *exec.Cmd) ([]byte, error) {
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
+	if err := c.consume(p); err != nil {
+		return nil, err
+	}
 	out, err := cmd.Output()
 	if err != nil {
-		return out, fmt.Errorf("simctl %s: %w: %s", args[0], err, truncate(strings.TrimSpace(stderr.String()), 240))
+		return out, fmt.Errorf("simctl %s: %w: %s", c.operation, err, truncate(stderr.String(), 240))
 	}
 	return out, nil
+}
+
+func ChangeSimulatorCallServices(ctx context.Context, id, verb string) error {
+	if verb != "disable" && verb != "bootout" {
+		return ErrOutsideStage
+	}
+	_, err := simChange(ctx, nil, "spawn", id, "launchctl", verb, "system/com.apple.telephonyutilities.callservicesd")
+	return err
+}
+func DeleteSimulatorRuntime(ctx context.Context, id string) error {
+	cmd := exec.CommandContext(ctx, "xcrun", "simctl", "runtime", "delete", id)
+	c := command{ctx, id, "delete runtime", "delete runtime"}
+	p, err := c.authorize()
+	if err != nil {
+		return err
+	}
+	_, err = c.simctl(p, cmd)
+	return err
+}
+func CreateSimulator(ctx context.Context, name, kind, runtime string) ([]byte, error) {
+	return simChange(ctx, nil, "create", name, kind, runtime)
+}
+func BootSimulator(ctx context.Context, id string, wait bool) error {
+	if wait {
+		_, err := simChange(ctx, nil, "bootstatus", id, "-b")
+		return err
+	}
+	_, err := simChange(ctx, nil, "boot", id)
+	return err
+}
+func DeleteSimulator(ctx context.Context, id string) error {
+	_, err := simChange(ctx, nil, "delete", id)
+	return err
+}
+func ShutdownSimulator(ctx context.Context, id string) error {
+	_, err := simChange(ctx, nil, "shutdown", id)
+	return err
+}
+func ShutdownEmulator(ctx context.Context, id string) error {
+	if !strings.HasPrefix(id, "emulator-") {
+		return fmt.Errorf("not an emulator: %s", id)
+	}
+	_, stderr, err := mutatingAdb(ctx, "emulator shutdown", "-s", id, "emu", "kill")
+	if err != nil {
+		return fmt.Errorf("adb emu kill %s: %w: %s", id, err, stderr)
+	}
+	return nil
 }
 
 func simctlQuick(args ...string) ([]byte, error) {
@@ -184,29 +276,21 @@ func (a *SimulatorAdapter) ResolveExecutable(id, bundleID string) (string, bool,
 }
 
 func (a *SimulatorAdapter) LaunchApp(id, bundleID string, env map[string]string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), simctlTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "xcrun", "simctl", "launch", id, bundleID)
-	if len(env) > 0 {
-		// simctl forwards SIMCTL_CHILD_<KEY>=<VALUE> entries from its
-		// own environment to the launched process as <KEY>=<VALUE>.
-		cmd.Env = os.Environ()
-		for k, v := range env {
-			cmd.Env = append(cmd.Env, "SIMCTL_CHILD_"+k+"="+v)
-		}
-	}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("simctl launch: %w\n%s", err, truncate(string(out), 200))
-	}
-	return nil
+	_, err := simChange(context.Background(), env, "launch", id, bundleID)
+	return err
+}
+func (a *SimulatorAdapter) StageLaunch(ctx context.Context, id, bundle string, env map[string]string) (Staged, error) {
+	return Staged{commit: func(ctx context.Context) error {
+		_, err := simChange(ctx, env, "launch", id, bundle)
+		return err
+	}}, CheckStage(ctx, "simulator launch")
 }
 
 func (a *SimulatorAdapter) TerminateApp(id, bundleID string) error {
-	if err := CheckStage(context.Background(), "terminate"); err != nil {
-		return err
-	}
-	if _, err := simctlQuick("terminate", id, bundleID); err != nil {
+	return a.TerminateAppContext(context.Background(), id, bundleID)
+}
+func (a *SimulatorAdapter) TerminateAppContext(ctx context.Context, id, bundleID string) error {
+	if _, err := simChange(ctx, nil, "terminate", id, bundleID); err != nil {
 		if strings.Contains(err.Error(), "found nothing to terminate") {
 			return fmt.Errorf("%s is not running", bundleID)
 		}
@@ -245,26 +329,26 @@ func parseSimLaunchctlPID(list, bundleID string) (int, bool) {
 }
 
 func (a *SimulatorAdapter) InstallApp(id, path string) error {
+	return InstallAppContext(context.Background(), a, id, path)
+}
+func (a *SimulatorAdapter) StageInstall(ctx context.Context, id, path string) (Staged, error) {
 	if id == "" || path == "" {
-		return errors.New("device id and path are required")
+		return Staged{}, errors.New("device id and path are required")
 	}
 	if strings.HasSuffix(strings.ToLower(path), ".ipa") {
-		return errors.New("simulators install .app bundles built for the simulator, not .ipa archives")
+		return Staged{}, errors.New("simulators install .app bundles built for the simulator, not .ipa archives")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	if err := CheckStage(ctx, "install"); err != nil {
+	return Staged{commit: func(ctx context.Context) error {
+		_, err := simChange(ctx, nil, "install", id, path)
 		return err
-	}
-	_, err := runSimctl(ctx, "install", id, path)
-	return err
+	}}, CheckStage(ctx, "simulator install")
 }
 
 func (a *SimulatorAdapter) UninstallApp(id, bundleID string) error {
 	if err := CheckStage(context.Background(), "uninstall"); err != nil {
 		return err
 	}
-	_, err := simctlQuick("uninstall", id, bundleID)
+	_, err := simChange(context.Background(), nil, "uninstall", id, bundleID)
 	return err
 }
 
@@ -273,7 +357,7 @@ func (a *SimulatorAdapter) Rotate(id, orientation string) error {
 	if !ok {
 		return fmt.Errorf("unknown orientation %q", orientation)
 	}
-	_, err := simctlQuick("io", id, "rotate", arg)
+	_, err := simChange(context.Background(), nil, "io", id, "rotate", arg)
 	return err
 }
 
@@ -313,7 +397,7 @@ func (a *SimulatorAdapter) StartRecording(id, dest string) (func() error, int, e
 	cmd := exec.Command("xcrun", "simctl", "io", id, "recordVideo", dest)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
-	if err := cmd.Start(); err != nil {
+	if err := startRecordingCommand(id, cmd); err != nil {
 		return nil, 0, fmt.Errorf("simctl recordVideo: %w", err)
 	}
 
@@ -355,3 +439,18 @@ func (a *SimulatorAdapter) StopRecording(id string, pid int) error {
 }
 
 var _ Adapter = (*SimulatorAdapter)(nil)
+
+func StopEmulatorProcess(ctx context.Context, id string, pid int) error {
+	if pid <= 1 || !Unattended(ctx) {
+		return ErrOutsideStage
+	}
+	c := command{ctx, id, "shutdown", "emulator SIGTERM"}
+	p, err := c.authorize()
+	if err != nil {
+		return err
+	}
+	if err := c.consume(p); err != nil {
+		return err
+	}
+	return syscall.Kill(pid, syscall.SIGTERM)
+}

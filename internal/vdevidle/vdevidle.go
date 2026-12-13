@@ -516,7 +516,7 @@ func (w *Watcher) Tick(ctx context.Context) {
 		err := errors.New("no halt hook")
 		if w.hooks.Halt != nil {
 			hctx, cancel := context.WithTimeout(ctx, haltTimeout)
-			err = w.hooks.Halt(hctx, j.d)
+			err = w.hooks.Halt(context.WithValue(hctx, haltKey{}, haltCheck{w, j.h.LastUse}), j.d)
 			cancel()
 		}
 		w.mu.Lock()
@@ -756,4 +756,53 @@ func round2(x float64) float64 {
 		return -1
 	}
 	return float64(int64(x*100+0.5)) / 100
+}
+
+type haltKey struct{}
+type haltCheck struct {
+	w    *Watcher
+	last time.Time
+}
+
+// CheckHalt repeats the volatile eligibility and process-identity checks
+// at each submission, including the SIGTERM fallback.
+func CheckHalt(ctx context.Context, d Device) error {
+	check, ok := ctx.Value(haltKey{}).(haltCheck)
+	if !ok {
+		return errors.New("no idle halt decision")
+	}
+	w := check.w
+	raw, err := w.host.PS(ctx)
+	if err != nil {
+		return err
+	}
+	same := false
+	for _, live := range discover(ParsePS(raw)) {
+		if live.Key() == d.Key() && live.PID == d.PID && live.PID > 1 {
+			same = true
+			break
+		}
+	}
+	if !same {
+		return errors.New("virtual device changed before halt")
+	}
+	if len(DriversOf(raw, d, w.hooks.Self)) > 0 {
+		return errors.New("virtual device has an active driver")
+	}
+	if w.hooks.Exempt != nil {
+		if why := w.hooks.Exempt(d); why != "" {
+			return errors.New(why)
+		}
+	}
+	if w.hooks.LastUse != nil {
+		if at, _ := w.hooks.LastUse(d); at.After(check.last) {
+			return errors.New("virtual device used since idle decision")
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.keepLocked(d) != nil {
+		return errors.New("virtual device now has keep-alive")
+	}
+	return ctx.Err()
 }

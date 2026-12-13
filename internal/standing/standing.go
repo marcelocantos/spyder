@@ -33,6 +33,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/marcelocantos/spyder/internal/inventory"
 )
 
 const (
@@ -150,7 +152,8 @@ type Order struct {
 
 type record struct {
 	Order
-	WebhookURL string `json:"webhook_url,omitempty"`
+	Failures   map[string]failure `json:"failures,omitempty"`
+	WebhookURL string             `json:"webhook_url,omitempty"`
 }
 
 // Request registers an order. Devices are resolved by the caller.
@@ -265,7 +268,10 @@ type Report struct {
 
 // Args wires a Manager to the daemon.
 type Args struct {
-	Path string
+	// Connection is the provider's attachment generation, stable across
+	// daemon restarts. Unknown is never evidence of a reconnect.
+	Connection func(context.Context, string, string) string
+	Path       string
 	// Wait returns when the device is connected and authorised.
 	Wait func(ctx context.Context, platform, id string) error
 	// Ready reports whether a connected device is usable, and if not why.
@@ -299,33 +305,25 @@ type Manager struct {
 	records map[string]record
 	loops   map[string]context.CancelFunc // by device id
 	changed chan struct{}                 // closed and replaced on any change
-	// failed remembers, per order and device, the build whose install
-	// failed, the connection it failed on and when. It is memory only:
-	// a daemon restart counts as a new connect.
-	failed map[string]failure
 	// inflight holds the cancel of each order check that has reached the
 	// install, by order and device, so removing the order stops it.
 	inflight map[string]context.CancelFunc
 }
 
 type failure struct {
-	fingerprint string
-	epoch       int
-	at          time.Time
-	// status is what the order showed for the failure, kept so it can be
-	// shown again: while the retry is held back, nothing else must take
-	// its place for good.
-	status Status
-	// transient failures are retried at retryAt on the same connection;
-	// tries counts the failures of this build on it.
-	transient bool
-	retryAt   time.Time
-	tries     int
+	Fingerprint string
+	Epoch       int `json:"-"`
+	Connection  string
+	At          time.Time
+	Status      Status
+	Transient   bool
+	RetryAt     time.Time
+	Tries       int
 }
 
 // Open loads the store.
 func Open(args *Args) (*Manager, error) {
-	m := &Manager{args: *args, records: map[string]record{}, loops: map[string]context.CancelFunc{}, changed: make(chan struct{}), failed: map[string]failure{}, inflight: map[string]context.CancelFunc{}}
+	m := &Manager{args: *args, records: map[string]record{}, loops: map[string]context.CancelFunc{}, changed: make(chan struct{}), inflight: map[string]context.CancelFunc{}}
 	if m.args.Interval <= 0 {
 		m.args.Interval = DefaultInterval
 	}
@@ -345,6 +343,11 @@ func Open(args *Args) (*Manager, error) {
 	for id, r := range m.records {
 		if id != r.ID || r.BundleID == "" || len(r.Devices) == 0 {
 			return nil, fmt.Errorf("invalid standing order %q", id)
+		}
+		// The first ready observation after Open is not a reconnect.
+		for id, f := range r.Failures {
+			f.Epoch = 1
+			r.Failures[id] = f
 		}
 		// Whatever was in flight when the daemon stopped is not now.
 		for alias, st := range r.Status {
@@ -370,6 +373,9 @@ func prepare(req Request) (record, error) {
 	for _, d := range req.Devices {
 		if d.Alias == "" || d.ID == "" || (d.Platform != "ios" && d.Platform != "android") {
 			return record{}, fmt.Errorf("device %q needs an alias, an id and a platform of ios or android", d.Alias)
+		}
+		if d.Platform == "android" && !inventory.StableAndroidID(d.ID) {
+			return record{}, errors.New("a wireless adb endpoint is not a stable hardware id")
 		}
 		if seen[d.ID] {
 			return record{}, fmt.Errorf("device %s is listed twice", d.Alias)
@@ -862,6 +868,10 @@ func (m *Manager) assess(ctx context.Context, o Order, d DeviceRef, build Build)
 }
 
 func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch int) {
+	if d.Platform == "android" && !inventory.StableAndroidID(d.ID) {
+		m.setStatus(o.ID, d, Status{State: StateBlocked, Detail: "refused: a wireless adb endpoint is not a stable hardware id"})
+		return
+	}
 	// An order acts on the hardware ids it names and nothing else.
 	if !slices.ContainsFunc(o.Devices, func(x DeviceRef) bool { return x.ID == d.ID && x.Platform == d.Platform }) {
 		m.setStatus(o.ID, d, Status{State: StateFailed, Error: "refused: " + d.ID + " is not a device this order names"})
@@ -899,20 +909,26 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 		return
 	}
 	m.mu.Lock()
-	f, failedBefore := m.failed[key]
+	f, failedBefore := m.records[o.ID].Failures[d.ID]
 	m.mu.Unlock()
-	held := f.epoch == epoch || time.Since(f.at) < retryGap
-	if failedBefore && f.transient && f.epoch == epoch {
+	same := f.Epoch == epoch
+	var connection string
+	if m.args.Connection != nil && failedBefore {
+		connection = m.args.Connection(ctx, d.Platform, d.ID)
+		same = connection == "" || f.Connection == "" || f.Connection == connection
+	}
+	held := same || time.Since(f.At) < retryGap
+	if failedBefore && f.Transient && same {
 		// A failure of the connection, not of the build: retried on this
 		// connection once its time comes.
-		held = time.Now().Before(f.retryAt)
+		held = time.Now().Before(f.RetryAt)
 	}
-	if failedBefore && f.fingerprint == build.Fingerprint && held {
+	if failedBefore && f.Fingerprint == build.Fingerprint && held {
 		// Not retried until the next connect. The order shows what failed
 		// for as long as that holds, even if something in between (a
 		// build directory that could not be read for a moment) put
 		// another status there.
-		m.showFailure(o.ID, d, f.status)
+		m.showFailure(o.ID, d, f.Status)
 		return
 	}
 	// skipped records an answer that is not "install". It returns false
@@ -937,6 +953,9 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 	}
 	m.setStatus(o.ID, d, Status{State: StateInstall, Detail: why, Build: build.Path})
 	slog.Info("standing order: installing", "order", o.ID, "device", d.Alias, "build", build.Path, "why", why)
+	if m.args.Connection != nil && connection == "" {
+		connection = m.args.Connection(ctx, d.Platform, d.ID)
+	}
 	out, err := m.args.Install(ctx, o, d, build, func(ctx context.Context) error {
 		_, err := m.assess(ctx, o, d, build)
 		return err
@@ -955,30 +974,37 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 	if err != nil {
 		st.State, st.Error = StateFailed, truncate(err.Error())
 		rep.State, rep.Error = StateFailed, st.Error
-		f := failure{fingerprint: build.Fingerprint, epoch: epoch, at: now, tries: 1}
+		f := failure{Fingerprint: build.Fingerprint, Epoch: epoch, At: now, Tries: 1, Connection: connection}
 		var transient *Transient
 		if errors.As(err, &transient) {
 			m.mu.Lock()
-			if prev, ok := m.failed[key]; ok && prev.transient && prev.epoch == epoch && prev.fingerprint == build.Fingerprint {
-				f.tries = prev.tries + 1
+			if prev, ok := m.records[o.ID].Failures[d.ID]; ok && prev.Transient && same && prev.Fingerprint == build.Fingerprint {
+				f.Tries = prev.Tries + 1
 				quiet = true // reported the first time; the status says the rest
 			}
 			m.mu.Unlock()
-			f.transient = true
-			f.retryAt = now.Add(retrySchedule[min(f.tries-1, len(retrySchedule)-1)])
-			st.Detail = fmt.Sprintf("failed, retrying at %s (try %d; the connection to the device failed, not the build)", f.retryAt.Format("15:04"), f.tries+1)
-			rep.RetryAt = f.retryAt
+			f.Transient = true
+			f.RetryAt = now.Add(retrySchedule[min(f.Tries-1, len(retrySchedule)-1)])
+			st.Detail = fmt.Sprintf("failed, retrying at %s (try %d; the connection to the device failed, not the build)", f.RetryAt.Format("15:04"), f.Tries+1)
+			rep.RetryAt = f.RetryAt
 		}
-		f.status = st
+		f.Status = st
 		m.mu.Lock()
-		m.failed[key] = f
+		if r, ok := m.records[o.ID]; ok {
+			if r.Failures == nil {
+				r.Failures = make(map[string]failure)
+			}
+			r.Failures[d.ID] = f
+			m.records[o.ID] = r
+			m.persistLocked()
+		}
 		m.mu.Unlock()
-		slog.Warn("standing order: install failed", "order", o.ID, "device", d.Alias, "error", err, "transient", f.transient, "retry_at", f.retryAt)
+		slog.Warn("standing order: install failed", "order", o.ID, "device", d.Alias, "error", err, "transient", f.Transient, "retry_at", f.RetryAt)
 	} else {
 		st.State, st.InstalledAt = StateInstalled, &now
 		rep.State = StateInstalled
 		m.mu.Lock()
-		delete(m.failed, key)
+		delete(m.records[o.ID].Failures, d.ID)
 		m.mu.Unlock()
 	}
 	m.setStatus(o.ID, d, st)

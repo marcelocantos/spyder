@@ -51,7 +51,7 @@ func TestAndroidWarnIsStaged(t *testing.T) {
 	warn := func(action string) (bool, string, error) {
 		var sent bool
 		var out string
-		err := Mutate(context.Background(), "warn", nil, func(ctx context.Context) (Staged, error) {
+		err := Mutate(context.Background(), "SERIAL", "warn", nil, func(ctx context.Context) (Staged, error) {
 			return StageAndroidWarn(ctx, "SERIAL", "com.example.app", action, &sent, &out)
 		})
 		return sent, out, err

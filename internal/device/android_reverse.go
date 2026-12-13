@@ -23,7 +23,11 @@ func (a *AndroidAdapter) ReverseTCPContext(ctx context.Context, id string, port 
 		return fmt.Errorf("adb not found: %w", err)
 	}
 	spec := fmt.Sprintf("tcp:%d", port)
-	out, stderr, err := mutatingAdb(ctx, "port reverse", "-s", id, "reverse", spec, spec)
+	args := []string{"-s", id, "reverse"}
+	if Unattended(ctx) {
+		args = append(args, "--no-rebind")
+	}
+	out, stderr, err := mutatingAdb(ctx, "port reverse", append(args, spec, spec)...)
 	if err != nil {
 		return fmt.Errorf("adb reverse for %s: %w: %s", id, err, truncate(string(stderr)+string(out), 200))
 	}

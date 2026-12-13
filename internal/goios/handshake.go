@@ -97,13 +97,17 @@ func dialRSD(ctx context.Context, address string, port int, dev ios.DeviceEntry,
 		}
 		return c.(*net.TCPConn), nil
 	}
+	ip := net.ParseIP(address)
+	if ip == nil || ip.To4() != nil || port < 1 || port > 65535 || dev.UserspaceTUNPort < 1 || dev.UserspaceTUNPort > 65535 {
+		return nil, fmt.Errorf("invalid userspace tunnel destination %q port %d (tunnel port %d)", address, port, dev.UserspaceTUNPort)
+	}
 	c, err := d.DialContext(ctx, "tcp4", net.JoinHostPort(dev.UserspaceTUNHost, strconv.Itoa(dev.UserspaceTUNPort)))
 	if err != nil {
 		return nil, deadlineErr(ctx, deadline, fmt.Errorf("connect the userspace tunnel %s:%d: %w", dev.UserspaceTUNHost, dev.UserspaceTUNPort, err))
 	}
 	conn := c.(*net.TCPConn)
 	_ = conn.SetDeadline(deadline)
-	prelude := append(net.ParseIP(address).To16(), make([]byte, 4)...)
+	prelude := append(ip.To16(), make([]byte, 4)...)
 	binary.LittleEndian.PutUint32(prelude[16:], uint32(port))
 	if _, err := conn.Write(prelude); err != nil {
 		conn.Close()

@@ -138,7 +138,7 @@ func publicDisplays(displays []androidDisplay) []Display {
 }
 
 func (a *AndroidAdapter) displays(ctx context.Context, id string) ([]androidDisplay, error) {
-	out, stderr, err := androidAdb(ctx, "-s", id, "shell", "dumpsys", "display")
+	out, stderr, err := adbProbe(ctx, "-s", id, "shell", "dumpsys", "display")
 	if err != nil {
 		return nil, fmt.Errorf("dumpsys display: %v: %s", err, truncate(string(stderr), 160))
 	}
@@ -151,7 +151,7 @@ func (a *AndroidAdapter) Posture(ctx context.Context, id string) (PostureStatus,
 	if id == "" {
 		return PostureStatus{}, errors.New("device identifier is empty")
 	}
-	out, stderr, err := androidAdb(ctx, "-s", id, "shell", "cmd device_state state; cmd device_state print-states")
+	out, stderr, err := adbProbe(ctx, "-s", id, "shell", "cmd device_state state; cmd device_state print-states")
 	if isAndroidDeviceNotConnected(string(stderr) + " " + string(out)) {
 		return PostureStatus{}, fmt.Errorf("device not connected: %s", id)
 	}

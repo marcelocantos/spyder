@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"strings"
 
 	goios_ios "github.com/danielpaulus/go-ios/ios"
@@ -43,7 +42,7 @@ type AppVersionProber interface {
 var ErrAppNotInstalled = errors.New("app not installed")
 
 func adbOut(ctx context.Context, serial string, args ...string) (string, error) {
-	out, err := exec.CommandContext(ctx, "adb", append([]string{"-s", serial}, args...)...).Output()
+	out, _, err := adbProbe(ctx, append([]string{"-s", serial}, args...)...)
 	if err != nil {
 		return "", err
 	}
@@ -142,7 +141,7 @@ func (a *IOSAdapter) AppVersion(ctx context.Context, id, bundleID string) (AppVe
 	if id == "" || bundleID == "" {
 		return AppVersion{}, errors.New("device id and bundle_id are required")
 	}
-	lease, err := a.ipPool.AcquireLease(ctx, id)
+	lease, err := openService(ctx, ctx, a.ipPool, id)
 	if err != nil {
 		return AppVersion{}, fmt.Errorf("installation_proxy on %s: %w", id, err)
 	}

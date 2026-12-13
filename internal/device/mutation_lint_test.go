@@ -14,11 +14,8 @@ import (
 	"testing"
 )
 
-// The rule of 🎯T315, kept in the source: every command that changes a
-// device is behind CheckStage, so unattended work cannot reach it outside
-// Mutate. Four rounds of review each found one more device change that
-// ran after the final check; this test makes the next one a build
-// failure instead of a review finding.
+// Supplementary smoke check for accidentally reintroducing direct
+// calls. Private transports enforce permits independently of names.
 
 // adbRunners run adb. A mutating adb command passed to one directly
 // (instead of to mutatingAdb) bypasses the stage rule.
@@ -31,7 +28,7 @@ var simRunners = map[string]bool{"runSimctl": true, "simctlQuick": true}
 // device: an install, a launch, a kill, an uninstall, a write into an
 // app's container.
 var iosMutatingCalls = map[string]bool{
-	"zipconduit.New": true, "LaunchAppWithArgs": true, "launchViaAppservice": true, "KillProcess": true,
+	"LaunchAppWithArgs": true, "SendFile": true, "KillProcess": true,
 	"Uninstall": true, "WriteToFile": true,
 }
 
@@ -107,7 +104,7 @@ func TestEveryDeviceChangeIsBehindTheStageCheck(t *testing.T) {
 			if fn.Name.Name == "mutatingAdb" || fn.Name.Name == "readAdb" {
 				continue
 			}
-			guarded := callsAny(fn.Body, "CheckStage", "mutatingAdb")
+			guarded := callsAny(fn.Body, "consume")
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				c, ok := n.(*ast.CallExpr)
 				if !ok {
@@ -125,7 +122,7 @@ func TestEveryDeviceChangeIsBehindTheStageCheck(t *testing.T) {
 							}
 						}
 					}
-					if c.Ellipsis.IsValid() && name != "readAdb" && name != "runCapture" && name != "runCaptureCtx" && fn.Name.Name != "androidAdbBG" {
+					if c.Ellipsis.IsValid() && !guarded && name != "readAdb" && name != "runCapture" && name != "runCaptureCtx" && fn.Name.Name != "androidAdbBG" {
 						t.Errorf("%s: %s passes a built argument list to %s; a command built at run time may change the device, so pass it to mutatingAdb", pos, fn.Name.Name, name)
 					}
 				case simRunners[name]:
@@ -133,14 +130,14 @@ func TestEveryDeviceChangeIsBehindTheStageCheck(t *testing.T) {
 					for _, arg := range c.Args {
 						for _, s := range stringLits(arg) {
 							if (s == "install" || s == "uninstall" || s == "launch" || s == "terminate") && !guarded {
-								t.Errorf("%s: %s runs simctl %s without CheckStage", pos, fn.Name.Name, s)
+								t.Errorf("%s: %s runs simctl %s without consuming a permit", pos, fn.Name.Name, s)
 							}
 						}
 					}
 				case iosMutatingCalls[name]:
 					checked++
 					if !guarded {
-						t.Errorf("%s: %s calls %s, which changes the device, without CheckStage", pos, fn.Name.Name, name)
+						t.Errorf("%s: %s calls %s, which changes the device, without consuming a permit", pos, fn.Name.Name, name)
 					}
 				}
 				return true

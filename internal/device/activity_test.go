@@ -81,8 +81,8 @@ func TestAndroidActivityProbesUnderTheCallersContext(t *testing.T) {
 	if _, err := a.Activity(ctx, "SERIAL"); err != nil {
 		t.Fatal(err)
 	}
-	if len(seen) != 2 {
-		t.Fatalf("%d adb calls, want the screen probe and the foreground probe", len(seen))
+	if len(seen) != 1 {
+		t.Fatalf("%d adb calls, want one combined screen, foreground and touch probe", len(seen))
 	}
 	for i, ok := range seen {
 		if !ok {

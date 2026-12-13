@@ -7,139 +7,204 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/marcelocantos/spyder/internal/inventory"
 )
 
-// Every change spyder makes to a device on its own (an install, a
-// launch, the warning before an install, and everything they do to the
-// device beforehand: settings writes, port reversals, permission grants,
-// opening a service) goes through Mutate (🎯T315). It is the one shape
-// of a device change:
-//
-//	prepare  every device operation the change needs first, under ctx,
-//	         returning the change itself as one commit and a cleanup;
-//	guard    the caller's final policy (whose device it is, whether its
-//	         owner is there, whether the work was cancelled or expired),
-//	         asked after the preparation;
-//	commit   the single irreversible command, and nothing else;
-//	cleanup  always, whatever happened.
-//
-// Nothing that changes the device may run between the guard and the
-// commit, or outside a stage at all. A context marked Unattended (a
-// pending action or standing order) carries that rule into the adapters:
-// a mutating device command reached with it outside a stage of Mutate is
-// refused (CheckStage), and source lints keep every mutating command
-// behind that check.
-
-type stageKey struct{}
 type unattendedKey struct{}
+type policyKey struct{}
+type operationKey struct{}
 
-type stage int
+// A policy is a way to ASK for authority, never authority itself. Its
+// lifetime ends with Mutate, even if a preparer retained the context.
+type policy struct {
+	id, action string
+	guard      func(context.Context) error
+	lifetime   context.Context
+	mu         sync.Mutex
+	refused    error
+	closed     bool
+}
 
-const (
-	stageNone stage = iota
-	stagePrepare
-	stageCommit
-)
-
-// WithUnattended marks ctx as unattended work: device mutations reached
-// with it must be inside a stage of Mutate.
 func WithUnattended(ctx context.Context) context.Context {
 	return context.WithValue(ctx, unattendedKey{}, true)
 }
-
-// Unattended reports whether ctx is marked as unattended work.
 func Unattended(ctx context.Context) bool {
 	v, _ := ctx.Value(unattendedKey{}).(bool)
 	return v
 }
+func currentPolicy(ctx context.Context) *policy {
+	p, _ := ctx.Value(policyKey{}).(*policy)
+	return p
+}
+func InStage(ctx context.Context) bool { return currentPolicy(ctx) != nil }
 
-// InStage reports whether ctx is inside a stage of Mutate (its
-// preparation or its commit).
-func InStage(ctx context.Context) bool { return stageOf(ctx) != stageNone }
-
-func stageOf(ctx context.Context) stage {
-	s, _ := ctx.Value(stageKey{}).(stage)
-	return s
+// Operation identifies the individual command for which the guard is
+// being asked. Bookkeeping for the app itself must not be repeated for
+// channel setup, an expansion file, etc.
+func Operation(ctx context.Context) string {
+	op, _ := ctx.Value(operationKey{}).(string)
+	return op
 }
 
-// ErrOutsideStage is the refusal of a device mutation that unattended
-// work reached outside Mutate.
-var ErrOutsideStage = errors.New("device change refused: unattended work changes a device only inside device.Mutate, with its final check immediately before the change")
+var ErrOutsideStage = errors.New("device change refused: missing or mismatched submission policy")
 
-// CheckStage is called by every device mutation before it touches the
-// device. It refuses one that unattended work reached outside a stage of
-// Mutate, and one whose context has ended.
+// CheckStage checks entry to preparation. It cannot authorise a write.
 func CheckStage(ctx context.Context, what string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("%s not sent: %w", what, err)
 	}
-	if Unattended(ctx) && stageOf(ctx) == stageNone {
+	if Unattended(ctx) && !InStage(ctx) {
 		return fmt.Errorf("%s: %w", what, ErrOutsideStage)
 	}
 	return nil
 }
 
-// Staged is a prepared change: Commit is the single irreversible command,
-// Cleanup undoes or releases what the preparation opened. Either may be
-// nil.
-type Staged struct {
-	Commit  func(ctx context.Context) error
-	Cleanup func()
+// The only values accepted by the private transports. Binding is to the
+// actual command instance, not just its verb. Copies share the spent bit.
+type command struct {
+	ctx                   context.Context
+	id, action, operation string
+}
+type permit struct {
+	forCommand *command
+	spent      *atomic.Bool
+	snapshot   command
 }
 
-// Mutate runs one device change: prepare under ctx, then guard, then the
-// commit, then the cleanup, which runs on every path. An error from
-// prepare or guard means the commit was never issued.
-func Mutate(ctx context.Context, what string, guard func(context.Context) error, prepare func(context.Context) (Staged, error)) error {
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("%s not sent: %w", what, err)
+func (c *command) authorize() (*permit, error) {
+	if err := CheckStage(c.ctx, c.operation); err != nil {
+		return nil, err
 	}
-	s, err := prepare(context.WithValue(ctx, stageKey{}, stagePrepare))
-	if s.Cleanup != nil {
-		defer s.Cleanup()
+	if p := currentPolicy(c.ctx); p != nil {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.closed {
+			return nil, ErrOutsideStage
+		}
+		if err := p.lifetime.Err(); err != nil {
+			return nil, err
+		}
+		if p.refused != nil {
+			return nil, p.refused
+		}
+		if p.id != c.id || p.action != c.action || c.id == "" || c.action == "" {
+			return nil, fmt.Errorf("%s on %q: %w", c.operation, c.id, ErrOutsideStage)
+		}
+		if p.guard != nil {
+			if err := p.guard(context.WithValue(c.ctx, operationKey{}, c.operation)); err != nil {
+				p.refused = err
+				return nil, err
+			}
+		}
+	}
+	if err := c.ctx.Err(); err != nil {
+		return nil, err
+	}
+	return c.ticket(), nil
+}
+func (c *command) ticket() *permit {
+	// A caller may supply a non-comparable Context implementation.
+	c.ctx = context.WithValue(c.ctx, operationKey{}, c.operation)
+	return &permit{forCommand: c, spent: new(atomic.Bool), snapshot: *c}
+}
+func (c *command) consume(p *permit) error {
+	if p == nil || p.forCommand != c || p.spent == nil || p.snapshot != *c || !p.spent.CompareAndSwap(false, true) {
+		return ErrOutsideStage
+	}
+	if policy := currentPolicy(c.ctx); policy != nil {
+		if err := policy.lifetime.Err(); err != nil {
+			return err
+		}
+	}
+	return c.ctx.Err()
+}
+
+type Staged struct {
+	commit  func(context.Context) error
+	cleanup func()
+}
+
+// Mutate installs the policy, not a blanket grant. Every transport call,
+// including one made during preparation, must obtain its own permit.
+// A rejected policy cannot be swallowed by a best-effort provider.
+func Mutate(ctx context.Context, id, action string, guard func(context.Context) error, prepare func(context.Context) (Staged, error)) (err error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if InStage(ctx) || (Unattended(ctx) && (guard == nil || id == "")) {
+		return ErrOutsideStage
+	}
+	p := &policy{id: id, action: action, guard: guard}
+	scoped, cancel := context.WithCancel(context.WithValue(ctx, policyKey{}, p))
+	p.lifetime = scoped
+	defer func() {
+		cancel()
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.closed = true
+		if p.refused != nil {
+			err = p.refused
+		}
+	}()
+	s, err := prepare(scoped)
+	if s.cleanup != nil {
+		defer s.cleanup()
 	}
 	if err != nil {
 		return err
 	}
-	if guard != nil {
-		if err := guard(ctx); err != nil {
-			return err
-		}
+	if err := scoped.Err(); err != nil {
+		return err
 	}
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("%s not sent: %w", what, err)
-	}
-	if s.Commit == nil {
+	if s.commit == nil {
 		return nil
 	}
-	return s.Commit(context.WithValue(ctx, stageKey{}, stageCommit))
+	return s.commit(scoped)
 }
 
-// bounded runs a library call that takes no context and may block (a
-// service handshake over a wedged connection) so that the caller returns
-// when ctx ends. A result that arrives after that is handed to late,
-// which closes what it opened.
+// Only reversible acquisitions may be abandoned. No mutation is run on
+// a detached goroutine. A wedged provider continues to occupy its slot
+// until it returns and any late resource has been closed.
+const maxProviderOpens = 8
+
+var providerOpens = make(chan struct{}, maxProviderOpens)
+
 func bounded[T any](ctx context.Context, call func() (T, error), late func(T)) (T, error) {
+	var zero T
+	select {
+	case providerOpens <- struct{}{}:
+	case <-ctx.Done():
+		return zero, ctx.Err()
+	}
 	type result struct {
 		v   T
 		err error
 	}
-	ch := make(chan result, 1)
+	ch := make(chan result)
 	go func() {
+		defer func() { <-providerOpens }()
+		if ctx.Err() != nil {
+			return
+		}
 		v, err := call()
-		ch <- result{v, err}
+		select {
+		case ch <- result{v, err}:
+		case <-ctx.Done():
+			if err == nil && late != nil {
+				late(v)
+			}
+		}
 	}()
 	select {
 	case r := <-ch:
 		return r.v, r.err
 	case <-ctx.Done():
-		go func() {
-			if r := <-ch; r.err == nil && late != nil {
-				late(r.v)
-			}
-		}()
-		var zero T
 		return zero, ctx.Err()
 	}
 }
@@ -153,7 +218,7 @@ func readAdb(ctx context.Context, args ...string) (stdout, stderr []byte, err er
 			return nil, nil, fmt.Errorf("adb %q changes the device; it must go through mutatingAdb", strings.Join(args, " "))
 		}
 	}
-	return androidAdb(ctx, args...)
+	return adbProbe(ctx, args...)
 }
 
 // isMutatingAdbArg reports an adb argument (or shell command string)
@@ -172,12 +237,150 @@ func isMutatingAdbArg(s string) bool {
 	return false
 }
 
-// mutatingAdb runs an adb command that changes the device. Every such
-// command in this package goes through it (a source lint enforces that),
-// so every one is checked against the stage rule.
-func mutatingAdb(ctx context.Context, what string, args ...string) (stdout, stderr []byte, err error) {
-	if err := CheckStage(ctx, what); err != nil {
+// Unattended operations use the closed set of commands below. Arbitrary
+// interactive adb commands have no action and cannot borrow a policy.
+func mutatingAdb(ctx context.Context, what string, args ...string) ([]byte, []byte, error) {
+	if len(args) < 3 || args[0] != "-s" {
+		return nil, nil, ErrOutsideStage
+	}
+	id := args[1]
+	action := ""
+	switch what {
+	case "warning broadcast":
+		action = "warn"
+	case "Play Protect setting":
+		if !Unattended(ctx) {
+			action = "install"
+		}
+	case "install", "OBB directory", "OBB push", "stale OBB removal":
+		action = "install"
+	case "port reverse", "permission grant", "launch":
+		action = "launch"
+	case "force-stop":
+		action = "terminate"
+	case "emulator shutdown":
+		action = "shutdown"
+	}
+	if Unattended(ctx) && (!inventory.StableAndroidID(id) || !matchesWrite(what, args[2:])) {
+		return nil, nil, ErrOutsideStage
+	}
+	c := adbCommand{command: command{ctx, id, action, what}, args: append([]string(nil), args...)}
+	p, err := c.authorize()
+	if err != nil {
 		return nil, nil, err
 	}
-	return androidAdb(ctx, args...)
+	return c.send(p)
+}
+
+// A caller cannot label a different command as a permitted operation.
+func matchesWrite(what string, args []string) bool {
+	prefix := func(p ...string) bool { return len(args) >= len(p) && slices.Equal(args[:len(p)], p) }
+	switch what {
+	case "install":
+		return len(args) == 3 && prefix("install", "-r")
+	case "OBB directory":
+		return len(args) == 4 && prefix("shell", "mkdir", "-p")
+	case "OBB push":
+		return len(args) == 3 && prefix("push")
+	case "stale OBB removal":
+		return len(args) == 4 && prefix("shell", "rm", "-f")
+	case "port reverse":
+		return len(args) == 4 && prefix("reverse", "--no-rebind") && args[2] == args[3]
+	case "permission grant":
+		return len(args) == 5 && prefix("shell", "pm", "grant") && validPackageName(args[3]) && validPackageName(args[4])
+	case "warning broadcast":
+		return len(args) == 7 && prefix("shell", "am", "broadcast", "-a") && args[5] == "-p"
+	case "launch":
+		return prefix("shell", "monkey", "-p") || prefix("shell", "am", "start", "-a")
+	case "force-stop":
+		return len(args) == 4 && prefix("shell", "am", "force-stop") && validPackageName(args[3])
+	case "emulator shutdown":
+		return len(args) == 2 && prefix("emu", "kill")
+	}
+	return false
+}
+
+type adbCommand struct {
+	command
+	args []string
+}
+
+// The unattended read surface is closed. Never pass a caller's arbitrary
+// shell string through the interactive read helper.
+func adbProbe(ctx context.Context, args ...string) ([]byte, []byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if Unattended(ctx) {
+		if len(args) < 3 || args[0] != "-s" || !inventory.StableAndroidID(args[1]) || !allowedProbe(args[2:]) {
+			return nil, nil, ErrOutsideStage
+		}
+		if p := currentPolicy(ctx); p != nil && p.id != args[1] {
+			return nil, nil, ErrOutsideStage
+		}
+	}
+	if len(args) > 2 && args[0] == "-s" {
+		if isMutatingAdbArg(args[2]) || args[2] == "forward" {
+			return nil, nil, ErrOutsideStage
+		}
+		if args[2] == "shell" {
+			for _, arg := range args[3:] {
+				if isMutatingAdbArg(arg) || arg == "killall" {
+					return nil, nil, ErrOutsideStage
+				}
+			}
+		}
+	}
+	c := adbCommand{command: command{ctx: ctx, operation: "probe"}, args: append([]string(nil), args...)}
+	return c.send(c.ticket())
+}
+
+func allowedProbe(a []string) bool {
+	if len(a) == 7 && a[0] == "logcat" && a[1] == "-d" && a[2] == "-v" && a[3] == "epoch" && a[4] == "-T" && strings.HasPrefix(a[6], "--uid=") {
+		return true
+	}
+	if len(a) < 2 || a[0] != "shell" {
+		return false
+	}
+	last := a[len(a)-1]
+	switch a[1] {
+	case androidForegroundScript + "; " + androidActivityScript, androidUsableScript, `echo "boot_completed=$(getprop sys.boot_completed)"`:
+		return len(a) == 2
+	case "ls":
+		return len(a) == 3 && strings.HasPrefix(last, "/sdcard/Android/obb/") && validPackageName(strings.TrimPrefix(last, "/sdcard/Android/obb/"))
+	case "getprop":
+		return len(a) == 3 && (last == "ro.build.version.release" || last == "ro.build.id")
+	case "dumpsys":
+		return len(a) == 4 && a[2] == "package" && validPackageName(last)
+	case "pidof":
+		return len(a) == 3 && validPackageName(last)
+	case "cmd":
+		return len(a) >= 3 && validPackageName(last) && (slices.Equal(a[2:len(a)-1], []string{"package", "list", "packages", "-U"}) || slices.Equal(a[2:len(a)-1], []string{"package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER"}))
+	}
+	if len(a) != 2 {
+		return false
+	}
+	if pkg, _, ok := strings.Cut(strings.TrimPrefix(last, "pidof "), " "); ok && validPackageName(pkg) && last == "pidof "+pkg+" >/dev/null && echo RUNNING || echo NOT_RUNNING" {
+		return true
+	}
+	if _, tail, ok := strings.Cut(last, "pm list packages "); ok {
+		pkg, _, _ := strings.Cut(tail, " ")
+		return validPackageName(pkg) && last == androidPackageScript(pkg)
+	}
+	return false
+}
+
+func startRecordingCommand(id string, cmd *exec.Cmd) error {
+	c := command{context.Background(), id, "record", "record"}
+	p, err := c.authorize()
+	if err != nil {
+		return err
+	}
+	return c.startRecording(p, cmd)
+}
+func (c *command) startRecording(p *permit, cmd *exec.Cmd) error {
+	if err := c.consume(p); err != nil {
+		return err
+	}
+	return cmd.Start()
 }

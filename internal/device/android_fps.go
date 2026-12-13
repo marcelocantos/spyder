@@ -35,25 +35,28 @@ type FrameStats struct {
 // androidAdbHook runs `adb <args...>` under ctx. Tests replace androidAdb.
 type androidAdbHook func(ctx context.Context, args ...string) (stdout, stderr []byte, err error)
 
-// runAdbCaptureCtx invokes adb with a process group so deadline cancellation
-// can reap the child (🎯T171).
-func runAdbCaptureCtx(ctx context.Context, args ...string) (stdout, stderr []byte, err error) {
-	if ctx == nil {
-		ctx = context.Background()
+// Only the test hook can replace the transport. Production has no
+// raw adb runner: the OS call is a method on an authorised command.
+var androidAdb androidAdbHook
+
+func (c *adbCommand) send(p *permit) ([]byte, []byte, error) {
+	if err := c.consume(p); err != nil {
+		return nil, nil, err
+	}
+	if androidAdb != nil {
+		return androidAdb(c.ctx, c.args...)
 	}
 	var outBuf, errBuf bytes.Buffer
-	cmd := exec.CommandContext(ctx, "adb", args...)
+	cmd := exec.CommandContext(c.ctx, "adb", c.args...)
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	err = cmd.Run()
+	err := cmd.Run()
 	return outBuf.Bytes(), errBuf.Bytes(), err
 }
 
-var androidAdb androidAdbHook = runAdbCaptureCtx
-
 func androidAdbBG(args ...string) (stdout, stderr []byte, err error) {
-	return androidAdb(context.Background(), args...)
+	return adbProbe(context.Background(), args...)
 }
 
 // SetAndroidAdbForTest replaces adb invocation for the duration of a test.
@@ -132,7 +135,7 @@ func (a *AndroidAdapter) MeasureFrameStats(ctx context.Context, id, packageName 
 	}
 
 	// Reset counters so the window is clean.
-	if _, stderr, err := androidAdb(ctx, "-s", id, "shell", "dumpsys", "gfxinfo", packageName, "reset"); err != nil {
+	if _, stderr, err := mutatingAdb(ctx, "FPS reset", "-s", id, "shell", "dumpsys", "gfxinfo", packageName, "reset"); err != nil {
 		msg := string(stderr)
 		if isAndroidDeviceNotConnected(msg) {
 			return FrameStats{}, fmt.Errorf("device not connected: %s", id)
@@ -144,7 +147,7 @@ func (a *AndroidAdapter) MeasureFrameStats(ctx context.Context, id, packageName 
 		return FrameStats{}, fmt.Errorf("gfxinfo window wait: %w", err)
 	}
 
-	out, stderr, err := androidAdb(ctx, "-s", id, "shell", "dumpsys", "gfxinfo", packageName)
+	out, stderr, err := adbProbe(ctx, "-s", id, "shell", "dumpsys", "gfxinfo", packageName)
 	if err != nil {
 		msg := string(stderr)
 		if isAndroidDeviceNotConnected(msg) {

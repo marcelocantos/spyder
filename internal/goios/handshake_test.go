@@ -31,7 +31,9 @@ func hungListener(t *testing.T, network, addr string) (port int, accepted *atomi
 	}
 	accepted = &atomic.Int32{}
 	var held []net.Conn
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		for {
 			c, err := l.Accept()
 			if err != nil {
@@ -43,6 +45,7 @@ func hungListener(t *testing.T, network, addr string) (port int, accepted *atomi
 	}()
 	t.Cleanup(func() {
 		l.Close()
+		<-done
 		for _, c := range held {
 			c.Close()
 		}
@@ -382,4 +385,17 @@ func TestHandshakeDiagnosticsRunOutsideTheLock(t *testing.T) {
 		t.Fatal("the lock is still held after the failed handshake")
 	}
 	release()
+}
+
+func TestBadTunnelPreludeNeverDials(t *testing.T) {
+	port, n := hungTunnel(t)
+	dev := ios.DeviceEntry{UserspaceTUN: true, UserspaceTUNHost: "127.0.0.1", UserspaceTUNPort: port}
+	for _, a := range []string{"", "not-an-IP", "127.0.0.1", "::1%zone"} {
+		if _, err := dialRSD(t.Context(), a, 123, dev, time.Now().Add(time.Second)); err == nil || !strings.Contains(err.Error(), "invalid userspace") {
+			t.Fatalf("%q: %v", a, err)
+		}
+	}
+	if n.Load() != 0 {
+		t.Fatal("opened a tunnel for an invalid target")
+	}
 }

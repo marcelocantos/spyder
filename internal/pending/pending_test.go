@@ -694,3 +694,26 @@ func TestFailedCancelCanBeRepeatedAndThenSurvivesARestart(t *testing.T) {
 		t.Fatalf("a cancelled action ran %d time(s) after the restart", n)
 	}
 }
+
+func TestSecureLockAllowsOnlyIdleInstall(t *testing.T) {
+	h := newHarness(t, filepath.Join(t.TempDir(), "pending.json"))
+	h.blocked = "secure lock"
+	h.away = true
+	h.m.args.Reachable = func(context.Context, string, string) (bool, string, error) { return true, "", nil }
+	close(h.connect)
+	h.start(t)
+	req := fold
+	req.When = WhenIdle
+	req.Params = map[string]string{"install": "/demo.apk"}
+	if _, err := h.m.Add(req); err != nil {
+		t.Fatal(err)
+	}
+	if r := h.report(t); r.Action.State != StateDone {
+		t.Fatal(r.Action)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.readies != 0 || len(h.ran) != 1 {
+		t.Fatalf("unlock probes %d, runs %d", h.readies, len(h.ran))
+	}
+}

@@ -764,12 +764,13 @@ type launchArgs struct {
 // ctx, and nothing is launched once ctx has ended.
 func (h *Handler) launchOn(ctx context.Context, a *launchArgs) error {
 	adapter, id, bundleID := a.Adapter, a.ID, a.BundleID
-	err := device.Mutate(ctx, "launch", a.Final, func(pctx context.Context) (device.Staged, error) {
+	var acquired *appchannel.Listener
+	err := device.Mutate(ctx, id, "launch", a.Final, func(pctx context.Context) (device.Staged, error) {
 		// The launch's preparation: the app channel (and its USB
 		// reverse), the player's permissions, then the adapter's own
 		// (the launcher activity; on iOS the app's config, the session
 		// and the launch service). All under pctx.
-		env, err := h.ensureAppChannelEnv(pctx, a.Env, a.Platform, id, bundleID)
+		env, err := h.prepareAppChannel(pctx, a.Env, a.Platform, id, bundleID, &acquired)
 		if err != nil {
 			return device.Staged{}, err
 		}
@@ -780,10 +781,19 @@ func (h *Handler) launchOn(ctx context.Context, a *launchArgs) error {
 		return device.StageLaunch(pctx, adapter, id, bundleID, env)
 	})
 	if err != nil {
+		if acquired != nil {
+			acquired.Stop()
+		}
 		return err
 	}
 	h.noteLaunchedAUT(id, bundleID)
-	h.recordLaunch(id, bundleID)
+	if device.Unattended(ctx) {
+		h.mu.Lock()
+		h.launchTimes[launchKey{deviceID: id, bundleID: bundleID}] = time.Now()
+		h.mu.Unlock()
+	} else {
+		h.recordLaunch(id, bundleID)
+	}
 	return nil
 }
 
@@ -808,6 +818,10 @@ var unreverseAppChannel = func(id string, port int) error { return device.NewAnd
 // wired (test handlers without WithAppChannel) — channel-less mode
 // is an explicit configuration choice, not a runtime failure.
 func (h *Handler) ensureAppChannelEnv(ctx context.Context, env map[string]string, platform, deviceID, bundleID string) (map[string]string, error) {
+	return h.prepareAppChannel(ctx, env, platform, deviceID, bundleID, nil)
+}
+
+func (h *Handler) prepareAppChannel(ctx context.Context, env map[string]string, platform, deviceID, bundleID string, acquired **appchannel.Listener) (map[string]string, error) {
 	if h.appChannel == nil {
 		return env, nil
 	}
@@ -849,11 +863,14 @@ func (h *Handler) ensureAppChannelEnv(ctx context.Context, env map[string]string
 	if err != nil {
 		return nil, fmt.Errorf("appchannel: %w", err)
 	}
-	l, err := h.appChannel.GetOrCreateListenerAt(appchannel.AppKey{DeviceID: deviceID, BundleID: bundleID}, host != "127.0.0.1" && host != "10.0.2.2")
+	l, created, err := h.appChannel.AcquireListener(appchannel.AppKey{DeviceID: deviceID, BundleID: bundleID}, host != "127.0.0.1" && host != "10.0.2.2")
 	if err != nil {
 		return nil, fmt.Errorf("appchannel: %w", err)
 	}
-	if usbAndroid {
+	if acquired != nil && created && device.Unattended(ctx) {
+		*acquired = l
+	}
+	if usbAndroid && (created || !device.Unattended(ctx)) {
 		if err := reverseAppChannel(ctx, deviceID, l.Port); err != nil {
 			// Never fall back to an exposed LAN socket on a failed USB mapping.
 			return nil, fmt.Errorf("appchannel: USB reverse: %w", err)
@@ -1364,7 +1381,7 @@ func (h *Handler) stopAfterRelease(dev, owner, text string) string {
 	if len(bundles) == 0 {
 		return text
 	}
-	go h.stopApps(id, bundles, "lease released by "+owner, false)
+	go h.stopTracked(id, h.launched.candidates(id, bundles), "lease released by "+owner, false)
 	return fmt.Sprintf("%s; stopping %s", text, strings.Join(bundles, ", "))
 }
 

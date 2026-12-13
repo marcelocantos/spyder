@@ -5,6 +5,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/marcelocantos/spyder/internal/battery"
 	"github.com/marcelocantos/spyder/internal/device"
+	"github.com/marcelocantos/spyder/internal/inventory"
 	"github.com/marcelocantos/spyder/internal/notify"
 )
 
@@ -251,14 +253,14 @@ func (h *Handler) sweepIdle(now time.Time) {
 			h.launched.Touch(h.deviceIDForRef(r.Device), now)
 		}
 	}
-	byDevice := map[string][]string{}
+	byDevice := map[string][]launchedApp{}
 	for _, a := range h.launched.Idle(now, idleStopAfter) {
-		byDevice[a.DeviceID] = append(byDevice[a.DeviceID], a.BundleID)
+		byDevice[a.DeviceID] = append(byDevice[a.DeviceID], a)
 	}
 	for id, bundles := range byDevice {
-		// Restart the idle clock so a slow stop is not queued twice.
-		h.launched.Touch(id, now)
-		go h.stopApps(id, bundles, fmt.Sprintf("idle: no lease or spyder use for %s", idleStopAfter), false)
+		// A stop has a shorter deadline than one sweep interval. Keep
+		// the original activity stamp through the final guard.
+		go h.stopTracked(id, bundles, fmt.Sprintf("idle: no lease or spyder use for %s", idleStopAfter), false)
 	}
 }
 
@@ -266,6 +268,10 @@ func (h *Handler) sweepIdle(now time.Time) {
 // on Android, a third-party app in the foreground. It publishes
 // power.stepped_in with what it stopped.
 func (h *Handler) stopApps(id string, bundles []string, reason string, foreground bool) {
+	h.stopTracked(id, h.launched.candidates(id, bundles), reason, foreground)
+}
+
+func (h *Handler) stopTracked(id string, bundles []launchedApp, reason string, foreground bool) {
 	h.mu.Lock()
 	adapter, platform, resolved, err := h.resolveAdapter(id)
 	h.mu.Unlock()
@@ -276,9 +282,46 @@ func (h *Handler) stopApps(id string, bundles []string, reason string, foregroun
 	ctx, cancel := context.WithTimeout(context.Background(), stopAppsTimeout)
 	defer cancel()
 
+	if resolved != id || (platform == "android" && !inventory.StableAndroidID(id)) {
+		slog.Warn("power: unstable device identity", "id", id)
+		return
+	}
+	release, err := h.lockDevice(ctx, platform, id)
+	if err != nil {
+		slog.Warn("power: device busy", "device", id, "error", err)
+		return
+	}
+	defer release()
+	ctx = device.WithUnattended(ctx)
 	var stopped, failures []string
-	stop := func(bundle string) {
-		err := device.TerminateAppContext(ctx, adapter, resolved, bundle)
+	stop := func(candidate launchedApp) {
+		bundle := candidate.BundleID
+		guard := func(ctx context.Context) error {
+			if foreground {
+				return ctx.Err()
+			} // critical battery only
+			if why := h.appInUse(ctx, adapter, id, bundle); why != "" {
+				return &stepSkipped{why}
+			}
+			if why := h.leaseChanged(id, ""); why != "" {
+				return &stepSkipped{why}
+			}
+			if candidate.entry.LaunchedAt.IsZero() || h.launched.tracked(id, bundle) != candidate.entry {
+				return &stepSkipped{"launch or activity changed"}
+			}
+			if h.inventory != nil && len(h.inventory.ClaimsOf(id)) > 1 {
+				return &stepSkipped{"ambiguous device id"}
+			}
+			return ctx.Err()
+		}
+		err := device.Mutate(ctx, id, "terminate", guard, func(ctx context.Context) (device.Staged, error) {
+			return device.Staged{}, device.TerminateAppContext(ctx, adapter, resolved, bundle)
+		})
+		var skipped *stepSkipped
+		if errors.As(err, &skipped) {
+			slog.Info("power: not stopping app", "device", id, "bundle", bundle, "reason", skipped.why)
+			return
+		}
 		if err != nil && !strings.Contains(err.Error(), "not running") {
 			failures = append(failures, bundle+": "+err.Error())
 			return
@@ -287,15 +330,6 @@ func (h *Handler) stopApps(id string, bundles []string, reason string, foregroun
 		stopped = append(stopped, bundle)
 	}
 	for _, b := range bundles {
-		// Only the battery step-in may cut into an app in use: it exists
-		// to save a device heading for empty. A lease ending or an idle
-		// clock is no reason to kill what someone is using (🎯T315).
-		if !foreground {
-			if why := h.appInUse(ctx, adapter, resolved, b); why != "" {
-				slog.Info("power: not stopping an app in use", "device", id, "bundle", b, "reason", why)
-				continue
-			}
-		}
 		stop(b)
 	}
 	if foreground && platform == "android" {
@@ -307,7 +341,7 @@ func (h *Handler) stopApps(id string, bundles []string, reason string, foregroun
 			case err != nil:
 				failures = append(failures, "foreground: "+err.Error())
 			case pkg != "" && !containsString(stopped, pkg):
-				stop(pkg)
+				stop(launchedApp{DeviceID: id, BundleID: pkg})
 			}
 		}
 	}

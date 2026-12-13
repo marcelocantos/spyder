@@ -1188,14 +1188,21 @@ func (h *AutomationHost) TapButton(id, button string) error {
 		return fmt.Errorf("resident agent documents: %w", err)
 	}
 	defer afc.Close()
-	if err := CheckStage(context.Background(), "agent command"); err != nil {
+	ctx := context.Background()
+	if _, err := afc.Stat("Documents"); err != nil {
+		c := command{ctx, id, "agent", "create Documents"}
+		p, err := c.authorize()
+		if err != nil {
+			return err
+		}
+		if err := c.mkdir(p, afc); err != nil {
+			return err
+		}
+	}
+	if err := writeConfigFile(ctx, id, afc, "Documents/spyder-agent-result.txt", []byte("wait\n")); err != nil {
 		return err
 	}
-	_ = afc.MkDir("Documents")
-	if err := afc.WriteToFile(strings.NewReader("wait\n"), "Documents/spyder-agent-result.txt"); err != nil {
-		return err
-	}
-	if err := afc.WriteToFile(strings.NewReader(button+"\n"), "Documents/spyder-agent-cmd.txt"); err != nil {
+	if err := writeConfigFile(ctx, id, afc, "Documents/spyder-agent-cmd.txt", []byte(button+"\n")); err != nil {
 		return err
 	}
 	deadline := time.Now().Add(12 * time.Second)

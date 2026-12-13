@@ -3,7 +3,10 @@
 
 package device
 
-import "context"
+import (
+	"context"
+	"github.com/marcelocantos/spyder/internal/goios"
+)
 
 // ContextProcessAdapter is an optional capability for providers whose process
 // service reads own a cancellable connection. Opaque connection setup can still
@@ -39,7 +42,17 @@ func TerminateAppContext(ctx context.Context, adapter Adapter, id, bundleID stri
 	if a, ok := adapter.(interface {
 		TerminateAppContext(context.Context, string, string) error
 	}); ok {
+		switch adapter.(type) {
+		case *AndroidAdapter, *IOSAdapter, *SimulatorAdapter:
+		default:
+			if err := checkAdapterCommand(ctx, id, "terminate"); err != nil {
+				return err
+			}
+		}
 		return a.TerminateAppContext(ctx, id, bundleID)
+	}
+	if err := checkAdapterCommand(ctx, id, "terminate"); err != nil {
+		return err
 	}
 	err := adapter.TerminateApp(id, bundleID)
 	if ctx.Err() != nil {
@@ -82,7 +95,7 @@ func ListAppsContext(ctx context.Context, adapter Adapter, id string) ([]AppInfo
 
 // InstallAppContext installs path on id through Mutate, with no guard.
 func InstallAppContext(ctx context.Context, adapter Adapter, id, path string) error {
-	return Mutate(ctx, "install", nil, func(ctx context.Context) (Staged, error) { return StageInstall(ctx, adapter, id, path) })
+	return Mutate(ctx, id, "install", nil, func(ctx context.Context) (Staged, error) { return StageInstall(ctx, adapter, id, path) })
 }
 
 // InstallStager is implemented by adapters that stage an install.
@@ -95,16 +108,33 @@ type LaunchStager interface {
 	StageLaunch(ctx context.Context, id, bundleID string, env map[string]string) (Staged, error)
 }
 
-// StageInstall is the preparation of an install of path on id, for
-// Mutate. An adapter that cannot stage (the desktop and simulator
-// adapters, test stubs) has no preparation: its whole install is the
-// commit, refused like any other outside a stage.
+// InstallGuarded keeps the transfer and its original policy private.
+// The trace context can outlive the request which initiated an install.
+func InstallGuarded(ctx, trace context.Context, adapter Adapter, id, path string, guard func(context.Context) error) error {
+	return Mutate(ctx, id, "install", guard, func(ctx context.Context) (Staged, error) {
+		end := goios.LifecyclePhase(trace, "install.prepare")
+		s, err := StageInstall(ctx, adapter, id, path)
+		end(err)
+		if transfer := s.commit; err == nil && transfer != nil {
+			s.commit = func(ctx context.Context) error {
+				end := goios.LifecyclePhase(trace, "install.transfer")
+				err := transfer(ctx)
+				end(err)
+				return err
+			}
+		}
+		return s, err
+	})
+}
+
+// Only device can construct a nonempty stage. An adapter with no
+// preparation has a single submission at its legacy API boundary.
 func StageInstall(ctx context.Context, adapter Adapter, id, path string) (Staged, error) {
 	if a, ok := adapter.(InstallStager); ok {
 		return a.StageInstall(ctx, id, path)
 	}
-	return Staged{Commit: func(ctx context.Context) error {
-		if err := CheckStage(ctx, "install"); err != nil {
+	return Staged{commit: func(ctx context.Context) error {
+		if err := checkAdapterCommand(ctx, id, "install"); err != nil {
 			return err
 		}
 		return adapter.InstallApp(id, path)
@@ -117,10 +147,19 @@ func StageLaunch(ctx context.Context, adapter Adapter, id, bundleID string, env 
 	if a, ok := adapter.(LaunchStager); ok {
 		return a.StageLaunch(ctx, id, bundleID, env)
 	}
-	return Staged{Commit: func(ctx context.Context) error {
-		if err := CheckStage(ctx, "launch"); err != nil {
+	return Staged{commit: func(ctx context.Context) error {
+		if err := checkAdapterCommand(ctx, id, "launch"); err != nil {
 			return err
 		}
 		return adapter.LaunchApp(id, bundleID, env)
 	}}, nil
+}
+
+func checkAdapterCommand(ctx context.Context, id, op string) error {
+	c := command{ctx, id, op, op}
+	p, err := c.authorize()
+	if err != nil {
+		return err
+	}
+	return c.consume(p)
 }

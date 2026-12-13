@@ -8,6 +8,9 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/marcelocantos/spyder/internal/androidobb"
 )
 
 // Unattended work reaching a device change outside Mutate is refused at
@@ -35,8 +38,11 @@ func TestUnattendedChangesOnlyInsideMutate(t *testing.T) {
 	if len(sent) != 0 {
 		t.Fatalf("commands reached the device: %v", sent)
 	}
-	// Through Mutate, the same work goes through.
-	if err := a.LaunchAppContext(unattended, "S", "com.example.app", nil); err != nil {
+	// An unattended adapter cannot make its own interactive policy.
+	if err := a.LaunchAppContext(unattended, "S", "com.example.app", nil); !errors.Is(err, ErrOutsideStage) {
+		t.Fatal(err)
+	}
+	if err := Mutate(unattended, "S", "launch", func(context.Context) error { return nil }, func(ctx context.Context) (Staged, error) { return a.StageLaunch(ctx, "S", "com.example.app", nil) }); err != nil {
 		t.Fatal(err)
 	}
 	if len(sent) != 1 || !strings.Contains(sent[0], "monkey -p com.example.app") {
@@ -60,12 +66,18 @@ func TestMutateOrderAndCleanup(t *testing.T) {
 	stage := func(context.Context) (Staged, error) {
 		order = append(order, "prepare")
 		return Staged{
-			Commit:  func(ctx context.Context) error { order = append(order, "commit"); return CheckStage(ctx, "x") },
-			Cleanup: func() { order = append(order, "cleanup") },
+			commit: func(ctx context.Context) error {
+				if err := checkAdapterCommand(ctx, "S", "x"); err != nil {
+					return err
+				}
+				order = append(order, "commit")
+				return nil
+			},
+			cleanup: func() { order = append(order, "cleanup") },
 		}, nil
 	}
 	ctx := WithUnattended(context.Background())
-	if err := Mutate(ctx, "x", func(context.Context) error { order = append(order, "guard"); return nil }, stage); err != nil {
+	if err := Mutate(ctx, "S", "x", func(context.Context) error { order = append(order, "guard"); return nil }, stage); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(order, ","); got != "prepare,guard,commit,cleanup" {
@@ -73,10 +85,202 @@ func TestMutateOrderAndCleanup(t *testing.T) {
 	}
 	order = nil
 	no := errors.New("the owner is back")
-	if err := Mutate(ctx, "x", func(context.Context) error { order = append(order, "guard"); return no }, stage); !errors.Is(err, no) {
+	if err := Mutate(ctx, "S", "x", func(context.Context) error { order = append(order, "guard"); return no }, stage); !errors.Is(err, no) {
 		t.Fatalf("err = %v", err)
 	}
 	if got := strings.Join(order, ","); got != "prepare,guard,cleanup" {
 		t.Fatalf("a refused change: order = %s", got)
+	}
+}
+
+func TestPermitBindsOneCommandAndCannotEscape(t *testing.T) {
+	ctx := WithUnattended(t.Context())
+	var escaped context.Context
+	count := 0
+	err := Mutate(ctx, "S", "launch", func(context.Context) error { count++; return nil }, func(ctx context.Context) (Staged, error) {
+		escaped = ctx
+		for _, wrong := range []command{{ctx, "T", "launch", "launch"}, {ctx, "S", "terminate", "force-stop"}} {
+			if _, err := wrong.authorize(); !errors.Is(err, ErrOutsideStage) {
+				t.Fatalf("wrong command: %v", err)
+			}
+		}
+		c := command{ctx, "S", "launch", "launch"}
+		p, err := c.authorize()
+		if err != nil {
+			t.Fatal(err)
+		}
+		copyOfPermit := *p
+		other := c
+		if other.consume(p) == nil || c.consume(p) != nil || c.consume(&copyOfPermit) == nil || c.consume(p) == nil {
+			t.Fatal("permit not bound to one submission")
+		}
+		return Staged{}, nil
+	})
+	if err != nil || count != 1 {
+		t.Fatalf("guard count %d: %v", count, err)
+	}
+	if err := checkAdapterCommand(context.WithoutCancel(escaped), "S", "launch"); !errors.Is(err, ErrOutsideStage) {
+		t.Fatalf("escaped: %v", err)
+	}
+}
+
+func TestEveryLaunchAttemptRechecks(t *testing.T) {
+	for _, cancelDuringWait := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(WithUnattended(t.Context()))
+		conn := &scriptedAppserviceLaunch{errs: []error{coreDevice10004()}}
+		attempts := 0
+		refused := errors.New("owner returned")
+		delay := time.Duration(0)
+		if cancelDuringWait {
+			delay = time.Second
+		}
+		err := Mutate(ctx, "S", "launch", func(context.Context) error {
+			attempts++
+			if attempts == 2 {
+				return refused
+			}
+			return nil
+		}, func(context.Context) (Staged, error) {
+			return Staged{commit: func(ctx context.Context) error {
+				if cancelDuringWait {
+					time.AfterFunc(20*time.Millisecond, cancel)
+				}
+				_, err := launchAppserviceContext(ctx, "S", conn, "demo", nil, nil, []time.Duration{delay})
+				return err
+			}}, nil
+		})
+		cancel()
+		if conn.calls != 1 || (cancelDuringWait && !errors.Is(err, context.Canceled)) || (!cancelDuringWait && !errors.Is(err, refused)) {
+			t.Fatalf("cancel=%v sends=%d attempts=%d err=%v", cancelDuringWait, conn.calls, attempts, err)
+		}
+	}
+}
+
+func TestHungAcquisitionCannotWriteAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(WithUnattended(t.Context()))
+	opened, release, closed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	finished := make(chan error, 1)
+	writes := make(chan bool, 1)
+	go func() {
+		finished <- Mutate(ctx, "S", "launch", func(context.Context) error { return nil }, func(ctx context.Context) (Staged, error) {
+			_, err := bounded(ctx, func() (int, error) { close(opened); <-release; return 1, nil }, func(int) { close(closed) })
+			if err != nil {
+				return Staged{}, err
+			}
+			return Staged{commit: func(context.Context) error { writes <- true; return nil }}, nil
+		})
+	}()
+	<-opened
+	cancel()
+	select {
+	case err := <-finished:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("caller stuck")
+	}
+	close(release)
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("late acquisition leaked")
+	}
+	if len(writes) != 0 {
+		t.Fatal("a cancelled preparation submitted a write")
+	}
+}
+
+func TestExpansionRechecksEachWrite(t *testing.T) {
+	old := readAPKIdentity
+	readAPKIdentity = func(string) (APKIdentity, error) { return APKIdentity{Package: "com.ex.game", VersionCode: "2"}, nil }
+	defer func() { readAPKIdentity = old }()
+	for refuse := 1; refuse <= 5; refuse++ {
+		var commands []string
+		restore := SetAndroidAdbForTest(func(_ context.Context, args ...string) ([]byte, []byte, error) {
+			if args[2] == "shell" && args[3] == "ls" {
+				return []byte("main.1.com.ex.game.obb patch.1.com.ex.game.obb"), nil, nil
+			}
+			commands = append(commands, strings.Join(args, " "))
+			return nil, nil, nil
+		})
+		count := 0
+		no := errors.New("deferred")
+		err := Mutate(WithUnattended(t.Context()), "S", "install", func(ctx context.Context) error {
+			count++
+			if count == refuse {
+				return no
+			}
+			return nil
+		}, func(ctx context.Context) (Staged, error) {
+			return Staged{commit: func(ctx context.Context) error {
+				_, err := NewAndroidAdapter().InstallExpansion(ctx, "S", "demo.apk", []androidobb.File{{Kind: androidobb.Main, Local: "a"}, {Kind: androidobb.Patch, Local: "b"}})
+				return err
+			}}, nil
+		})
+		restore()
+		if !errors.Is(err, no) || count != refuse || len(commands) != refuse-1 {
+			t.Fatalf("refused #%d, guards=%d, writes=%v err=%v", refuse, count, commands, err)
+		}
+	}
+}
+
+func TestSubmissionBoundaries(t *testing.T) {
+	const id = "emulator-6458"
+	refusal := errors.New("owner is back")
+	restore := SetAndroidAdbForTest(func(context.Context, ...string) ([]byte, []byte, error) {
+		t.Fatal("refused command reached adb")
+		return nil, nil, nil
+	})
+	defer restore()
+	for _, tc := range []struct {
+		action, op string
+		run        func(context.Context) error
+	}{
+		{"install", "install", func(ctx context.Context) error {
+			s, err := NewAndroidAdapter().StageInstall(ctx, id, "demo.apk")
+			if err != nil {
+				return err
+			}
+			return s.commit(ctx)
+		}},
+		{"launch", "permission grant", func(ctx context.Context) error {
+			return GrantAndroidPermission(ctx, id, "org.example.demo", AndroidLocalNetworkPermission)
+		}},
+		{"launch", "open Documents/spyder_env", func(ctx context.Context) error { return writeConfigFile(ctx, id, nil, "Documents/spyder_env", nil) }},
+		{"shutdown", "shutdown", func(ctx context.Context) error { return ShutdownSimulator(ctx, id) }},
+		{"shutdown", "emulator shutdown", func(ctx context.Context) error { return ShutdownEmulator(ctx, id) }},
+		{"shutdown", "emulator SIGTERM", func(ctx context.Context) error { return StopEmulatorProcess(ctx, id, 2147483647) }},
+	} {
+		t.Run(tc.op, func(t *testing.T) {
+			var seen []string
+			err := Mutate(WithUnattended(t.Context()), id, tc.action, func(ctx context.Context) error {
+				seen = append(seen, Operation(ctx))
+				return refusal
+			}, func(ctx context.Context) (Staged, error) { _ = tc.run(ctx); return Staged{}, nil })
+			if !errors.Is(err, refusal) || len(seen) != 1 || seen[0] != tc.op {
+				t.Fatalf("guarded %v: %v", seen, err)
+			}
+		})
+	}
+	ctx := WithUnattended(t.Context())
+	if err := Mutate(ctx, id, "launch", nil, func(context.Context) (Staged, error) { t.Fatal("nil guard ran preparation"); return Staged{}, nil }); !errors.Is(err, ErrOutsideStage) {
+		t.Fatal(err)
+	}
+	err := Mutate(ctx, id, "launch", func(context.Context) error { t.Fatal("invalid operation reached guard"); return nil }, func(ctx context.Context) (Staged, error) {
+		args := []string{"-s", id, "shell", "am", "force-stop", "org.example.demo"}
+		if _, _, err := mutatingAdb(ctx, "launch", args...); !errors.Is(err, ErrOutsideStage) {
+			t.Fatal(err)
+		}
+		if _, _, err := adbProbe(ctx, args...); !errors.Is(err, ErrOutsideStage) {
+			t.Fatal(err)
+		}
+		if _, err := runSimctl(ctx, "launch", id, "demo"); !errors.Is(err, ErrOutsideStage) {
+			t.Fatal(err)
+		}
+		return Staged{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

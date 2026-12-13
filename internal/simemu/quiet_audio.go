@@ -3,7 +3,12 @@
 
 package simemu
 
-import "log/slog"
+import (
+	"context"
+	"log/slog"
+
+	"github.com/marcelocantos/spyder/internal/device"
+)
 
 // callServicesJob is the iOS simulator's call-services daemon. In a
 // headless simulator it opens a simulator audio device on the host's
@@ -23,10 +28,9 @@ const callServicesJob = "com.apple.telephonyutilities.callservicesd"
 // `simctl boot --disabledJob=` is not used because it has no effect on
 // this job: with iOS 18.6, callservicesd came up and opened the audio
 // device anyway.
-func QuietSimAudio(udid string) {
+func QuietSimAudio(ctx context.Context, udid string) {
 	quietSimAudio(udid, func(args ...string) error {
-		_, err := runCapture("xcrun", append([]string{"simctl"}, args...)...)
-		return err
+		return device.ChangeSimulatorCallServices(ctx, udid, args[3])
 	})
 }
 

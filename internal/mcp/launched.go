@@ -33,6 +33,7 @@ type launchEntry struct {
 }
 
 type launchedApp struct {
+	entry    launchEntry
 	DeviceID string
 	BundleID string
 }
@@ -129,7 +130,7 @@ func (r *launchRegistry) Idle(now time.Time, idle time.Duration) []launchedApp {
 	for d, bundles := range r.apps {
 		for b, e := range bundles {
 			if now.Sub(e.LastActive) >= idle {
-				out = append(out, launchedApp{DeviceID: d, BundleID: b})
+				out = append(out, launchedApp{DeviceID: d, BundleID: b, entry: e})
 			}
 		}
 	}
@@ -177,4 +178,21 @@ func (r *launchRegistry) saveLocked() {
 	if err := os.Rename(tmp, r.path); err != nil {
 		slog.Warn("launch registry: rename failed", "error", err)
 	}
+}
+
+func (r *launchRegistry) tracked(id, bundle string) launchEntry {
+	if r == nil {
+		return launchEntry{}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.apps[id][bundle]
+}
+
+func (r *launchRegistry) candidates(id string, bundles []string) []launchedApp {
+	var out []launchedApp
+	for _, b := range bundles {
+		out = append(out, launchedApp{DeviceID: id, BundleID: b, entry: r.tracked(id, b)})
+	}
+	return out
 }

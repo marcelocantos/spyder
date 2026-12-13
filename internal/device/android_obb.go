@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/marcelocantos/spyder/internal/androidobb"
@@ -121,9 +122,12 @@ func (a *AndroidAdapter) InstallExpansion(ctx context.Context, id, apkPath strin
 	if ident.VersionCode == "" {
 		return nil, fmt.Errorf("no versionCode in %s", filepath.Base(apkPath))
 	}
+	if _, err := strconv.ParseUint(ident.VersionCode, 10, 64); err != nil || !validPackageName(ident.Package) {
+		return nil, fmt.Errorf("invalid APK identity")
+	}
 	dir := androidobb.DeviceDir(ident.Package)
 	if _, stderr, err := mutatingAdb(ctx, "OBB directory", "-s", id, "shell", "mkdir", "-p", dir); err != nil {
-		return nil, fmt.Errorf("mkdir %s: %v %s", dir, err, truncate(string(stderr), 200))
+		return nil, fmt.Errorf("mkdir %s: %w %s", dir, err, truncate(string(stderr), 200))
 	}
 	var written []string
 	for _, f := range files {
@@ -134,22 +138,21 @@ func (a *AndroidAdapter) InstallExpansion(ctx context.Context, id, apkPath strin
 			if isAndroidDeviceNotConnected(combined) {
 				return written, fmt.Errorf("device not connected: %s", id)
 			}
-			return written, fmt.Errorf("adb push %s: %v %s", filepath.Base(f.Local), err, truncate(combined, 300))
+			return written, fmt.Errorf("adb push %s: %w %s", filepath.Base(f.Local), err, truncate(combined, 300))
 		}
 		written = append(written, remote)
 	}
-	removeStaleExpansions(ctx, id, ident, files)
-	return written, nil
+	return written, removeStaleExpansions(ctx, id, ident, files)
 }
 
 // removeStaleExpansions deletes OBBs for the same slots at other
 // versionCodes. Android only reads the current one; each stale file is
 // hundreds of megabytes. Best-effort.
-func removeStaleExpansions(ctx context.Context, id string, ident APKIdentity, files []androidobb.File) {
+func removeStaleExpansions(ctx context.Context, id string, ident APKIdentity, files []androidobb.File) error {
 	dir := androidobb.DeviceDir(ident.Package)
-	out, _, err := androidAdb(ctx, "-s", id, "shell", "ls", dir)
+	out, _, err := adbProbe(ctx, "-s", id, "shell", "ls", dir)
 	if err != nil {
-		return
+		return ctx.Err()
 	}
 	keep := map[string]bool{}
 	kinds := map[androidobb.Kind]bool{}
@@ -165,6 +168,13 @@ func removeStaleExpansions(ctx context.Context, id string, ident APKIdentity, fi
 		if !kinds[androidobb.Kind(kind)] {
 			continue
 		}
-		_, _, _ = mutatingAdb(ctx, "stale OBB removal", "-s", id, "shell", "rm", "-f", dir+"/"+name)
+		version := strings.TrimSuffix(strings.TrimPrefix(name, kind+"."), "."+ident.Package+".obb")
+		if _, err := strconv.ParseUint(version, 10, 64); err != nil {
+			continue
+		}
+		if _, _, err := mutatingAdb(ctx, "stale OBB removal", "-s", id, "shell", "rm", "-f", dir+"/"+name); err != nil && Unattended(ctx) {
+			return err
+		}
 	}
+	return nil
 }

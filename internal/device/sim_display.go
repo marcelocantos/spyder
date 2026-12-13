@@ -86,13 +86,8 @@ func (a *SimulatorAdapter) ScreenshotDisplay(ctx context.Context, id, display st
 
 // displays lists a simulator's screens when it has more than one.
 func (a *SimulatorAdapter) displays(ctx context.Context, id string) []Display {
-	out, _ := simctlCombined(ctx, "io", id, "screenshot", os.DevNull)
-	return parseSimDisplays(out)
-}
-
-func simctlCombined(ctx context.Context, args ...string) (string, error) {
-	out, err := exec.CommandContext(ctx, "xcrun", append([]string{"simctl"}, args...)...).CombinedOutput()
-	return string(out), err
+	out, _ := exec.CommandContext(ctx, "xcrun", "simctl", "io", id, "screenshot", os.DevNull).CombinedOutput()
+	return parseSimDisplays(string(out))
 }
 
 // Posture reports no posture: Simulator exposes none.

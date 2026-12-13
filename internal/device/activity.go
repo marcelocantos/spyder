@@ -70,22 +70,18 @@ var userActivityAgo = regexp.MustCompile(`lastUserActivityTime=\d+ \((\d+) ms ag
 const androidForegroundScript = `dumpsys activity activities | grep -E "mFocusedApp=|mResumedActivity|ResumedActivity:"; ` +
 	`echo "home=$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null | tail -n 1)"; true`
 
-// Activity reads the screen, the keyguard and the last user input in one
-// round trip, then what is in front in a second. Both end with ctx. An
-// unreadable foreground leaves ForegroundKnown false; the rest still
-// answers, and callers treat unknown as "someone may be there".
+// Take one observation. Read last input last, so a touch during the
+// slower foreground query is not missed.
 func (a *AndroidAdapter) Activity(ctx context.Context, id string) (Activity, error) {
-	out, stderr, err := androidAdb(ctx, "-s", id, "shell", androidActivityScript)
+	out, stderr, err := adbProbe(ctx, "-s", id, "shell", androidForegroundScript+"; "+androidActivityScript)
 	if err != nil {
 		return Activity{}, fmt.Errorf("adb: %s", truncate(strings.TrimSpace(string(stderr)+" "+err.Error()), 160))
 	}
 	act := parseAndroidActivity(string(out))
 	act.ForegroundSupported = true
-	if fg, _, err := androidAdb(ctx, "-s", id, "shell", androidForegroundScript); err == nil {
-		act.Foreground, act.Home, act.ForegroundKnown = parseAndroidForeground(string(fg))
-		if act.ForegroundKnown && transientSurface[act.Foreground] {
-			act.Foreground, act.ForegroundKnown, act.Transient = "", false, true
-		}
+	act.Foreground, act.Home, act.ForegroundKnown = parseAndroidForeground(string(out))
+	if act.ForegroundKnown && transientSurface[act.Foreground] {
+		act.Foreground, act.ForegroundKnown, act.Transient = "", false, true
 	}
 	return act, nil
 }

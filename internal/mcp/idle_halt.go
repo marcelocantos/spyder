@@ -19,6 +19,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/notify"
 	"github.com/marcelocantos/spyder/internal/paths"
 	"github.com/marcelocantos/spyder/internal/simlease"
@@ -294,16 +295,27 @@ func (h *Handler) vdevStartedBy(d vdevidle.Device) string {
 // haltVdev stops an emulator (adb emu kill, else SIGTERM to qemu) or
 // shuts a simulator down, and waits for its process to exit.
 func (h *Handler) haltVdev(ctx context.Context, d vdevidle.Device) error {
+	guard := func(ctx context.Context) error {
+		if d.Kind == vdevidle.KindEmulator && strings.HasPrefix(d.ID, "emulator-") && device.Operation(ctx) == "emulator shutdown" && h.emuOps().avdName(d.ID) != d.Name {
+			return errors.New("emulator serial changed")
+		}
+		return vdevidle.CheckHalt(ctx, d)
+	}
+	return device.Mutate(device.WithUnattended(ctx), d.ID, "shutdown", guard, func(ctx context.Context) (device.Staged, error) {
+		return device.Staged{}, h.shutdownVdev(ctx, d)
+	})
+}
+func (h *Handler) shutdownVdev(ctx context.Context, d vdevidle.Device) error {
 	switch d.Kind {
 	case vdevidle.KindEmulator:
 		var killErr error
 		if strings.HasPrefix(d.ID, "emulator-") {
-			killErr = h.emuOps().shutdown(d.ID)
+			killErr = device.ShutdownEmulator(ctx, d.ID)
 		} else {
 			killErr = errors.New("serial unknown")
 		}
 		if killErr != nil || !waitExit(ctx, d.PID, haltExitWait) {
-			if err := syscall.Kill(d.PID, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
+			if err := device.StopEmulatorProcess(ctx, d.ID, d.PID); err != nil && !errors.Is(err, syscall.ESRCH) {
 				return fmt.Errorf("emu kill: %v; SIGTERM %d: %w", killErr, d.PID, err)
 			}
 			if !waitExit(ctx, d.PID, haltExitWait) {
@@ -315,9 +327,9 @@ func (h *Handler) haltVdev(ctx context.Context, d vdevidle.Device) error {
 		}
 		return nil
 	case vdevidle.KindSimulator:
-		out, err := exec.CommandContext(ctx, "xcrun", "simctl", "shutdown", d.ID).CombinedOutput()
-		if err != nil && !strings.Contains(string(out), "current state: Shutdown") {
-			return fmt.Errorf("simctl shutdown %s: %v: %s", d.ID, err, strings.TrimSpace(string(out)))
+		err := device.ShutdownSimulator(ctx, d.ID)
+		if err != nil && !strings.Contains(err.Error(), "current state: Shutdown") {
+			return err
 		}
 		return nil
 	}

@@ -1089,3 +1089,55 @@ func TestTransientFailureIsRetriedOnTheSameConnection(t *testing.T) {
 		})
 	}
 }
+
+func TestRestartIsNotAReconnect(t *testing.T) {
+	for _, transient := range []bool{true, false} {
+		w := newWorld()
+		args := w.args(filepath.Join(t.TempDir(), "orders.json"))
+		generation := "usb:1"
+		args.Connection = func(context.Context, string, string) string { return generation }
+		tries := 0
+		args.Install = func(context.Context, Order, DeviceRef, Build, Confirm) (string, error) {
+			tries++
+			if transient {
+				return "", &Transient{Err: errors.New("broken pipe")}
+			}
+			return "", errors.New("install failed")
+		}
+		m, err := Open(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o, err := m.Add(order(fold))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.checkOrder(t.Context(), o, fold, 4)
+		r := m.records[o.ID]
+		f := r.Failures[fold.ID]
+		f.At = time.Now().Add(-time.Hour)
+		r.Failures[fold.ID] = f
+		if err := m.saveLocked(); err != nil {
+			t.Fatal(err)
+		}
+		m, err = Open(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.checkOrder(t.Context(), o, fold, 1)
+		if tries != 1 || m.List()[0].Status[fold.Alias].State != StateFailed {
+			t.Fatalf("retry on restart: %d", tries)
+		}
+		if transient {
+			got := m.records[o.ID].Failures[fold.ID]
+			if got.Tries != 1 || !got.RetryAt.Equal(f.RetryAt) || got.RetryAt.IsZero() {
+				t.Fatalf("lost retry state: %+v", got)
+			}
+		}
+		generation = "usb:2"
+		m.checkOrder(t.Context(), o, fold, 1)
+		if tries != 2 {
+			t.Fatalf("missed reconnect: %d", tries)
+		}
+	}
+}

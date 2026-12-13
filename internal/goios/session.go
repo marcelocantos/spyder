@@ -384,14 +384,27 @@ func (r *Resolver) resolveWithRecoveryContext(ctx context.Context, udid string) 
 func (r *Resolver) resolveWithTimeout(udid string) (ios.DeviceEntry, int, error) {
 	return r.resolveWithTimeoutContext(context.Background(), udid)
 }
+
+// Opaque setup may outlive the timeout. Count it until the provider
+// actually returns. No timeout may spawn an unbounded tail of workers.
+const maxResolverSetups = 8
+
+var resolverSetups = make(chan struct{}, maxResolverSetups)
+
 func (r *Resolver) resolveWithTimeoutContext(ctx context.Context, udid string) (ios.DeviceEntry, int, error) {
 	type result struct {
 		dev   ios.DeviceEntry
 		major int
 		err   error
 	}
+	select {
+	case resolverSetups <- struct{}{}:
+	default:
+		return ios.DeviceEntry{}, 0, fmt.Errorf("%w: provider setup slots exhausted", ErrResolveTimeout)
+	}
 	ch := make(chan result, 1)
 	go func() {
+		defer func() { <-resolverSetups }()
 		ended := LifecyclePhase(ctx, "resolver.provider_setup", "device_id", udid)
 		dev, major, err := r.resolveFn(udid)
 		ended(err)

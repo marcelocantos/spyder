@@ -59,6 +59,12 @@ func (l *lanState) deviceLock(id string) *sync.Mutex {
 // runAdbLAN runs adb under ctx in its own process group so a deadline
 // reaps the child.
 func runAdbLAN(ctx context.Context, args ...string) ([]byte, error) {
+	if len(args) == 4 && args[0] == "-s" && args[2] == "shell" && (args[3] == "svc wifi disable" || args[3] == "svc wifi enable") {
+		return nil, device.SetAndroidWiFi(ctx, args[1], args[3] == "svc wifi enable")
+	}
+	if device.Unattended(ctx) {
+		return nil, device.ErrOutsideStage
+	}
 	var out, errb bytes.Buffer
 	cmd := exec.CommandContext(ctx, "adb", args...)
 	cmd.Stdout = &out

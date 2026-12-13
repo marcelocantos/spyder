@@ -687,6 +687,14 @@ func TestRelaunchWaitsForTheDeviceToSayWhatIsInFront(t *testing.T) {
 
 // --- round 2: the review of 71315d9e..3b23d6bc ------------------------------
 
+// Use the same single-call adapter boundary as any unstaged provider.
+type testTransfer struct {
+	device.Adapter
+	submit func() error
+}
+
+func (a testTransfer) InstallApp(string, string) error { return a.submit() }
+
 // ctxInstaller is an Android stub whose install ends with its context,
 // as adb's does.
 type ctxInstaller struct {
@@ -696,12 +704,12 @@ type ctxInstaller struct {
 }
 
 func (a *ctxInstaller) StageInstall(ctx context.Context, id, path string) (device.Staged, error) {
-	return device.Staged{Commit: func(ctx context.Context) error {
+	return device.StageInstall(ctx, testTransfer{a, func() error {
 		close(a.started)
 		<-ctx.Done()
 		a.ended <- ctx.Err()
 		return ctx.Err()
-	}}, nil
+	}}, id, path)
 }
 
 // P0.1. The owner comes back while the build is being prepared: a build
@@ -982,7 +990,7 @@ func TestLaunchIsSentAtMostOnce(t *testing.T) {
 	// Recorded, then sent, once.
 	var marked []string
 	if _, err := h.runAction(context.Background(), a, &actionRunArgs{Mark: func(s string) error {
-		if len(c.all()) != 0 {
+		if s == stepLaunchPrepared && len(c.all()) != 0 {
 			t.Error("the launch was sent before it was recorded")
 		}
 		marked = append(marked, s)
@@ -990,7 +998,7 @@ func TestLaunchIsSentAtMostOnce(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if calls := c.all(); len(calls) != 1 || calls[0] != "launch FOLDSERIAL" || len(marked) != 1 || marked[0] != stepLaunch {
+	if calls := c.all(); len(calls) != 1 || calls[0] != "launch FOLDSERIAL" || len(marked) != 2 || marked[0] != stepLaunchPrepared || marked[1] != stepLaunch {
 		t.Fatalf("calls=%v marked=%v", calls, marked)
 	}
 }
@@ -1094,7 +1102,7 @@ func (a *stagedInstaller) StageInstall(ctx context.Context, id, path string) (de
 			return device.Staged{}, err
 		}
 	}
-	return device.Staged{Commit: func(context.Context) error { a.calls.add("install " + id); return nil }}, nil
+	return device.StageInstall(ctx, testTransfer{a, func() error { a.calls.add("install " + id); return nil }}, id, path)
 }
 
 // The test doubles stage like the real adapters; if an interface drifts,
@@ -1189,7 +1197,7 @@ func TestAndroidInstallPreparationIsCancellableAndTheSubmissionIsOneOperation(t 
 	mu.Unlock()
 
 	prepared := 0
-	err := device.Mutate(context.Background(), "install", func(context.Context) error {
+	err := device.Mutate(context.Background(), "SERIAL", "install", func(context.Context) error {
 		mu.Lock()
 		prepared = len(calls)
 		mu.Unlock()
@@ -1710,4 +1718,151 @@ func TestLaunchPreparationRunsInsideTheStage(t *testing.T) {
 	if !sawCall || !staged || !unattended {
 		t.Fatalf("the reverse ran with called=%v staged=%v unattended=%v; it must run in the plan's preparation stage", sawCall, staged, unattended)
 	}
+}
+
+func TestIdleLaunchTouchDuringDurableMark(t *testing.T) {
+	h, ad := newInUseHandler(t)
+	ad.set(idleFor(awake, 5*time.Minute), nil)
+	calls := &touched{}
+	recordCalls(ad, calls)
+	a := pending.Action{ID: "test", Device: "Lab", Platform: "android", DeviceID: "LABSERIAL", When: pending.WhenIdle, Script: pendingShorthand, Params: map[string]string{"launch": appName}}
+	var marks []string
+	out, err := h.runAction(t.Context(), a, &actionRunArgs{Mark: func(step string) error {
+		marks = append(marks, step)
+		ad.set(idleFor(awake, time.Second), nil)
+		return nil
+	}})
+	if err != nil || len(calls.all()) != 0 || !strings.Contains(out, "never submitted") || strings.Join(marks, ",") != "launch-prepared,launch-never-submitted" {
+		t.Fatalf("marks=%v calls=%v out=%q err=%v", marks, calls.all(), out, err)
+	}
+	a.Steps = marks
+	out, err = h.RunPendingAction(t.Context(), a)
+	if err != nil || !strings.Contains(out, "never submitted") || len(calls.all()) != 0 {
+		t.Fatalf("resume: %s %v", out, err)
+	}
+}
+
+func TestIdleStopWaitsAndRechecks(t *testing.T) {
+	for _, change := range []string{"foreground", "new lease", "new launch", "handed over", "activity"} {
+		t.Run(change, func(t *testing.T) {
+			h, ad := newInUseHandler(t)
+			const id = "LABSERIAL"
+			ad.set(asleep, nil)
+			h.launched.Note(id, appName, time.Now().Add(-time.Hour))
+			release := holdGate(t, h, "Lab")
+			done := make(chan struct{})
+			go func() { defer close(done); h.stopApps(id, []string{appName}, "idle", false) }()
+			waitQueued(t, h, "android", id, 2)
+			switch change {
+			case "foreground":
+				ad.set(withForeground(awake, appName), nil)
+			case "new lease":
+				if _, err := h.reservations.Acquire("Lab", "other", time.Hour, ""); err != nil {
+					t.Fatal(err)
+				}
+			case "new launch":
+				h.launched.Note(id, appName, time.Now())
+			case "handed over":
+				h.launched.Forget(id, appName)
+			case "activity":
+				h.launched.Touch(id, time.Now())
+			}
+			release()
+			<-done
+			if len(ad.stoppedApps()) != 0 {
+				t.Fatal("stale idle stop was sent")
+			}
+		})
+	}
+}
+
+func TestUnattendedWirelessEndpointsRefused(t *testing.T) {
+	for _, id := range []string{"10.0.0.1:5555", "[::1]:5555", "phone.local:1234", "adb-123._adb-tls-connect._tcp"} {
+		h, ad := newInUseHandler(t)
+		c := &touched{}
+		recordCalls(ad, c)
+		writeInventory(t, strings.ReplaceAll(inUseInventory, "LABSERIAL", id))
+		pm, err := pending.Open(&pending.Args{Path: filepath.Join(t.TempDir(), "pending.json")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.SetPending(pm)
+		sm, err := standing.Open(&standing.Args{Path: filepath.Join(t.TempDir(), "orders.json")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.SetStanding(sm)
+		for _, verb := range []string{"pending_add", "order_add"} {
+			r := dispatchJSON(t, h, verb, map[string]any{"device": "Lab", "devices": []any{"Lab"}, "bundle_id": appName, "launch": true, "glob": "/b/*.apk", "t3_thread": "t"})
+			if !r.IsError || !strings.Contains(resultText(t, &r), "wireless") {
+				t.Errorf("%s %s: %s", verb, id, resultText(t, &r))
+			}
+		}
+		_, err = h.RunPendingAction(t.Context(), pending.Action{ID: "old", Device: "Lab", DeviceID: id, Platform: "android", Script: pendingShorthand, Params: map[string]string{"launch": appName}})
+		if err == nil || !strings.Contains(err.Error(), "wireless") || len(c.all()) > 0 {
+			t.Fatalf("%s: %v %v", id, err, c.all())
+		}
+	}
+}
+
+func TestLaunchRefusalUnwindsOnlyNewReverse(t *testing.T) {
+	h, _ := newInUseHandler(t)
+	h.appChannel = appchannel.NewManager()
+	defer h.appChannel.Close()
+	var writes []string
+	restore := device.SetAndroidAdbForTest(func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		if strings.Contains(strings.Join(args, " "), "resolve-activity") {
+			return []byte("com.example.app/.Main"), nil, nil
+		}
+		writes = append(writes, strings.Join(args, " "))
+		return nil, nil, nil
+	})
+	defer restore()
+	no := errors.New("owner returned")
+	a := &launchArgs{Adapter: device.NewAndroidAdapter(), Platform: "android", ID: "LABSERIAL", BundleID: appName, Final: func(ctx context.Context) error {
+		if device.Operation(ctx) == "launch" {
+			return no
+		}
+		return nil
+	}}
+	if err := h.launchOn(device.WithUnattended(t.Context()), a); !errors.Is(err, no) {
+		t.Fatal(err)
+	}
+	if len(writes) != 2 || !strings.Contains(writes[0], "reverse --no-rebind") || !strings.Contains(writes[1], "reverse --remove") || len(h.reverses) > 0 || len(h.appChannel.KeyedListeners()) > 0 {
+		t.Fatalf("reverse leaked: %v", writes)
+	}
+}
+
+type deferredExpansion struct {
+	*stubAdapter
+	check func()
+}
+
+func (a *deferredExpansion) InstallExpansion(ctx context.Context, id, path string, parts []androidobb.File) ([]string, error) {
+	a.check()
+	return nil, standing.Deferred("owner returned")
+}
+func TestDeferredExpansionStaysIncomplete(t *testing.T) {
+	h := newTestHandler(t)
+	if err := h.SetBuildLedger(filepath.Join(t.TempDir(), "ledger.json")); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	apk := writeAPK(t, dir, "game.apk", time.Now().Add(-time.Hour))
+	if err := os.WriteFile(filepath.Join(dir, "game.main.obb"), []byte("demo"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		if e, ok := h.ledger.last("DEV", appName); !ok || !e.Incomplete {
+			t.Fatalf("lost incomplete APK: %+v %v", e, ok)
+		}
+	}
+	ad := &deferredExpansion{&stubAdapter{}, check}
+	_, err := h.installOn(device.WithUnattended(t.Context()), &installArgs{Adapter: ad, ID: "DEV", BundleID: appName, Path: apk, Final: func(context.Context) error { return nil }})
+	var deferred *standing.Skip
+	if !errors.As(err, &deferred) {
+		t.Fatalf("lost deferral: %v", err)
+	}
+	check()
 }

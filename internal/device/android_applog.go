@@ -29,7 +29,7 @@ func AndroidAppLog(ctx context.Context, id, bundleID string, since time.Time, ma
 	if !validPackageName(bundleID) {
 		return nil, fmt.Errorf("invalid bundle id %q", bundleID)
 	}
-	out, stderr, err := androidAdb(ctx, "-s", id, "shell", "cmd", "package", "list", "packages", "-U", bundleID)
+	out, stderr, err := adbProbe(ctx, "-s", id, "shell", "cmd", "package", "list", "packages", "-U", bundleID)
 	if err != nil {
 		return nil, fmt.Errorf("adb: %s", truncate(strings.TrimSpace(string(stderr)+" "+err.Error()), 160))
 	}
@@ -43,7 +43,7 @@ func AndroidAppLog(ctx context.Context, id, bundleID string, since time.Time, ma
 		return nil, fmt.Errorf("%s is not installed", bundleID)
 	}
 	start := fmt.Sprintf("%d.%03d", since.Unix(), since.Nanosecond()/int(time.Millisecond))
-	raw, stderr, err := androidAdb(ctx, "-s", id, "logcat", "-d", "-v", "epoch", "-T", start, "--uid="+uid)
+	raw, stderr, err := adbProbe(ctx, "-s", id, "logcat", "-d", "-v", "epoch", "-T", start, "--uid="+uid)
 	if err != nil {
 		msg := strings.ToLower(string(stderr) + " " + string(raw))
 		if strings.Contains(msg, "unrecognized option") || strings.Contains(msg, "unknown option") || strings.Contains(msg, "invalid option") {

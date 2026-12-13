@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/device"
+	"github.com/marcelocantos/spyder/internal/inventory"
 	"github.com/marcelocantos/spyder/internal/pending"
 	"github.com/marcelocantos/spyder/internal/reservations"
 	"github.com/marcelocantos/spyder/internal/standing"
@@ -68,8 +69,10 @@ const (
 
 // The steps of a plan that are recorded as it runs (pending.Manager.Mark).
 const (
-	stepInstall = "install"
-	stepLaunch  = "launch"
+	stepInstall        = "install"
+	stepLaunch         = "launch"
+	stepLaunchPrepared = "launch-prepared"
+	stepLaunchWithheld = "launch-never-submitted"
 )
 
 // errCustomScript is why an action with a script of its own is not run.
@@ -237,7 +240,13 @@ func (r *actionRun) dispatch(ctx context.Context, m mutation) error {
 		if !r.changed && !r.a.ExpiresAt.IsZero() && !time.Now().Before(r.a.ExpiresAt) {
 			return &pending.Expired{Reason: "it expired while its last check was being made"}
 		}
-		return nil
+		if err := r.h.assertPinned(r.target); err != nil {
+			return &pinRefusal{what: m.what, err: err}
+		}
+		if reason := r.h.leaseChanged(r.target.ID, "pending:"+r.a.ID); reason != "" {
+			return r.notNow(reason)
+		}
+		return ctx.Err()
 	}
 	err = m.do(ctx, adapter, r.target.ID, final)
 	if err == nil && !asked {
@@ -359,19 +368,6 @@ func (h *Handler) runAction(ctx context.Context, a pending.Action, args *actionR
 		}
 		defer func() { _ = h.reservations.Release(a.Device, owner) }()
 
-		// Apps the action launches are for the person who plugged the
-		// device in: hand them over, so the idle policy (🎯T194.2) does not
-		// stop them ten minutes after the reservation ends. An app the
-		// action launched is never the idle sweep's to stop, even when an
-		// earlier agent's launch had already registered it.
-		before := h.launched.OnDevice(a.DeviceID)
-		defer func() {
-			for _, b := range h.launched.OnDevice(a.DeviceID) {
-				if !slices.Contains(before, b) || b == a.Params["launch"] {
-					h.launched.Forget(a.DeviceID, b)
-				}
-			}
-		}()
 	}
 
 	runCtx, cancel := context.WithTimeout(ctx, maxExecDuration)
@@ -392,6 +388,11 @@ func (h *Handler) runAction(ctx context.Context, a pending.Action, args *actionR
 		return "", fmt.Errorf("waiting for %s: %w", a.Device, err)
 	}
 	defer release()
+	// Hand over before the lifecycle gate opens. Never leave a
+	// pending launch in the idle registry, including across a crash.
+	if b := a.Params["launch"]; b != "" {
+		defer h.launched.Forget(a.DeviceID, b)
+	}
 	h.launched.Touch(a.DeviceID, time.Now())
 
 	if snap != nil {
@@ -407,8 +408,12 @@ func (h *Handler) runAction(ctx context.Context, a pending.Action, args *actionR
 		run.out = append(run.out, "already installed before the daemon restarted")
 	}
 	if a.Params["launch"] != "" {
-		if done(stepLaunch) {
+		if done(stepLaunchWithheld) {
+			run.out = append(run.out, "not launched: prepared but never submitted")
+		} else if done(stepLaunch) {
 			run.out = append(run.out, "not launched again: the launch was already sent before the daemon restarted")
+		} else if done(stepLaunchPrepared) {
+			run.out = append(run.out, "not launched again: prepared before restart, submission unknown")
 		} else if err := run.launch(runCtx); err != nil {
 			return "", err
 		}
@@ -483,10 +488,12 @@ func (r *actionRun) install(ctx context.Context, snap *buildSnapshot) error {
 				var refused error
 				guardRan := false
 				guard := func(gctx context.Context) error { guardRan = true; refused = final(gctx); return refused }
-				err := device.Mutate(wctx, "warn", guard, func(pctx context.Context) (device.Staged, error) {
+				err := device.Mutate(wctx, id, "warn", guard, func(pctx context.Context) (device.Staged, error) {
 					return device.StageAndroidWarn(pctx, id, r.bundle, action, &sent, &said)
 				})
 				switch {
+				case !sent && err == nil && !guardRan:
+					return final(ctx)
 				case refused != nil, ctx.Err() != nil:
 					// The last check said no, or the plan was cancelled:
 					// the plan ends here.
@@ -532,7 +539,7 @@ func (r *actionRun) install(ctx context.Context, snap *buildSnapshot) error {
 			}
 			// Asked now, with the app still in front: after the install it
 			// is gone and nothing says whether the owner was in it.
-			if mode := a.Params[launchGuardParam]; mode == launchGuardRelaunch || mode == launchGuardRelaunchOnly {
+			if mode := a.Params[launchGuardParam]; device.Operation(ctx) == "install" && (mode == launchGuardRelaunch || mode == launchGuardRelaunchOnly) {
 				r.inFront = h.wasInFront(ctx, r.target, r.bundle)
 			}
 			// Last, after the warning and its wait and after the device
@@ -548,7 +555,9 @@ func (r *actionRun) install(ctx context.Context, snap *buildSnapshot) error {
 					if err := final(fctx); err != nil {
 						return err
 					}
-					r.replacedAt = time.Now()
+					if device.Operation(fctx) == "install" {
+						r.replacedAt = time.Now()
+					}
 					return nil
 				}})
 			return err
@@ -576,16 +585,24 @@ func (r *actionRun) install(ctx context.Context, snap *buildSnapshot) error {
 //     the registrar's explicit "open it when the device is ready".
 func (r *actionRun) launchPolicy(ctx context.Context, bundle string) string {
 	mode := r.a.Params[launchGuardParam]
-	// A plan that waited for its owner to be away (a pending action or a
-	// standing order with when=idle) opens the app only if they still
-	// are. The app the plan just installed is not "the owner's app in
-	// front" for that rule: only someone's presence counts.
 	if r.a.When == pending.WhenIdle {
-		if why, err := r.h.installBlocker(ctx, r.target, nil); err != nil {
-			return "cannot tell whether the owner is away: " + err.Error()
-		} else if why != "" {
+		if mode == launchGuardRelaunchOnly && !r.inFront {
+			return "the app was not in front before it was replaced"
+		}
+		adapter, err := r.h.adapterFor(r.target)
+		if err != nil {
+			return err.Error()
+		}
+		act, err := r.h.activityOf(ctx, adapter, r.target.ID)
+		// No transient-surface or iOS exception for idle actions. All
+		// predicates must be true of the very same observation.
+		if why := launchObservation(act, err, bundle, false); why != "" {
 			return why
 		}
+		if !act.InputIdleKnown || act.InputIdle < idleInstallAfter {
+			return "the screen is on and unlocked without evidence of two minutes idle"
+		}
+		return ""
 	}
 	switch {
 	case mode == launchGuardRelaunchOnly && !r.inFront:
@@ -602,8 +619,15 @@ func (r *actionRun) launchPolicy(ctx context.Context, bundle string) string {
 func (r *actionRun) launch(ctx context.Context) error {
 	h, a := r.h, r.a
 	bundle := a.Params["launch"]
+	prepared, attempted := false, false
 	err := r.dispatch(ctx, mutation{what: "launch",
 		policy: func(ctx context.Context) error {
+			if device.Operation(ctx) == "launch" && !prepared && r.args.Mark != nil {
+				if err := r.args.Mark(stepLaunchPrepared); err != nil {
+					return fmt.Errorf("not launched: %w", err)
+				}
+				prepared = true
+			}
 			if tr := h.trend(r.target.ID); tr.Held() {
 				return &stepSkipped{a.Device + " is held for recharge: battery " + tr.Reason}
 			}
@@ -612,28 +636,43 @@ func (r *actionRun) launch(ctx context.Context) error {
 			if why := r.launchPolicy(ctx, bundle); why != "" {
 				return &stepSkipped{why}
 			}
-			// Recorded before it is sent: a launch is at most once. A
-			// run that resumes after a restart must not open the app
-			// over its owner again, so a launch that cannot be recorded
-			// is not sent.
-			if r.args.Mark != nil {
-				if err := r.args.Mark(stepLaunch); err != nil {
-					return fmt.Errorf("not launched: %w", err)
-				}
-			}
 			return nil
 		},
 		do: func(ctx context.Context, adapter device.Adapter, id string, final func(context.Context) error) error {
-			return h.launchOn(ctx, &launchArgs{Adapter: adapter, Platform: r.target.Platform, ID: id, BundleID: bundle, Final: final})
+			return h.launchOn(ctx, &launchArgs{Adapter: adapter, Platform: r.target.Platform, ID: id, BundleID: bundle, Final: func(ctx context.Context) error {
+				if err := final(ctx); err != nil {
+					return err
+				}
+				// Once any launch attempt was allowed, a refused retry
+				// cannot certify that the launch was never submitted.
+				if device.Operation(ctx) == "launch" {
+					attempted = true
+				}
+				return nil
+			}})
 		}})
 	var skipped *stepSkipped
 	switch {
 	case errors.As(err, &skipped):
-		r.out = append(r.out, "not launched: "+skipped.why)
+		if attempted {
+			r.out = append(r.out, "launch retry withheld: "+skipped.why)
+		} else if prepared {
+			if err := r.args.Mark(stepLaunchWithheld); err != nil {
+				return fmt.Errorf("prepared but never submitted: %w", err)
+			}
+			r.out = append(r.out, "not launched: prepared but never submitted: "+skipped.why)
+		} else {
+			r.out = append(r.out, "not launched: "+skipped.why)
+		}
 	case err != nil:
 		return fmt.Errorf("launch %s on %s: %w", bundle, a.Device, err)
 	default:
 		r.changed = true
+		if r.args.Mark != nil {
+			if err := r.args.Mark(stepLaunch); err != nil {
+				return fmt.Errorf("launched, but recording the outcome failed: %w", err)
+			}
+		}
 		r.out = append(r.out, fmt.Sprintf("launched %s on %s", bundle, a.Device))
 	}
 	return nil
@@ -772,6 +811,9 @@ func (e *pinRefusal) Unwrap() error { return e.err }
 // another device, and nothing here resolves the id through the
 // inventory at all: the adapter is chosen by the pinned platform.
 func (h *Handler) assertPinned(t deviceTarget) error {
+	if t.Platform == "android" && !inventory.StableAndroidID(t.ID) {
+		return fmt.Errorf("wireless adb endpoint %q is not a stable hardware id", t.ID)
+	}
 	if t.ID == "" || (t.Platform != "ios" && t.Platform != "android") {
 		return fmt.Errorf("%q has no pinned hardware id; not touching it", t.Alias)
 	}
@@ -819,7 +861,7 @@ func pendingReadyWord(a pending.Action) string {
 	case pending.WhenUsable:
 		return "usable (connected, authorised, booted and unlocked)"
 	case pending.WhenIdle:
-		return "idle (usable, and its owner is away)"
+		return "idle (reachable, and its owner is away)"
 	}
 	return "connected"
 }
@@ -902,6 +944,9 @@ func (h *Handler) handlePendingAdd(args map[string]any) (*mcpgo.CallToolResult, 
 		id = entry.IOSUUID
 	case "android":
 		id = entry.AndroidSerial
+		if !inventory.StableAndroidID(id) {
+			return toolErr("pending_add: %s needs a stable USB serial, not a wireless adb endpoint", ref)
+		}
 	default:
 		return toolErr("pending actions need an iOS or Android device; %s is %s", ref, platform)
 	}
@@ -1009,7 +1054,7 @@ func (h *Handler) handlePendingCancel(args map[string]any) (*mcpgo.CallToolResul
 func pendingDefinitions() []mcpgo.Tool {
 	return []mcpgo.Tool{
 		mcpgo.NewTool("pending_add",
-			mcpgo.WithDescription("Register a pending action (🎯T313, 🎯T314): an install and/or a launch that spyder carries out on `device` the next time it becomes usable (when=usable, the default: connected, authorised, booted and not locked behind a PIN, pattern, password or passcode), idle (when=idle: usable and its owner is away, so an install never cuts into an app in use) or connected (when=connected), or at once if it already is. With neither it only reports the transition, so no agent has to ask the owner whether a device is plugged in or unlocked; while connected but not usable, `pending` shows why under `blocked`. It runs inside the daemon with no agent awake, under a reservation on that device (waiting while another owner holds it, but not past the ttl), once, and reports done (with what it did), failed (with the device's own error) or expired to `t3_thread` (via `t3 thread send`) and/or `webhook_url`. It acts only on the hardware the alias named when the action was made: if the alias has since been edited to mean another device, it refuses. `install` is an absolute .apk or .app path; spyder sends a private copy of the build. `launch` is a bundle id, and when both are given it must be the app the build installs. Unattended actions run no scripts (they could mutate the device through verbs that are not re-checked at the moment they act); run a script yourself with app_exec. Survives daemon restarts (a launch already sent is not sent again); list with `pending`, cancel with `pending_cancel`."),
+			mcpgo.WithDescription("Register a pending action (🎯T313, 🎯T314): an install and/or a launch that spyder carries out on `device` the next time it becomes usable (when=usable, the default: connected, authorised, booted and not locked behind a PIN, pattern, password or passcode), idle (when=idle: an Android install can proceed behind a secure lock when its owner is away, so an install never cuts into an app in use) or connected (when=connected), or at once if it already is. With neither it only reports the transition, so no agent has to ask the owner whether a device is plugged in or unlocked; while connected but not usable, `pending` shows why under `blocked`. It runs inside the daemon with no agent awake, under a reservation on that device (waiting while another owner holds it, but not past the ttl), once, and reports done (with what it did), failed (with the device's own error) or expired to `t3_thread` (via `t3 thread send`) and/or `webhook_url`. It acts only on the hardware the alias named when the action was made: if the alias has since been edited to mean another device, it refuses. `install` is an absolute .apk or .app path; spyder sends a private copy of the build. `launch` is a bundle id, and when both are given it must be the app the build installs. Unattended actions run no scripts (they could mutate the device through verbs that are not re-checked at the moment they act); run a script yourself with app_exec. Survives daemon restarts (a launch already sent is not sent again); list with `pending`, cancel with `pending_cancel`."),
 			mcpgo.WithString("device", mcpgo.Required(), mcpgo.Description("Inventory alias of an iOS or Android device")),
 			mcpgo.WithString("install", mcpgo.Description("Absolute path of the build to install (.apk or .app); a private copy is sent (adb install -r on Android)")),
 			mcpgo.WithString("launch", mcpgo.Description("Bundle id to launch, after the install when there is one. An action that waited for the owner to be away (when=idle) opens the app only if they still are and the device says the launcher or the app itself is in front, on every device")),

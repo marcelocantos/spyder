@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/danielpaulus/go-ios/ios"
 	"strings"
+	"time"
 )
 
 // Usable reports whether a connected device can be driven now: booted
@@ -36,7 +38,7 @@ func Reachable(ctx context.Context, platform, id string) (ok bool, reason string
 	if platform != "android" {
 		return Usable(ctx, platform, id)
 	}
-	out, stderr, err := androidAdb(ctx, "-s", id, "shell", `echo "boot_completed=$(getprop sys.boot_completed)"`)
+	out, stderr, err := adbProbe(ctx, "-s", id, "shell", `echo "boot_completed=$(getprop sys.boot_completed)"`)
 	if err != nil {
 		return false, "", fmt.Errorf("adb: %s", truncate(strings.TrimSpace(string(stderr)+" "+err.Error()), 160))
 	}
@@ -55,7 +57,7 @@ const androidUsableScript = `echo "boot_completed=$(getprop sys.boot_completed)"
 	`dumpsys lock_settings | grep "CredentialType:"`
 
 func androidUsable(ctx context.Context, id string) (bool, string, error) {
-	out, stderr, err := androidAdb(ctx, "-s", id, "shell", androidUsableScript)
+	out, stderr, err := adbProbe(ctx, "-s", id, "shell", androidUsableScript)
 	if err != nil {
 		return false, "", fmt.Errorf("adb: %s", truncate(strings.TrimSpace(string(stderr)+" "+err.Error()), 160))
 	}
@@ -89,4 +91,40 @@ func iosUsable(ctx context.Context, id string) (bool, string, error) {
 		return false, "locked behind a passcode", nil
 	}
 	return true, "", nil
+}
+
+// ConnectionID identifies an attachment, not hardware. A failed probe
+// must not turn a readiness flap or daemon restart into a retry.
+func ConnectionID(parent context.Context, platform, id string) string {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	switch platform {
+	case "android":
+		raw, _, err := adbProbe(ctx, "devices", "-l")
+		if err != nil {
+			return ""
+		}
+		for line := range strings.SplitSeq(string(raw), "\n") {
+			f := strings.Fields(line)
+			if len(f) < 3 || f[0] != id || f[1] != "device" {
+				continue
+			}
+			for _, s := range f[2:] {
+				if strings.HasPrefix(s, "transport_id:") {
+					return s
+				}
+			}
+		}
+	case "ios":
+		list, err := bounded(ctx, ios.ListDevices, nil)
+		if err != nil {
+			return ""
+		}
+		for _, d := range list.DeviceList {
+			if d.Properties.SerialNumber == id && d.Properties.ConnectionType == "USB" {
+				return fmt.Sprintf("usb:%d", d.DeviceID)
+			}
+		}
+	}
+	return ""
 }

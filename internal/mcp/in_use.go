@@ -63,10 +63,10 @@ func (h *Handler) appInUse(ctx context.Context, adapter device.Adapter, id, bund
 	case err != nil && personal:
 		return "cannot tell whether the owner is using this personal device: " + err.Error()
 	case err != nil:
-		return ""
+		return "cannot establish that the app is in the background: " + err.Error()
 	case act.InFront(bundle):
 		return bundle + " is the foreground app"
-	case act.InUse() && act.ForegroundSupported && !act.ForegroundKnown:
+	case act.InUse() && !act.ForegroundKnown:
 		return "the screen is on and unlocked and the device did not say what is in front"
 	case personal && act.InUse():
 		return "this is a personal device and its screen is on and unlocked"
@@ -165,6 +165,9 @@ func (h *Handler) launchBlocker(ctx context.Context, t deviceTarget, bundle stri
 		return err.Error()
 	}
 	act, err := h.activityOf(ctx, adapter, t.ID)
+	return launchObservation(act, err, bundle, relaunch)
+}
+func launchObservation(act device.Activity, err error, bundle string, relaunch bool) string {
 	switch {
 	case err != nil:
 		return "cannot tell what is on the screen: " + err.Error()
@@ -214,11 +217,16 @@ const (
 // by itself; the owner pulling the shade down is a touch, and then the
 // shade is where they are.
 func (h *Handler) relaunchBlocker(ctx context.Context, t deviceTarget, bundle string, replaced time.Time) string {
+	adapter, err := h.adapterFor(t)
+	if err != nil {
+		return err.Error()
+	}
 	deadline := time.Now().Add(relaunchSettle)
 	for {
-		why := h.launchBlocker(ctx, t, bundle, true)
+		act, err := h.activityOf(ctx, adapter, t.ID)
+		why := launchObservation(act, err, bundle, true)
 		if why == launchTransient && time.Now().After(deadline) {
-			if h.untouchedSince(ctx, t, replaced) {
+			if !replaced.IsZero() && act.InputIdleKnown && act.InputIdle >= time.Since(replaced) {
 				return ""
 			}
 			return "the notification shade is in front and the screen was touched since the app was replaced"
@@ -232,21 +240,6 @@ func (h *Handler) relaunchBlocker(ctx context.Context, t deviceTarget, bundle st
 		case <-time.After(relaunchPoll):
 		}
 	}
-}
-
-// untouchedSince reports positive evidence that nobody has touched the
-// device since when: it says how long since the last input, and that is
-// longer.
-func (h *Handler) untouchedSince(ctx context.Context, t deviceTarget, when time.Time) bool {
-	if when.IsZero() {
-		return false
-	}
-	adapter, err := h.adapterFor(t)
-	if err != nil {
-		return false
-	}
-	act, err := h.activityOf(ctx, adapter, t.ID)
-	return err == nil && act.InputIdleKnown && act.InputIdle >= time.Since(when)
 }
 
 // wasInFront says whether the app is, as far as the device says, in front
@@ -269,4 +262,26 @@ func (h *Handler) wasInFront(ctx context.Context, t deviceTarget, bundle string)
 		return act.InFront(bundle)
 	}
 	return !act.ForegroundSupported
+}
+
+// Compare every alias for the pinned id. For idle stops there must be
+// no lease. A plan must still own the reservation it acquired.
+func (h *Handler) leaseChanged(id, owner string) string {
+	if h.reservations == nil {
+		return "no reservation store"
+	}
+	found := false
+	for _, r := range h.reservations.List() {
+		if r.Device != id && h.deviceIDForRef(r.Device) != id {
+			continue
+		}
+		if owner == "" || r.Owner != owner {
+			return "leased by " + r.Owner
+		}
+		found = true
+	}
+	if owner != "" && !found {
+		return "the plan no longer holds its lease"
+	}
+	return ""
 }

@@ -291,3 +291,9 @@ func readInventoryIfChanged(mod time.Time, size int64) ([]Entry, time.Time, int6
 	}
 	return entries, newMod, newSize, true
 }
+
+// StableAndroidID excludes endpoints whose next connection may be a
+// different phone, including adb's mDNS TLS service names.
+func StableAndroidID(id string) bool {
+	return id != "" && !strings.Contains(id, ":") && !strings.Contains(strings.ToLower(id), "_adb-tls-")
+}

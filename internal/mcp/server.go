@@ -499,46 +499,35 @@ func (h *Handler) installOn(ctx context.Context, a *installArgs) ([]string, erro
 		defer h.ops.setInstalling(op, false)
 	}
 	abort := a.Abort
-	if abort == nil {
+	if device.Unattended(ctx) {
+		abort = ctx
+	} else if abort == nil {
 		abort = context.Background()
 	}
 	stop := h.beatUntilReturned()
 	defer stop()
-	// Preparation first, then the caller's last check, then the
-	// submission: the rule that a device operation is re-validated
-	// immediately before it is issued reaches inside the install.
+	// Each expansion write revalidates independently of the APK transfer.
 	installed := []string{filepath.Base(path)}
 	var obbErr error
-	err := device.Mutate(abort, "install", a.Final, func(pctx context.Context) (device.Staged, error) {
-		ended := goios.LifecyclePhase(ctx, "install.prepare")
-		s, err := device.StageInstall(pctx, adapter, id, path)
-		ended(err)
-		if err != nil || s.Commit == nil {
-			return s, err
-		}
-		transfer := s.Commit
-		// The commit is the install: the app, then (Android) its OBB
-		// files, which are part of the same build.
-		s.Commit = func(cctx context.Context) error {
-			ended := goios.LifecyclePhase(ctx, "install.transfer")
-			err := transfer(cctx)
-			ended(err)
-			if err != nil || len(obbs) == 0 {
-				return err
-			}
-			ended = goios.LifecyclePhase(ctx, "install.expansion")
-			written, err := exp.InstallExpansion(cctx, id, path, obbs)
-			ended(err)
-			installed = append(installed, written...)
-			if err != nil {
-				obbErr = fmt.Errorf("APK installed but OBB push failed: %w", err)
-			}
-			return nil
-		}
-		return s, nil
-	})
-	if err != nil {
+	if err := device.InstallGuarded(abort, ctx, adapter, id, path, a.Final); err != nil {
 		return nil, err
+	}
+	if len(obbs) > 0 {
+		if device.Unattended(abort) {
+			if err := h.ledger.record(id, bundleID, sent, true); err != nil {
+				return installed, err
+			}
+		}
+		ended := goios.LifecyclePhase(ctx, "install.expansion")
+		err := device.Mutate(abort, id, "install", a.Final, func(ctx context.Context) (device.Staged, error) {
+			written, err := exp.InstallExpansion(ctx, id, path, obbs)
+			installed = append(installed, written...)
+			return device.Staged{}, err
+		})
+		ended(err)
+		if err != nil {
+			obbErr = fmt.Errorf("APK installed but OBB push failed: %w", err)
+		}
 	}
 	// What was sent is known only if it was a private copy or the path
 	// held still for the whole transfer.

@@ -24,6 +24,7 @@ import (
 
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/goios"
+	"github.com/marcelocantos/spyder/internal/inventory"
 	"github.com/marcelocantos/spyder/internal/pending"
 	"github.com/marcelocantos/spyder/internal/standing"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
@@ -359,6 +360,9 @@ func (h *Handler) handleOrderAdd(args map[string]any) (*mcpgo.CallToolResult, er
 			ref.ID = entry.IOSUUID
 		case "android":
 			ref.ID = entry.AndroidSerial
+			if !inventory.StableAndroidID(ref.ID) {
+				return toolErr("order_add: %s needs a stable USB serial, not a wireless adb endpoint", name)
+			}
 		default:
 			return toolErr("standing orders need iOS or Android devices; %s is %s", name, entry.Platform)
 		}

@@ -690,23 +690,30 @@ func (m *Manager) GetOrCreateListener(key AppKey) (*Listener, error) {
 // GetOrCreateListenerAt binds to LAN only for peers whose app cannot reach
 // host loopback. A key cannot silently change exposure while active.
 func (m *Manager) GetOrCreateListenerAt(key AppKey, lan bool) (*Listener, error) {
+	l, _, err := m.AcquireListener(key, lan)
+	return l, err
+}
+
+// AcquireListener reports creation atomically so a failed launch only
+// unwinds a mapping it created, never an existing app's shared channel.
+func (m *Manager) AcquireListener(key AppKey, lan bool) (*Listener, bool, error) {
 	if key.DeviceID == "" || key.BundleID == "" {
-		return nil, fmt.Errorf("appchannel: GetOrCreateListener: key.DeviceID and key.BundleID are required")
+		return nil, false, fmt.Errorf("appchannel: GetOrCreateListener: key.DeviceID and key.BundleID are required")
 	}
 	m.mu.Lock()
 	if l, ok := m.keyed[key]; ok {
 		m.mu.Unlock()
 		l.Touch()
 		if l.lan != lan {
-			return nil, fmt.Errorf("appchannel: listener %v already uses LAN=%t", key, l.lan)
+			return nil, false, fmt.Errorf("appchannel: listener %v already uses LAN=%t", key, l.lan)
 		}
-		return l, nil
+		return l, false, nil
 	}
 	m.mu.Unlock()
 
 	l, err := m.startListener(StartParams{Key: key, LAN: lan})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	// Race-resolve: another caller may have created concurrently.
 	m.mu.Lock()
@@ -716,14 +723,14 @@ func (m *Manager) GetOrCreateListenerAt(key AppKey, lan bool) (*Listener, error)
 		l.Stop()
 		existing.Touch()
 		if existing.lan != lan {
-			return nil, fmt.Errorf("appchannel: listener %v already uses LAN=%t", key, existing.lan)
+			return nil, false, fmt.Errorf("appchannel: listener %v already uses LAN=%t", key, existing.lan)
 		}
-		return existing, nil
+		return existing, false, nil
 	}
 	m.keyed[key] = l
 	m.mu.Unlock()
 	l.Touch()
-	return l, nil
+	return l, true, nil
 }
 
 // LookupKeyed returns the keyed listener for `key` if one exists.
