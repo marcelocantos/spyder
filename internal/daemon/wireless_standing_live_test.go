@@ -22,6 +22,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/adbserver"
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/inventory"
+	"github.com/marcelocantos/spyder/internal/requester"
 	"github.com/marcelocantos/spyder/internal/usbmuxstub"
 )
 
@@ -99,6 +100,11 @@ func TestWirelessStandingOrder_Live(t *testing.T) {
 	if err := os.WriteFile(apk, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
+	// Built an hour ago, so a copy written later is the newer build.
+	earlier := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(apk, earlier, earlier); err != nil {
+		t.Fatal(err)
+	}
 	port := func() string {
 		ln, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
@@ -114,6 +120,7 @@ func TestWirelessStandingOrder_Live(t *testing.T) {
 	t.Setenv("SPYDER_IDLE_HALT", "off")
 	t.Setenv("SPYDER_IOS_TUNNEL_BINARY", filepath.Join(dir, "no-ios"))
 	t.Setenv("SPYDER_PIGEON_RELAY", "")
+	t.Setenv(requester.ThreadEnv, "")
 
 	// Enrol over USB on the host server, into this test's data directory.
 	usbRows, err := adbserver.Census(t.Context(), realADB)
@@ -214,7 +221,7 @@ func TestWirelessStandingOrder_Live(t *testing.T) {
 		ID string `json:"id"`
 	}
 	out := cli("order", "add", "--bundle-id", pkg, "--device", alias, "--glob", filepath.Join(apkDir, "*.apk"),
-		"--launch", "true", "--relaunch", "true", "--warn-action", pkg+".SPYDER_T322_NOOP", "--warn-seconds", "0.5",
+		"--when", "usable", "--launch", "true", "--relaunch", "true", "--warn-action", pkg+".SPYDER_T322_NOOP", "--warn-seconds", "0.5",
 		"--name", "T322 live", "--webhook-url", hook.URL)
 	_ = json.Unmarshal(out, &added)
 	t.Logf("order added: %.300s", out)
@@ -223,19 +230,48 @@ func TestWirelessStandingOrder_Live(t *testing.T) {
 	}
 	select {
 	case rep := <-reports:
-		if rep["state"] != "installed" {
+		if rep["event"] != "order.installed" {
 			t.Fatalf("order report: %+v\norders: %s", rep, cli("order", "list"))
 		}
 	case <-time.After(4 * time.Minute):
 		t.Fatalf("no report; orders: %s", cli("order", "list"))
 	}
 
+	// The launch returns once Android has the intent; the process follows.
+	running := func(not string) string {
+		for range 30 {
+			if pid := hostADB("shell", "pidof", pkg); pid != "" && pid != not {
+				return pid
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		return ""
+	}
+	pid := running("")
+	if pid == "" {
+		t.Fatal("installed but not running: the launch did not happen")
+	}
+	// A newer build over the running app: warned, replaced, relaunched
+	// (the Fold's everyday case).
+	newer := filepath.Join(apkDir, "app-live2.apk")
+	if err := os.WriteFile(newer, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case rep := <-reports:
+		out, _ := rep["output"].(string)
+		if rep["event"] != "order.installed" || !strings.Contains(out, "installed app-live2.apk") || strings.Contains(out, "not sent") {
+			t.Fatalf("second report: %+v\norders: %s", rep, cli("order", "list"))
+		}
+	case <-time.After(4 * time.Minute):
+		t.Fatalf("no second report; orders: %s", cli("order", "list"))
+	}
+	if again := running(pid); again == "" {
+		t.Fatalf("not relaunched: pid %q before, none new after", pid)
+	}
 	// The phone has the app and runs it: checked on the host server.
 	if got := hostADB("shell", "pm", "list", "packages", pkg); !strings.Contains(got, "package:"+pkg) {
 		t.Fatalf("not installed on the phone: %q", got)
-	}
-	if got := hostADB("shell", "pidof", pkg); got == "" {
-		t.Fatal("installed but not running: the relaunch did not happen")
 	}
 	// Every unattended device command over Wi-Fi carried the guard; the
 	// only unguarded -t commands are identity reads and proofs.
