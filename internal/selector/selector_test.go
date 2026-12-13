@@ -301,3 +301,26 @@ func containsStr(s, sub string) bool {
 	}
 	return false
 }
+
+// Canonical identity is the matcher's own normalisation: selectors that
+// match the same devices print the same, and model family, tags and OS
+// bounds that differ only in ways the matcher ignores make no difference.
+func TestCanonicalFollowsMatcher(t *testing.T) {
+	a := Selector{Platform: "Android", ModelFamily: "IPad", Tags: []string{"Phone", "samsung", "phone"}, OSMin: "014.0", Attrs: map[string]string{"oem": "samsung", "form": "phone"}}
+	b := Selector{Platform: "android", ModelFamily: "ipad", Tags: []string{"SAMSUNG", "phone"}, OSMin: "14", Attrs: map[string]string{"form": "phone", "oem": "samsung"}}
+	if a.Canonical() != b.Canonical() {
+		t.Fatalf("%s != %s", a.Canonical(), b.Canonical())
+	}
+	c := Candidate{Info: device.Info{Platform: "android", Model: "iPad Pro", OS: "14.2"}, Entry: inventory.Entry{Tags: []string{"phone", "Samsung"}, Attrs: map[string]string{"oem": "samsung", "form": "phone"}}}
+	ma, _ := Match(a, c)
+	mb, _ := Match(b, c)
+	if !ma || !mb {
+		t.Fatalf("both should match: %v %v", ma, mb)
+	}
+	// Attrs match exactly, so a different attr value is a different selector.
+	d := b
+	d.Attrs = map[string]string{"form": "Phone", "oem": "samsung"}
+	if d.Canonical() == b.Canonical() {
+		t.Fatal("attr case is significant to the matcher and must be to the identity")
+	}
+}

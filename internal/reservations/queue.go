@@ -59,8 +59,11 @@ type Waiter struct {
 	Enqueued   time.Time `json:"enqueued_at"`
 	Deadline   time.Time `json:"deadline"`
 	LastSeen   time.Time `json:"last_seen"`
-	// Granted is the device handed to this waiter, once it has one.
-	Granted string `json:"granted,omitempty"`
+	// Granted is the device handed to this waiter, once it has one, and
+	// GrantGen the generation of the claim taken for it (so giving the
+	// claim back never releases a renewal made since).
+	Granted  string `json:"granted,omitempty"`
+	GrantGen uint64 `json:"grant_gen,omitempty"`
 	// Blocked says why the waiter has not been served (holders, or a
 	// device admission refuses), as of the last Serve.
 	Blocked string `json:"blocked,omitempty"`
@@ -233,7 +236,7 @@ func (q *Queue) Regrant(ticket string) {
 	defer q.mu.Unlock()
 	for _, w := range q.waiters {
 		if w.Ticket == ticket {
-			w.Granted = ""
+			w.Granted, w.GrantGen = "", 0
 			q.signalLocked()
 		}
 	}
@@ -328,7 +331,7 @@ func (q *Queue) Wants(key string) int {
 //
 // free and grant run without the queue lock held, so they may consult
 // the reservation store and the inventory.
-func (q *Queue) Serve(free func(w Waiter, key string) string, grant func(w Waiter, key string) bool, undo func(w Waiter, key string)) []Waiter {
+func (q *Queue) Serve(free func(w Waiter, key string) string, grant func(w Waiter, key string) (gen uint64, ok bool), undo func(w Waiter, key string, gen uint64)) []Waiter {
 	pending := q.Waiters()
 	taken := map[string]bool{}
 	var served []Waiter
@@ -352,7 +355,8 @@ func (q *Queue) Serve(free func(w Waiter, key string) string, grant func(w Waite
 				why = append(why, key+": "+reason)
 				continue
 			}
-			if !grant(w, key) {
+			gen, ok := grant(w, key)
+			if !ok {
 				why = append(why, key+": taken while granting")
 				continue
 			}
@@ -361,11 +365,11 @@ func (q *Queue) Serve(free func(w Waiter, key string) string, grant func(w Waite
 			// the waiter is still here and now holds the grant (and a later
 			// Leave hands it back), or it has already left and the claim is
 			// undone here. No claim is ever left without a waiter.
-			if !q.publish(w.Ticket, key) {
-				undo(w, key)
+			if !q.publish(w.Ticket, key, gen) {
+				undo(w, key, gen)
 				break
 			}
-			w.Granted = key
+			w.Granted, w.GrantGen = key, gen
 			served = append(served, w)
 			break
 		}
@@ -384,12 +388,12 @@ func (q *Queue) Serve(free func(w Waiter, key string) string, grant func(w Waite
 }
 
 // publish records a grant on a waiter that is still queued.
-func (q *Queue) publish(ticket, key string) bool {
+func (q *Queue) publish(ticket, key string, gen uint64) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for _, w := range q.waiters {
 		if w.Ticket == ticket && w.Granted == "" {
-			w.Granted = key
+			w.Granted, w.GrantGen = key, gen
 			w.Blocked = ""
 			q.signalLocked()
 			return true

@@ -117,7 +117,7 @@ func (h *Handler) serveQueue() {
 	for _, w := range q.Prune() {
 		slog.Info("reserve queue: waiter left", "ticket", w.Ticket, "owner", w.Owner, "want", w.Want, "granted", w.Granted)
 		if w.Granted != "" {
-			_ = h.reservations.Release(w.Granted, w.Owner) // its claim, if still held
+			h.reservations.ReleaseExact(w.Granted, w.Owner, w.GrantGen) // its claim, if still held
 		}
 	}
 	// A grant whose claim lapsed (nobody came for it in time) goes back
@@ -147,13 +147,14 @@ func (h *Handler) serveQueue() {
 			}
 			return h.grantRefusal(w, key)
 		},
-		func(w reservations.Waiter, key string) bool {
-			_, err := h.reservations.Acquire(key, w.Owner, queueClaimTTL, w.Note)
-			return err == nil
+		func(w reservations.Waiter, key string) (uint64, bool) {
+			r, err := h.reservations.Acquire(key, w.Owner, queueClaimTTL, w.Note)
+			return r.Gen, err == nil
 		},
-		func(w reservations.Waiter, key string) {
-			// The waiter left while its grant was being taken.
-			_ = h.reservations.Release(key, w.Owner)
+		func(w reservations.Waiter, key string, gen uint64) {
+			// The waiter left while its grant was being taken: give back
+			// exactly that claim, not a renewal its owner made since.
+			h.reservations.ReleaseExact(key, w.Owner, gen)
 		},
 	)
 	for _, w := range served {
@@ -272,7 +273,7 @@ func (h *Handler) waitLease(ctx context.Context, w reservations.Waiter, req leas
 func (h *Handler) abandonWaiter(w reservations.Waiter) {
 	left, ok := h.resvQueue().Leave(w.Ticket)
 	if ok && left.Granted != "" && h.reservations != nil {
-		_ = h.reservations.Release(left.Granted, left.Owner)
+		h.reservations.ReleaseExact(left.Granted, left.Owner, left.GrantGen)
 	}
 	slog.Info("reserve queue: caller went away", "ticket", w.Ticket, "owner", w.Owner, "granted", left.Granted)
 }
@@ -289,7 +290,7 @@ func (h *Handler) claimGrant(ctx context.Context, w reservations.Waiter, req lea
 	if why := h.grantRefusal(w, w.Granted); why != "" {
 		// It became ineligible between grant and claim: give it back and
 		// keep waiting for another.
-		_ = h.reservations.Release(w.Granted, w.Owner)
+		h.reservations.ReleaseExact(w.Granted, w.Owner, w.GrantGen)
 		h.resvQueue().Regrant(w.Ticket)
 		return nil, fmt.Errorf("%w: %s: %s", errRegranted, w.Granted, why)
 	}
@@ -299,7 +300,7 @@ func (h *Handler) claimGrant(ctx context.Context, w reservations.Waiter, req lea
 	}
 	if left.Granted != w.Granted {
 		if left.Granted != "" {
-			_ = h.reservations.Release(left.Granted, left.Owner)
+			h.reservations.ReleaseExact(left.Granted, left.Owner, left.GrantGen)
 		}
 		return nil, fmt.Errorf("the grant of %s changed before it was claimed; call again with wait_seconds", w.Granted)
 	}
