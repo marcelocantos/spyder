@@ -32,6 +32,11 @@ type Activity struct {
 	// ForegroundSupported is false on a platform that can never say what
 	// is in front (iOS), as opposed to one whose probe failed this time.
 	ForegroundSupported bool
+	// Transient is true when a system surface that sits over apps has the
+	// focus (the status bar, the notification shade, an install notice:
+	// com.android.systemui). It is not an app the owner went to; what is
+	// beneath it is not said, so ForegroundKnown is false.
+	Transient bool
 	// InputIdle is the time since the last user input, when the device
 	// says (InputIdleKnown).
 	InputIdle      time.Duration
@@ -78,6 +83,9 @@ func (a *AndroidAdapter) Activity(ctx context.Context, id string) (Activity, err
 	act.ForegroundSupported = true
 	if fg, _, err := androidAdb(ctx, "-s", id, "shell", androidForegroundScript); err == nil {
 		act.Foreground, act.Home, act.ForegroundKnown = parseAndroidForeground(string(fg))
+		if act.ForegroundKnown && transientSurface[act.Foreground] {
+			act.Foreground, act.ForegroundKnown, act.Transient = "", false, true
+		}
 	}
 	return act, nil
 }
@@ -108,6 +116,14 @@ func parseAndroidForeground(out string) (pkg string, home, known bool) {
 		return "", true, true
 	}
 	return pkg, false, true
+}
+
+// transientSurface lists packages that take the focus over the app a
+// person is in without being an app they went to: the system UI draws
+// the status bar, the notification shade and the notices an install
+// shows. Seen with an app beneath, the owner is still in that app.
+var transientSurface = map[string]bool{
+	"com.android.systemui": true,
 }
 
 // parseAndroidActivity reads androidActivityScript's output. What the

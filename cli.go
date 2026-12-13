@@ -57,7 +57,7 @@ func init() {
 	cliCommands = []cliCommand{
 		{"devices", "spyder devices [--platform ios|android|all] [--json]", runDevices},
 		{"notify", "spyder notify subscribe EVENTS --webhook-url URL|- [--match FIELD=VALUE]... [--recurring] [--ttl 24h] | connected DEVICE --webhook-url URL|- [--platform ios|android] | events | publish custom.NAME [--data FIELD=VALUE]... [--device DEVICE] | list | cancel ID", runNotify},
-		{"pending", "spyder pending add DEVICE [--when usable|idle|connected] [--install PATH] [--launch BUNDLE] [--note TEXT] [--t3-thread ID] [--webhook-url URL|-] [--ttl 24h] | list | cancel ID", runPending},
+		{"pending", "spyder pending add DEVICE [--when usable|idle|connected] [--install PATH] [--launch BUNDLE] [--check is_running|crashes|logs]... [--bundle-id BUNDLE] [--note TEXT] [--t3-thread ID] [--webhook-url URL|-] [--ttl 24h] | list | cancel ID", runPending},
 		{"order", "spyder order add --bundle-id ID --device ALIAS [--device ALIAS]... --glob PATTERN [--when idle|usable] [--launch true|false] [--adopt] [--name TEXT] [--t3-thread ID] [--webhook-url URL|-] | list | remove ID", runOrder},
 		{"resolve", "spyder resolve (<name>|--on PREDICATE) [--json]", runResolve},
 		{"device-state", "spyder device-state <device> [--json]", runDeviceState},

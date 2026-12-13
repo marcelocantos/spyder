@@ -959,3 +959,54 @@ func TestPrepareIsUndoneWhenTheOrderIsNotRegistered(t *testing.T) {
 		t.Fatalf("%d orders, want the one that was registered", n)
 	}
 }
+
+// Round 3, 6: an install failure stays the reason the owner sees. A
+// build directory that cannot be read for one check says "no build
+// found" for that check; when it can be read again the retry is still
+// held back, and the order must show the failure again, not "no build
+// found" for ever.
+func TestInstallFailureIsShownAgainAfterATransientResolveFailure(t *testing.T) {
+	w := newWorld()
+	args := w.args(filepath.Join(t.TempDir(), "orders.json"))
+	var resolveErr error
+	inner := args.Resolve
+	args.Resolve = func(ctx context.Context, o Order) (Build, error) {
+		w.mu.Lock()
+		err := resolveErr
+		w.mu.Unlock()
+		if err != nil {
+			return Build{}, err
+		}
+		return inner(ctx, o)
+	}
+	m, err := Open(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { m.Run(ctx); close(done) }()
+	t.Cleanup(func() { stop(); <-done })
+	w.set(func() { w.connected["FOLD"], w.usable["FOLD"], w.failNext = true, true, true })
+	r := order(fold)
+	r.When = WhenUsable
+	if _, err := m.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	status := func() Status { return m.List()[0].Status["Fold"] }
+	eventually(t, "the install failure", func() bool { return status().State == StateFailed })
+	failure := status().Error
+	if !strings.Contains(failure, "INSTALL_FAILED_UPDATE_INCOMPATIBLE") {
+		t.Fatalf("failure = %q", failure)
+	}
+	w.set(func() { resolveErr = errors.New("the source found no build") })
+	eventually(t, "the transient resolve failure", func() bool { return status().State == StateNoBuild })
+	w.set(func() { resolveErr = nil })
+	eventually(t, "the failure to be shown again", func() bool { return status().State == StateFailed })
+	if st := status(); st.Error != failure || st.Build != "/b/app-1.apk" {
+		t.Fatalf("status = %+v, want the original failure and its build", st)
+	}
+	if n := w.count(); n != 0 {
+		t.Fatalf("retried %d time(s) on the same connection", n)
+	}
+}

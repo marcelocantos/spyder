@@ -5,6 +5,7 @@ package device
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -92,5 +93,25 @@ func TestAndroidActivityProbesUnderTheCallersContext(t *testing.T) {
 	cancel()
 	if _, err := a.Activity(cancelled, "SERIAL"); err == nil {
 		t.Error("a cancelled probe reported an activity")
+	}
+}
+
+// The Fold, 2026-12-13: an install's notice put com.android.systemui in
+// focus over Orthograph, and a relaunch read that as the owner being in
+// another app. System UI is a transient surface, not an app.
+func TestSystemUIIsATransientSurfaceNotAnApp(t *testing.T) {
+	restore := SetAndroidAdbForTest(func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		if strings.Contains(strings.Join(args, " "), "dumpsys activity") {
+			return []byte("  mFocusedApp=ActivityRecord{1 u0 com.android.systemui/.ImageWallpaper t1}\nhome=com.google.android.apps.nexuslauncher/.NexusLauncherActivity\n"), nil, nil
+		}
+		return []byte("mWakefulness=Awake\nisKeyguardShowing=false\n"), nil, nil
+	})
+	defer restore()
+	act, err := NewAndroidAdapter().Activity(context.Background(), "SERIAL")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if act.ForegroundKnown || !act.Transient || act.Foreground != "" || act.InFront("com.android.systemui") {
+		t.Fatalf("system UI read as an app: %+v", act)
 	}
 }

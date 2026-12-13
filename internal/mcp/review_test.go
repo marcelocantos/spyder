@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/androidobb"
+	"github.com/marcelocantos/spyder/internal/appchannel"
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/pending"
 	"github.com/marcelocantos/spyder/internal/standing"
@@ -880,7 +881,7 @@ func TestBuildWithALinkThatLeavesItIsRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		age()
-		if _, err := h.snapshotBuild(context.Background(), app, nil); err == nil || !strings.Contains(err.Error(), "outside the build") {
+		if _, err := h.snapshotBuild(context.Background(), app, nil); err == nil || !strings.Contains(err.Error(), "is a symbolic link to") {
 			t.Fatalf("%s link: %v, want the build refused", name, err)
 		}
 	}
@@ -1066,5 +1067,473 @@ func TestNothingUnattendedRunsWithoutReservations(t *testing.T) {
 	}
 	if len(c.all()) != 0 {
 		t.Fatalf("ran without reservations: %v", c.all())
+	}
+}
+
+// --- round 3: the review of 3b23d6bc..6015bd37 ------------------------------
+
+// stagedInstaller is an Android stub whose install has a preparation
+// apart from its submission, as the real adapter's has.
+type stagedInstaller struct {
+	*activityAdapter
+	calls *touched
+	// prepare runs as the device preparation.
+	prepare func(ctx context.Context) error
+}
+
+func (a *stagedInstaller) StageInstall(ctx context.Context, id, path string) (func(context.Context) error, error) {
+	a.calls.add("prepare " + id)
+	if a.prepare != nil {
+		if err := a.prepare(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return func(context.Context) error { a.calls.add("install " + id); return nil }, nil
+}
+
+func installs(c *touched) int {
+	n := 0
+	for _, call := range c.all() {
+		if strings.HasPrefix(call, "install ") {
+			n++
+		}
+	}
+	return n
+}
+
+// 1. The device preparation an install does (on Android, three settings
+// writes) comes before the last presence check, not after it. The owner
+// comes back while the preparation stalls: the install is not submitted.
+func TestOwnerReturningWhileThePreparationStallsIsNotInstalledOver(t *testing.T) {
+	w := newOrderWorld(t)
+	w.ad.set(asleep, nil)
+	staged := &stagedInstaller{activityAdapter: w.ad, calls: w.calls}
+	preparing := make(chan struct{})
+	staged.prepare = func(ctx context.Context) error {
+		close(preparing)
+		// The settings writes hang; meanwhile the owner picks the phone up.
+		w.ad.set(idleFor(withForeground(awake, appName), time.Second), nil)
+		return ctx.Err()
+	}
+	w.h.android = staged
+	r := w.request()
+	r.Warn = nil // when=idle
+	if _, err := w.m.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	<-preparing
+	waitFor(t, "the deferral", func() bool { return w.status().State == standing.StateDeferred })
+	time.Sleep(100 * time.Millisecond)
+	if n := installs(w.calls); n != 0 {
+		t.Fatalf("the install was submitted after the owner came back during the preparation: %v", w.calls.all())
+	}
+}
+
+// 1. Cancelling during a stalled preparation ends it, and nothing is
+// installed: the real adapter's preparation runs under the caller's
+// context, and its submission is `adb install` and nothing else.
+func TestAndroidInstallPreparationIsCancellableAndTheSubmissionIsOneOperation(t *testing.T) {
+	var mu sync.Mutex
+	var calls []string
+	stall := true
+	restore := device.SetAndroidAdbForTest(func(ctx context.Context, args ...string) ([]byte, []byte, error) {
+		mu.Lock()
+		calls = append(calls, strings.Join(args, " "))
+		hang := stall && len(args) > 3 && args[3] == "settings"
+		mu.Unlock()
+		if hang {
+			<-ctx.Done()
+			return nil, nil, ctx.Err()
+		}
+		return []byte("Success\n"), nil, nil
+	})
+	defer restore()
+	a := device.NewAndroidAdapter()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { _, err := a.StageInstall(ctx, "SERIAL", "/x.apk"); done <- err }()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a cancelled preparation reported success")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("a stalled preparation ignored its cancellation")
+	}
+	mu.Lock()
+	for _, c := range calls {
+		if strings.Contains(c, " install -r ") {
+			t.Fatalf("an install was issued: %v", calls)
+		}
+	}
+	calls, stall = nil, false
+	mu.Unlock()
+
+	submit, err := a.StageInstall(context.Background(), "SERIAL", "/x.apk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	prepared := len(calls)
+	mu.Unlock()
+	if prepared == 0 {
+		t.Fatal("the preparation did nothing; the test does not see it")
+	}
+	if err := submit(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if after := calls[prepared:]; len(after) != 1 || after[0] != "-s SERIAL install -r /x.apk" {
+		t.Fatalf("the submission issued %v, want the install alone", after)
+	}
+}
+
+// 2. A launch by an action that waited for the owner to be away needs
+// the owner still away and the launcher (or the app) in front, on a lab
+// device as on a personal one, and with no guard in its parameters.
+func TestIdleLaunchNeedsTheOwnerAwayOnEveryDevice(t *testing.T) {
+	lab := deviceTarget{Alias: "Lab", Platform: "android", ID: "LABSERIAL"}
+	for _, c := range []struct {
+		name     string
+		act      device.Activity
+		launched bool
+	}{
+		{"someone is in another app", idleFor(withForeground(awake, "com.other"), 5*time.Minute), false},
+		{"at home, touched a moment ago", idleFor(awake, 2*time.Second), false},
+		{"the device cannot say what is in front", idleFor(unknownForeground(awake), 5*time.Minute), false},
+		{"locked: nothing to open it over", asleep, false},
+		{"at home, untouched for five minutes", idleFor(awake, 5*time.Minute), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, ad := newInUseHandler(t)
+			calls := &touched{}
+			recordCalls(ad, calls)
+			ad.set(c.act, nil)
+			a := pending.Action{ID: "pa-lab", Device: lab.Alias, DeviceID: lab.ID, Platform: "android", When: pending.WhenIdle,
+				Script: pendingShorthand, Params: map[string]string{"launch": appName}} // no launch guard: a lab device
+			out, err := h.RunPendingAction(context.Background(), a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(calls.all()) == 1; got != c.launched {
+				t.Fatalf("launched=%v, want %v (output %q)", got, c.launched, out)
+			}
+			if !c.launched && !strings.Contains(out, "not launched") {
+				t.Fatalf("output does not say why: %q", out)
+			}
+		})
+	}
+}
+
+// 2. The owner comes back while the build is being transferred. The app
+// has been replaced; it is not then opened over what they are doing.
+func TestOwnerReturningDuringTheTransferIsNotLaunchedOver(t *testing.T) {
+	h, ad := newInUseHandler(t)
+	h.SetSnapshotDir(filepath.Join(t.TempDir(), "snap"))
+	calls := &touched{}
+	recordCalls(ad, calls)
+	ad.set(idleFor(awake, 5*time.Minute), nil)
+	ad.stubAdapter.installApp = func(id, path string) error {
+		calls.add("install " + id)
+		ad.set(idleFor(withForeground(awake, "com.android.settings"), time.Second), nil) // mid-transfer
+		return nil
+	}
+	apk := writeAPK(t, t.TempDir(), "app-1.apk", time.Now().Add(-time.Hour))
+	a := pending.Action{ID: "pa-xfer", Device: "Lab", DeviceID: "LABSERIAL", Platform: "android", When: pending.WhenIdle,
+		Script: pendingShorthand, Params: map[string]string{"install": apk, "launch": appName}}
+	out, err := h.RunPendingAction(context.Background(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := calls.all(); len(got) != 1 || got[0] != "install LABSERIAL" {
+		t.Fatalf("calls = %v, want the install and no launch", got)
+	}
+	if !strings.Contains(out, "not launched") {
+		t.Fatalf("output = %q", out)
+	}
+}
+
+// 2. The owner comes back while the action waits for the device's gate:
+// nothing is installed and nothing launched; the action waits again.
+func TestOwnerReturningDuringTheGateWaitSendsAnIdleLaunchBackToWaiting(t *testing.T) {
+	h, ad := newInUseHandler(t)
+	h.SetSnapshotDir(filepath.Join(t.TempDir(), "snap"))
+	calls := &touched{}
+	recordCalls(ad, calls)
+	ad.set(idleFor(awake, 5*time.Minute), nil)
+	apk := writeAPK(t, t.TempDir(), "app-1.apk", time.Now().Add(-time.Hour))
+	a := pending.Action{ID: "pa-gate", Device: "Lab", DeviceID: "LABSERIAL", Platform: "android", When: pending.WhenIdle,
+		Script: pendingShorthand, Params: map[string]string{"install": apk, "launch": appName}}
+	release := holdGate(t, h, "Lab")
+	errc := make(chan error, 1)
+	go func() { _, err := h.RunPendingAction(context.Background(), a); errc <- err }()
+	waitQueued(t, h, "android", "LABSERIAL", 2)
+	ad.set(idleFor(awake, time.Second), nil)
+	release()
+	var notYet *pending.NotYet
+	if err := <-errc; !errors.As(err, &notYet) {
+		t.Fatalf("err = %v, want the action sent back to waiting", err)
+	}
+	if got := calls.all(); len(got) != 0 {
+		t.Fatalf("the device was touched: %v", got)
+	}
+}
+
+// 3. Removing an order while the launch is still setting up the app
+// channel (its USB reverse) stops the launch: the context reaches the
+// launch, and the last check comes after the setup.
+func TestRemovingAnOrderDuringChannelSetupDoesNotLaunch(t *testing.T) {
+	w := newOrderWorld(t)
+	w.ad.set(awake, nil) // unlocked, at home: a launch would be allowed
+	w.h.appChannel = appchannel.NewManager()
+	reached, let := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	oldReverse, oldRemove := reverseAppChannel, unreverseAppChannel
+	t.Cleanup(func() { reverseAppChannel, unreverseAppChannel = oldReverse, oldRemove })
+	reverseAppChannel = func(string, int) error {
+		once.Do(func() { close(reached) })
+		<-let
+		return nil
+	}
+	unreverseAppChannel = func(string, int) error { return nil }
+	r := w.request()
+	r.When, r.Warn, r.Launch = standing.WhenUsable, nil, true
+	o, err := w.m.Add(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-reached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the launch never reached its channel setup")
+	}
+	if _, err := w.m.Remove(o.ID); err != nil {
+		t.Fatal(err)
+	}
+	close(let)
+	time.Sleep(300 * time.Millisecond)
+	for _, call := range w.calls.all() {
+		if strings.HasPrefix(call, "launch ") {
+			t.Fatalf("a removed order launched its app: %v", w.calls.all())
+		}
+	}
+}
+
+// 4. The deadline covers the wait for the device's gate, and an action
+// whose deadline passes before its first change reports expired.
+func TestDeadlineCoversTheGateWaitAndThePreparation(t *testing.T) {
+	h, ad := newInUseHandler(t)
+	h.SetSnapshotDir(filepath.Join(t.TempDir(), "snap"))
+	calls := &touched{}
+	recordCalls(ad, calls)
+	ad.set(asleep, nil)
+	apk := writeAPK(t, t.TempDir(), "app-1.apk", time.Now().Add(-time.Hour))
+	action := func(id string, ttl time.Duration) pending.Action {
+		return pending.Action{ID: id, Device: "Lab", DeviceID: "LABSERIAL", Platform: "android",
+			Script: pendingShorthand, Params: map[string]string{"install": apk}, ExpiresAt: time.Now().Add(ttl)}
+	}
+	// Someone else's operation holds the gate past the deadline.
+	release := holdGate(t, h, "Lab")
+	start := time.Now()
+	_, err := h.RunPendingAction(context.Background(), action("pa-gate-ttl", 300*time.Millisecond))
+	release()
+	var expired *pending.Expired
+	if !errors.As(err, &expired) || !strings.Contains(expired.Reason, "waited for another operation") {
+		t.Fatalf("err = %v, want an expiry at the gate", err)
+	}
+	if waited := time.Since(start); waited > 3*time.Second {
+		t.Fatalf("waited %v at the gate, past the deadline", waited)
+	}
+	// The deadline passes while the device is being prepared.
+	staged := &stagedInstaller{activityAdapter: ad, calls: calls}
+	staged.prepare = func(context.Context) error { time.Sleep(400 * time.Millisecond); return nil }
+	h.android = staged
+	_, err = h.RunPendingAction(context.Background(), action("pa-prep-ttl", 200*time.Millisecond))
+	if !errors.As(err, &expired) || !strings.Contains(expired.Reason, "before its first change") {
+		t.Fatalf("err = %v, want an expiry before the first change", err)
+	}
+	if n := installs(calls); n != 0 {
+		t.Fatalf("an expired action installed: %v", calls.all())
+	}
+	if _, held := h.reservations.Get("Lab"); held {
+		t.Fatal("the expired action kept its reservation")
+	}
+}
+
+// 7. Taking an adoption back removes only that adoption's own record:
+// an install that finished meanwhile wrote a newer one, and it stays.
+func TestRevokingAnAdoptionKeepsANewerInstallRecord(t *testing.T) {
+	l := openBuildLedger(filepath.Join(t.TempDir(), "ledger.json"))
+	resolved := installedBuild{Path: "/b/app.apk", Fingerprint: "resolved-fp", BuiltAt: time.Now().Add(-time.Hour)}
+	a, err := l.adopt("DEV", appName, resolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := l.last("DEV", appName); e.Fingerprint != "resolved-fp" || !e.BuiltAt.Equal(resolved.BuiltAt) {
+		t.Fatalf("the adoption recorded %+v, want the identity that was resolved", e)
+	}
+	// A real install lands before the order's registration fails.
+	if err := l.record("DEV", appName, installedBuild{Path: "/b/app.apk", Fingerprint: "installed-fp", BuiltAt: time.Now()}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.revoke(a); err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := l.last("DEV", appName); !ok || e.Fingerprint != "installed-fp" {
+		t.Fatalf("revoking the adoption erased the install's record: %+v ok=%v", e, ok)
+	}
+	// With nothing in between, it is taken back.
+	b, err := l.adopt("OTHER", appName, resolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.revoke(b); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := l.last("OTHER", appName); ok {
+		t.Fatal("the adoption was not taken back")
+	}
+}
+
+// 8. The copy is checked by content, not by names and sizes: a change
+// that keeps every name and size is still a change.
+func TestTheCopyIsVerifiedByContent(t *testing.T) {
+	h := newTestHandler(t)
+	h.SetSnapshotDir(filepath.Join(t.TempDir(), "snap"))
+	apk := writeAPK(t, t.TempDir(), "app-1.apk", time.Now().Add(-time.Hour))
+	snap, err := h.snapshotBuild(context.Background(), apk, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.dropSnapshot(snap)
+	if err := snap.intact(); err != nil {
+		t.Fatalf("an untouched copy is not intact: %v", err)
+	}
+	b, _ := os.ReadFile(snap.Path)
+	b[len(b)-1] ^= 0xff // same name, same size
+	if err := os.WriteFile(snap.Path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := snap.intact(); err == nil {
+		t.Fatal("a copy whose bytes changed (same name and size) passed as intact")
+	}
+}
+
+// 8. Link containment is by where a link really leads. A link to a link
+// that leaves the build leaves the build.
+func TestALinkIsFollowedToWhereItReallyLeads(t *testing.T) {
+	h := newTestHandler(t)
+	h.SetSnapshotDir(filepath.Join(t.TempDir(), "snap"))
+	old := time.Now().Add(-time.Hour)
+	app := writeApp(t, t.TempDir(), "a", appName, old)
+	outside := t.TempDir()
+	// "a" points at "z" (inside); "z" points out of the build.
+	if err := os.Symlink("z", filepath.Join(app, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(app, "z")); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(app, old, old)
+	_, err := h.snapshotBuild(context.Background(), app, nil)
+	if err == nil || !strings.Contains(err.Error(), "App.app/a is a symbolic link") {
+		t.Fatalf("err = %v, want the first link refused for where it really leads", err)
+	}
+}
+
+// Read-only plans. What scripts were mostly used for (is it running,
+// its crashes, its logs) is a fixed plan that changes nothing: no
+// reservation, no install, no launch.
+func TestReadOnlyChecksReportWithoutTouchingTheDevice(t *testing.T) {
+	h, ad := newInUseHandler(t)
+	calls := &touched{}
+	recordCalls(ad, calls)
+	ad.stubAdapter.appPID = func(string, string) (int, error) { return 4242, nil }
+	ad.stubAdapter.resolveExecutable = func(string, string) (string, bool, error) { return "app", true, nil }
+	ad.stubAdapter.crashes = func(id string, since time.Time, process string) ([]device.CrashReport, error) {
+		return []device.CrashReport{{Process: process, Reason: "SIGSEGV", Timestamp: time.Now()}}, nil
+	}
+	ad.stubAdapter.logRange = func(string, device.LogFilter, time.Time, time.Time) ([]device.LogLine, error) {
+		return []device.LogLine{{Timestamp: time.Now(), Level: "I", Message: "ready"}}, nil
+	}
+	// Someone else holds the device: a read does not wait for them.
+	if _, err := h.reservations.Acquire("Fold", "office", time.Hour, ""); err != nil {
+		t.Fatal(err)
+	}
+	a := pending.Action{ID: "pa-read", Device: "Fold", DeviceID: "FOLDSERIAL", Platform: "android", CreatedAt: time.Now().Add(-time.Hour),
+		Script: pendingShorthand, Params: map[string]string{checksParam: "is_running,crashes,logs", checkBundleParam: appName}}
+	out, err := h.RunPendingAction(context.Background(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"running: yes (pid 4242)", "crashes since", "SIGSEGV", "1 line(s)", "ready"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if got := calls.all(); len(got) != 0 {
+		t.Fatalf("a read-only plan changed the device: %v", got)
+	}
+	if r, _ := h.reservations.Get("Fold"); r.Owner != "office" {
+		t.Fatalf("a read-only plan took the device's reservation: %+v", r)
+	}
+
+	m, err := pending.Open(&pending.Args{Path: t.TempDir() + "/pending.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.SetPending(m)
+	r := dispatchJSON(t, h, "pending_add", map[string]any{"device": "Fold", "checks": []any{"is_running", "logs"}, "bundle_id": appName, "t3_thread": "t"})
+	if r.IsError {
+		t.Fatalf("pending_add with checks: %s", resultText(t, &r))
+	}
+	for want, args := range map[string]map[string]any{
+		"unknown check":      {"device": "Fold", "checks": []any{"input_tap"}, "bundle_id": appName, "t3_thread": "t"},
+		"checks need an app": {"device": "Fold", "checks": []any{"logs"}, "t3_thread": "t"},
+	} {
+		r := dispatchJSON(t, h, "pending_add", args)
+		if !r.IsError || !strings.Contains(resultText(t, &r), want) {
+			t.Errorf("%v: %s, want %q", args, resultText(t, &r), want)
+		}
+	}
+}
+
+// The Fold, 2026-12-13: the install's notice (system UI) was in focus
+// over the app after it was replaced, and the relaunch said "the owner
+// is in com.android.systemui". A system surface over the app is not the
+// owner elsewhere: the relaunch waits it out briefly and then brings the
+// app back. A plain launch (the app was not in front) still does not
+// open it over something it cannot see.
+func TestSystemUIOverTheReplacedAppDoesNotStopTheRelaunch(t *testing.T) {
+	h, ad := newInUseHandler(t)
+	shade := awake
+	shade.Home, shade.ForegroundKnown, shade.Transient = false, false, true
+	ad.set(shade, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), relaunchSettle+2*time.Second)
+	defer cancel()
+	start := time.Now()
+	if why := h.relaunchBlocker(ctx, foldTarget, appName); why != "" {
+		t.Fatalf("relaunch blocked by system UI over the app: %q", why)
+	}
+	if waited := time.Since(start); waited < relaunchSettle-time.Second {
+		t.Fatalf("relaunched after %v, without waiting for the notice to clear", waited)
+	}
+	if why := h.launchBlocker(context.Background(), foldTarget, appName, false); why == "" {
+		t.Fatal("a plain launch opened the app under a system surface it cannot see past")
+	}
+	// Another real app in front still stops the relaunch.
+	ad.set(withForeground(awake, "com.android.settings"), nil)
+	if why := h.relaunchBlocker(context.Background(), foldTarget, appName); !strings.Contains(why, "com.android.settings") {
+		t.Fatalf("relaunch over Settings: %q", why)
+	}
+	// And a probe that says nothing is still no permission.
+	ad.set(unknownForeground(awake), nil)
+	ctx2, cancel2 := context.WithTimeout(context.Background(), relaunchSettle+2*time.Second)
+	defer cancel2()
+	if why := h.relaunchBlocker(ctx2, foldTarget, appName); why != launchUnknown {
+		t.Fatalf("relaunch with no evidence: %q", why)
 	}
 }

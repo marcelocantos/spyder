@@ -736,22 +736,50 @@ func (h *Handler) launchAppLocked(args map[string]any, dev, bundleID, owner stri
 	if res := h.gateAgentAny(owner, agent.MutLifecycle, dev, id); res != nil {
 		return "", res
 	}
-	if err := h.launchOn(adapter, platform, id, bundleID, env); err != nil {
+	if err := h.launchOn(context.Background(), &launchArgs{Adapter: adapter, Platform: platform, ID: id, BundleID: bundleID, Env: env}); err != nil {
 		res, _ := toolErr("launch_app %s on %s: %v", bundleID, dev, err)
 		return "", res
 	}
 	return id, nil
 }
 
+// launchArgs says what launchOn launches and where.
+type launchArgs struct {
+	// Adapter, Platform and ID are the device, already resolved.
+	Adapter  device.Adapter
+	Platform string
+	ID       string
+	BundleID string
+	Env      map[string]string
+	// Final, when set, is the caller's last check. It is asked after the
+	// launch's own preparation (the app channel and its USB reverse, the
+	// player's permissions) and immediately before the launch is
+	// submitted. An error from it means the app was not opened.
+	Final func(context.Context) error
+}
+
 // launchOn launches an app on a device that is already resolved: it
 // wires the app channel, grants the player's permissions, launches and
-// records the launch. It resolves nothing.
-func (h *Handler) launchOn(adapter device.Adapter, platform, id, bundleID string, env map[string]string) error {
-	env, err := h.ensureAppChannelEnv(env, platform, id, bundleID)
+// records the launch. It resolves nothing. Its preparation ends with
+// ctx, and nothing is launched once ctx has ended.
+func (h *Handler) launchOn(ctx context.Context, a *launchArgs) error {
+	adapter, id, bundleID := a.Adapter, a.ID, a.BundleID
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	env, err := h.ensureAppChannelEnv(a.Env, a.Platform, id, bundleID)
 	if err != nil {
 		return err
 	}
-	grantPlayerPermissions(context.Background(), adapter, id, bundleID)
+	grantPlayerPermissions(ctx, adapter, id, bundleID)
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("launch cancelled while the app channel was being set up: %w", err)
+	}
+	if a.Final != nil {
+		if err := a.Final(ctx); err != nil {
+			return err
+		}
+	}
 	if err := adapter.LaunchApp(id, bundleID, env); err != nil {
 		return err
 	}
@@ -2257,7 +2285,7 @@ func (h *Handler) deployAppContext(ctx context.Context, args map[string]any, all
 		return toolErr("%v", err)
 	}
 
-	out, deviceID, errRes := h.deployAppLockedContext(ctx, dev, path, parts, bundleID, owner, env, allowPlayer)
+	out, deviceID, errRes := h.deployAppLockedContext(ctx, args, dev, path, parts, bundleID, owner, env, allowPlayer)
 	if errRes != nil {
 		return errRes, nil
 	}
@@ -2283,10 +2311,12 @@ func (h *Handler) deployAppContext(ctx context.Context, args map[string]any, all
 // deployAppLocked resolves/authorizes under h.mu, then runs the provider
 // pipeline without blocking unrelated devices on the shared state lock.
 func (h *Handler) deployAppLocked(dev, path, bundleID, owner string, env map[string]string, allowPlayer bool) (deployResult, string, *mcpgo.CallToolResult) {
-	return h.deployAppLockedContext(context.Background(), dev, path, nil, bundleID, owner, env, allowPlayer)
+	return h.deployAppLockedContext(context.Background(), nil, dev, path, nil, bundleID, owner, env, allowPlayer)
 }
 
-func (h *Handler) deployAppLockedContext(ctx context.Context, dev, path string, parts []string, bundleID, owner string, env map[string]string, allowPlayer bool) (deployResult, string, *mcpgo.CallToolResult) {
+// args is the verb's argument map when there is one: inside the device's
+// gate it carries the resolution the gate was taken for (resolveArgs).
+func (h *Handler) deployAppLockedContext(ctx context.Context, args map[string]any, dev, path string, parts []string, bundleID, owner string, env map[string]string, allowPlayer bool) (deployResult, string, *mcpgo.CallToolResult) {
 	h.mu.Lock()
 
 	fail := func(format string, a ...any) (deployResult, string, *mcpgo.CallToolResult) {
@@ -2298,7 +2328,7 @@ func (h *Handler) deployAppLockedContext(ctx context.Context, dev, path string, 
 		h.mu.Unlock()
 		return deployResult{}, "", res
 	}
-	adapter, platform, id, err := h.resolveAdapter(dev)
+	adapter, platform, id, err := h.resolveArgs(args, dev)
 	h.mu.Unlock()
 	if err != nil {
 		return fail("%v", err)

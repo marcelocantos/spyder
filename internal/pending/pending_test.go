@@ -642,3 +642,55 @@ func TestActionReadyAtItsDeadlineExpires(t *testing.T) {
 		t.Fatalf("an expired action ran %d time(s)", n)
 	}
 }
+
+// --- round 3: the review of 3b23d6bc..6015bd37 ------------------------------
+
+// 5. A cancel that could not be saved can be made to stick by cancelling
+// again, and once it has, a restart does not run the action.
+func TestFailedCancelCanBeRepeatedAndThenSurvivesARestart(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	path := filepath.Join(dir, "pending.json")
+	h := newHarness(t, path)
+	a, err := h.m.Add(fold)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.m.Cancel(a.ID); err == nil {
+		t.Fatal("a cancel that could not be saved reported success")
+	}
+	// The file still says waiting: a restart now would run it.
+	if got := newHarness(t, path).m.List()[0]; got.State != StateWaiting {
+		t.Fatalf("on disk after the failed cancel: %s", got.State)
+	}
+	// Still unwritable: the repeat says so, and says to try again.
+	if _, err := h.m.Cancel(a.ID); err == nil || !strings.Contains(err.Error(), "Cancel it again") {
+		t.Fatalf("repeat with the store still unwritable: %v", err)
+	}
+	_ = os.Chmod(dir, 0o700)
+	got, err := h.m.Cancel(a.ID)
+	if err != nil || got.State != StateCancelled {
+		t.Fatalf("the repeated cancel was rejected: %+v %v", got, err)
+	}
+	// Saved now: a third cancel is the ordinary "already cancelled".
+	if _, err := h.m.Cancel(a.ID); err == nil || !strings.Contains(err.Error(), "already cancelled") {
+		t.Fatalf("a cancel of a saved cancellation: %v", err)
+	}
+	// The daemon restarts with the device right there: nothing runs.
+	h2 := newHarness(t, path)
+	if got := h2.m.List()[0]; got.State != StateCancelled {
+		t.Fatalf("after the restart: %s", got.State)
+	}
+	close(h2.connect)
+	h2.start(t)
+	time.Sleep(150 * time.Millisecond)
+	if n := h2.ranCount(); n != 0 {
+		t.Fatalf("a cancelled action ran %d time(s) after the restart", n)
+	}
+}

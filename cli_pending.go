@@ -19,7 +19,7 @@ import (
 // runPending registers, lists and cancels pending actions (🎯T313).
 func runPending(args []string) {
 	pf, ctx, cancel := setupCommand("pending", args,
-		[]string{"--install", "--launch", "--note", "--t3-thread", "--webhook-url", "--ttl", "--platform", "--when"},
+		[]string{"--install", "--launch", "--check", "--bundle-id", "--note", "--t3-thread", "--webhook-url", "--ttl", "--platform", "--when"},
 		[]string{"--json"}, clitimeout.DefaultRead)
 	defer cancel()
 	sub := "list"
@@ -33,7 +33,7 @@ func runPending(args []string) {
 		dispatchAndExit(ctx, "pending_cancel", map[string]any{"id": pf.positional[1]}, true, false)
 	case sub == "add" && len(pf.positional) == 2:
 		a := map[string]any{"device": pf.positional[1]}
-		for _, key := range []string{"launch", "note", "ttl", "platform", "when"} {
+		for _, key := range []string{"launch", "bundle-id", "note", "ttl", "platform", "when"} {
 			if v := pf.flags["--"+key]; v != "" {
 				a[strings.ReplaceAll(key, "-", "_")] = v
 			}
@@ -44,6 +44,9 @@ func runPending(args []string) {
 				cliexit.Errorf(1, "--install: %v", err)
 			}
 			a["install"] = abs
+		}
+		if checks := pf.repeats["--check"]; len(checks) > 0 {
+			a["checks"] = checks
 		}
 		// Report to the caller's own T3 thread unless told otherwise.
 		thread := pf.flags["--t3-thread"]
@@ -65,6 +68,6 @@ func runPending(args []string) {
 		}
 		dispatchAndExit(ctx, "pending_add", a, true, false)
 	default:
-		fatalUsage("pending", fmt.Errorf("expected add DEVICE [--when usable|idle|connected] [--install PATH] [--launch BUNDLE], list, or cancel ID"))
+		fatalUsage("pending", fmt.Errorf("expected add DEVICE [--when usable|idle|connected] [--install PATH] [--launch BUNDLE] [--check is_running|crashes|logs]... [--bundle-id BUNDLE], list, or cancel ID"))
 	}
 }

@@ -5,6 +5,8 @@ package mcp
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -26,7 +28,9 @@ import (
 // install was decided and the end of the transfer; the device would then
 // hold a mix, or the ledger would name a build that was never sent. The
 // copy cannot change, it is what says which app and version is being
-// installed, and the ledger records the identity it was taken from.
+// installed, and the ledger records the identity it was taken from. It
+// is compared with the build by content when it is taken, and with
+// itself by content immediately before it is sent.
 
 // buildSettle is how long a build's newest file must have been untouched
 // before it is copied, so a build that is still being written is not
@@ -126,8 +130,9 @@ type buildSnapshot struct {
 	// buildIdentity is what the copy itself says it is.
 	Source installedBuild
 	buildIdentity
-	dir   string
-	shape string
+	dir string
+	// digest is the copy's content digest when it was taken (treeDigest).
+	digest string
 }
 
 // snapshotRoot is where copies live. It is emptied when the handler
@@ -223,7 +228,7 @@ func (h *Handler) snapshotBuild(ctx context.Context, src string, parts []string)
 			}
 		}
 		if err == nil {
-			snap.shape, err = treeShape(dir)
+			snap.digest, err = treeDigest(dir)
 		}
 		switch {
 		case err == nil:
@@ -238,14 +243,14 @@ func (h *Handler) snapshotBuild(ctx context.Context, src string, parts []string)
 	return nil, errBuildMoving
 }
 
-// matches reports whether the copy has exactly the files, sizes and
-// links the build has.
+// matches reports whether the copy is, byte for byte, the build: the
+// same files, modes and links, with the same contents.
 func (s *buildSnapshot) matches(src string, obbs []androidobb.File) error {
-	want, err := treeShape(src)
+	want, err := treeDigest(src)
 	if err != nil {
 		return err
 	}
-	got, err := treeShape(s.Path)
+	got, err := treeDigest(s.Path)
 	if err != nil {
 		return err
 	}
@@ -253,38 +258,40 @@ func (s *buildSnapshot) matches(src string, obbs []androidobb.File) error {
 		return errBuildMoving
 	}
 	for i, o := range obbs {
-		a, err := os.Stat(o.Local)
+		a, err := treeDigest(o.Local)
 		if err != nil {
 			return err
 		}
-		b, err := os.Stat(s.Parts[i])
+		b, err := treeDigest(s.Parts[i])
 		if err != nil {
 			return err
 		}
-		if a.Size() != b.Size() {
+		if a != b {
 			return errBuildMoving
 		}
 	}
 	return nil
 }
 
-// intact reports whether the copy is still what it was when it was
-// taken. It is asked immediately before the copy is sent.
+// intact reports whether the copy is still, byte for byte, what it was
+// when it was taken. It is asked immediately before the copy is sent.
 func (s *buildSnapshot) intact() error {
-	shape, err := treeShape(s.dir)
+	digest, err := treeDigest(s.dir)
 	if err != nil {
 		return fmt.Errorf("the private copy of the build is unreadable: %w", err)
 	}
-	if shape != s.shape {
+	if digest != s.digest {
 		return errors.New("the private copy of the build changed after it was taken")
 	}
 	return nil
 }
 
-// treeShape describes a file or tree by the relative name, kind and size
-// of everything in it.
-func treeShape(path string) (string, error) {
-	var b strings.Builder
+// treeDigest is a digest of a file or tree: the relative name, kind and
+// permissions of everything in it, the target of every link and the
+// contents of every file. Two trees with the same digest hold the same
+// bytes under the same names.
+func treeDigest(path string) (string, error) {
+	sum := sha256.New()
 	err := filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -296,19 +303,34 @@ func treeShape(path string) (string, error) {
 		}
 		switch {
 		case d.IsDir():
-			fmt.Fprintf(&b, "%s/\n", rel)
+			fmt.Fprintf(sum, "d %q\n", rel)
 		case fi.Mode()&fs.ModeSymlink != 0:
 			link, err := os.Readlink(p)
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(&b, "%s -> %s\n", rel, link)
+			fmt.Fprintf(sum, "l %q %q\n", rel, link)
 		default:
-			fmt.Fprintf(&b, "%s %d\n", rel, fi.Size())
+			f, err := os.Open(p)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			content := sha256.New()
+			n, err := io.Copy(content, f)
+			if err != nil {
+				return err
+			}
+			// Only whether it can be executed: a clone and a plain copy
+			// agree on that, and it is what an install cares about.
+			fmt.Fprintf(sum, "f %q %v %d %x\n", rel, fi.Mode().Perm()&0o111 != 0, n, content.Sum(nil))
 		}
 		return nil
 	})
-	return b.String(), err
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(sum.Sum(nil)), nil
 }
 
 // dropSnapshot removes a copy.
@@ -374,12 +396,26 @@ func copyEntry(root, src, dst string, info fs.FileInfo) error {
 		if err != nil {
 			return err
 		}
-		if filepath.IsAbs(link) {
-			return fmt.Errorf("%s is a symbolic link to %s, outside the build; a build must be self-contained", src, link)
+		outside := fmt.Errorf("%s is a symbolic link to %s, which is not inside the build; a build must be self-contained", src, link)
+		if filepath.IsAbs(link) || src == root {
+			return outside
 		}
-		rel, err := filepath.Rel(root, filepath.Join(filepath.Dir(src), link))
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || src == root {
-			return fmt.Errorf("%s is a symbolic link to %s, outside the build; a build must be self-contained", src, link)
+		// Where the link really leads, followed through every link on
+		// the way, not where its text appears to point: a link to a
+		// second link that leaves the build leaves the build.
+		real, err := filepath.EvalSymlinks(src)
+		if err != nil {
+			// Not wrapped: a dangling link is a broken build, not a file
+			// that vanished because the build is being rewritten.
+			return fmt.Errorf("%s is a symbolic link to %s, which cannot be followed: %v", src, link, err)
+		}
+		rootReal, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(rootReal, real)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return outside
 		}
 		return os.Symlink(link, dst)
 	case !info.Mode().IsRegular():

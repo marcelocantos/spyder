@@ -443,11 +443,17 @@ type installArgs struct {
 	// Source, when set, says Path is a private copy and names the build
 	// it was taken from: that build is what the ledger records.
 	Source *installedBuild
-	// Abort, when set, abandons the transfer when it ends (a removed
-	// order, a cancelled action). The dispatch context does not: a
-	// caller whose deadline passes mid-install gets its timeout while
-	// the install finishes, as it always has.
+	// Abort, when set, abandons the preparation or the transfer when it
+	// ends (a removed order, a cancelled action). The dispatch context
+	// does not: a caller whose deadline passes mid-install gets its
+	// timeout while the install finishes, as it always has.
 	Abort context.Context
+	// Final, when set, is the caller's last check. It is asked after
+	// everything the install does to the device beforehand (the
+	// adapter's preparation) and immediately before the install is
+	// submitted: no device operation stands between the two. An error
+	// from it means the app was not replaced.
+	Final func(context.Context) error
 }
 
 // installOn installs an app as a unit while beating the dispatch
@@ -498,8 +504,22 @@ func (h *Handler) installOn(ctx context.Context, a *installArgs) ([]string, erro
 	}
 	stop := h.beatUntilReturned()
 	defer stop()
-	ended := goios.LifecyclePhase(ctx, "install.transfer")
-	err := device.InstallAppContext(abort, adapter, id, path)
+	// Preparation first, then the caller's last check, then the
+	// submission: the rule that a device operation is re-validated
+	// immediately before it is issued reaches inside the install.
+	ended := goios.LifecyclePhase(ctx, "install.prepare")
+	submit, err := device.StageInstall(abort, adapter, id, path)
+	ended(err)
+	if err != nil {
+		return nil, err
+	}
+	if a.Final != nil {
+		if err := a.Final(abort); err != nil {
+			return nil, err
+		}
+	}
+	ended = goios.LifecyclePhase(ctx, "install.transfer")
+	err = submit(abort)
 	ended(err)
 	if err != nil {
 		return nil, err

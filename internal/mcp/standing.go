@@ -338,26 +338,24 @@ func (h *Handler) handleOrderAdd(args map[string]any) (*mcpgo.CallToolResult, er
 			if err != nil {
 				return nil, fmt.Errorf("adopt found no build to record: %w", err)
 			}
-			type prior struct {
-				id  string
-				e   ledgerEntry
-				had bool
-			}
-			var undo []prior
+			// The identity recorded is the one that was resolved, in one
+			// reading; the path is not read a second time.
+			adopted := installedBuild{Path: b.Path, Fingerprint: b.Fingerprint, BuiltAt: b.BuiltAt}
+			var made []adoption
 			rollback := func() {
-				for _, p := range undo {
-					if err := h.ledger.restore(p.id, o.BundleID, p.e, p.had); err != nil {
-						slog.Error("order_add: could not take back the adopted build's record", "device", p.id, "bundle", o.BundleID, "error", err)
+				for _, a := range made {
+					if err := h.ledger.revoke(a); err != nil {
+						slog.Error("order_add: could not take back the adopted build's record", "device", a.id, "bundle", o.BundleID, "error", err)
 					}
 				}
 			}
 			for _, d := range o.Devices {
-				e, had := h.ledger.last(d.ID, o.BundleID)
-				undo = append(undo, prior{d.ID, e, had})
-				if err := h.ledger.note(d.ID, o.BundleID, b.Path); err != nil {
+				a, err := h.ledger.adopt(d.ID, o.BundleID, adopted)
+				if err != nil {
 					rollback()
 					return nil, fmt.Errorf("could not record the adopted build for %s: %w", d.Alias, err)
 				}
+				made = append(made, a)
 			}
 			return rollback, nil
 		}

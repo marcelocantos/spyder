@@ -186,6 +186,9 @@ type Manager struct {
 	records map[string]record
 	jobs    map[string]context.CancelFunc
 	wake    chan struct{}
+	// unsaved is set while the file is older than memory because a save
+	// failed, and cleared by the next save that succeeds.
+	unsaved bool
 	// interrupted lists actions Open ended because the daemon stopped
 	// while they ran; Run reports them.
 	interrupted []string
@@ -347,6 +350,17 @@ func (m *Manager) Cancel(id string) (Action, error) {
 	if !ok {
 		m.mu.Unlock()
 		return Action{}, fmt.Errorf("no pending action %q", id)
+	}
+	if r.State == StateCancelled && m.unsaved {
+		// An earlier cancel stopped the action but could not be saved,
+		// so the file may still say it is active and a restart would run
+		// it. Cancelling again is how the caller makes it stick.
+		err := m.saveLocked()
+		m.mu.Unlock()
+		if err != nil {
+			return r.Action, fmt.Errorf("%s is stopped, but the cancellation still cannot be saved (%w): it will start again if the daemon restarts first. Cancel it again", id, err)
+		}
+		return r.Action, nil
 	}
 	if !r.Active() {
 		m.mu.Unlock()
@@ -699,7 +713,8 @@ func (m *Manager) persistLocked() {
 	}
 }
 
-func (m *Manager) saveLocked() error {
+func (m *Manager) saveLocked() (err error) {
+	defer func() { m.unsaved = err != nil }()
 	b, err := json.MarshalIndent(m.records, "", "  ")
 	if err != nil {
 		return err

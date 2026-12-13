@@ -84,13 +84,41 @@ func ListAppsContext(ctx context.Context, adapter Adapter, id string) ([]AppInfo
 // adapter can abandon an install under way (Android and iOS can). For an
 // adapter that cannot, ctx is checked before the install starts.
 func InstallAppContext(ctx context.Context, adapter Adapter, id, path string) error {
-	if err := ctx.Err(); err != nil {
+	submit, err := StageInstall(ctx, adapter, id, path)
+	if err != nil {
 		return err
 	}
-	if a, ok := adapter.(interface {
-		InstallAppContext(context.Context, string, string) error
-	}); ok {
-		return a.InstallAppContext(ctx, id, path)
+	return submit(ctx)
+}
+
+// InstallStager is implemented by adapters that can do an install's
+// device preparation apart from the install itself.
+type InstallStager interface {
+	StageInstall(ctx context.Context, id, path string) (submit func(context.Context) error, err error)
+}
+
+// StageInstall prepares the device for an install of path, under ctx,
+// and returns the install as a single submission. Every device operation
+// an install needs before the transfer happens here, so that a caller
+// can make its last check and have the submission be the very next
+// thing the device is asked. An adapter without a separate preparation
+// has none: its submit is its whole install.
+func StageInstall(ctx context.Context, adapter Adapter, id, path string) (submit func(context.Context) error, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	return adapter.InstallApp(id, path)
+	if a, ok := adapter.(InstallStager); ok {
+		return a.StageInstall(ctx, id, path)
+	}
+	return func(ctx context.Context) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if a, ok := adapter.(interface {
+			InstallAppContext(context.Context, string, string) error
+		}); ok {
+			return a.InstallAppContext(ctx, id, path)
+		}
+		return adapter.InstallApp(id, path)
+	}, nil
 }

@@ -176,9 +176,15 @@ func (h *Handler) launchBlocker(ctx context.Context, t deviceTarget, bundle stri
 		return "the owner is in " + act.Foreground
 	case relaunch && !act.ForegroundSupported:
 		return ""
+	case act.Transient:
+		return launchTransient
 	}
 	return launchUnknown
 }
+
+// launchTransient is launchBlocker's answer when a system surface (the
+// shade, an install notice) has the focus over whatever app is beneath.
+const launchTransient = "a system notice or the notification shade is in front"
 
 // launchUnknown is launchBlocker's answer when the device did not say
 // what is in front.
@@ -195,13 +201,21 @@ const (
 
 // relaunchBlocker is launchBlocker for an app that was in front when it
 // was replaced. It asks again for a short while when the device does not
-// yet say what is in front, and gives the last answer when it still does
-// not: no evidence is never permission.
+// yet say what is in front, or shows only a system surface over it (the
+// install's own notice, the shade). If the system surface is still all
+// it shows at the end, the owner is taken to be where they were, in the
+// app that was replaced: an install notice over an app is not the owner
+// going somewhere else (the Fold, 2026-12-13, where "the owner is in
+// com.android.systemui" stopped a relaunch while they never left the
+// app). A probe that says nothing at all is still no permission.
 func (h *Handler) relaunchBlocker(ctx context.Context, t deviceTarget, bundle string) string {
 	deadline := time.Now().Add(relaunchSettle)
 	for {
 		why := h.launchBlocker(ctx, t, bundle, true)
-		if why != launchUnknown || time.Now().After(deadline) {
+		if why == launchTransient && time.Now().After(deadline) {
+			return ""
+		}
+		if (why != launchUnknown && why != launchTransient) || time.Now().After(deadline) {
 			return why
 		}
 		select {

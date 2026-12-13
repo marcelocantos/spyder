@@ -164,18 +164,50 @@ func (l *buildLedger) note(id, bundleID, path string) error {
 	return l.record(id, bundleID, b, false)
 }
 
-// restore puts back what last returned before a change that is being
-// undone: the entry when there was one, nothing when there was not.
-func (l *buildLedger) restore(id, bundleID string, prev ledgerEntry, had bool) error {
-	if l == nil {
-		return nil
-	}
+// adoption is one write made by adopt, and what it replaced.
+type adoption struct {
+	id, bundleID string
+	wrote        ledgerEntry
+	prev         ledgerEntry
+	had          bool
+}
+
+// adopt records b as installed on id, on the caller's word that the
+// device already holds it, and returns what is needed to take exactly
+// that write back.
+func (l *buildLedger) adopt(id, bundleID string, b installedBuild) (adoption, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if had {
-		l.m[ledgerKey(id, bundleID)] = prev
+	key := ledgerKey(id, bundleID)
+	a := adoption{id: id, bundleID: bundleID}
+	a.prev, a.had = l.m[key]
+	a.wrote = ledgerEntry{Device: id, BundleID: bundleID, Path: b.Path, Fingerprint: b.Fingerprint, BuiltAt: b.BuiltAt, InstalledAt: time.Now()}
+	l.m[key] = a.wrote
+	if err := l.saveLocked(); err != nil {
+		if a.had {
+			l.m[key] = a.prev
+		} else {
+			delete(l.m, key)
+		}
+		return adoption{}, fmt.Errorf("record the adopted build in %s: %w", l.path, err)
+	}
+	return a, nil
+}
+
+// revoke takes an adoption back, but only if the ledger still holds
+// that adoption's own write. An install that finished meanwhile wrote a
+// newer, true record, and that one stays.
+func (l *buildLedger) revoke(a adoption) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	key := ledgerKey(a.id, a.bundleID)
+	if cur, ok := l.m[key]; !ok || cur != a.wrote {
+		return nil
+	}
+	if a.had {
+		l.m[key] = a.prev
 	} else {
-		delete(l.m, ledgerKey(id, bundleID))
+		delete(l.m, key)
 	}
 	return l.saveLocked()
 }

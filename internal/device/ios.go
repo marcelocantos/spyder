@@ -1989,37 +1989,59 @@ func (a *IOSAdapter) InstallApp(id, path string) error {
 // closes the transfer connection, which fails the transfer before the
 // device commits the new app.
 func (a *IOSAdapter) InstallAppContext(ctx context.Context, id, path string) error {
+	submit, err := a.StageInstall(ctx, id, path)
+	if err != nil {
+		return err
+	}
+	return submit(ctx)
+}
+
+// StageInstall opens the session and the transfer connection, under ctx,
+// and returns the transfer as one call, so a caller's last-moment check
+// has only the transfer after it. A submit that is never called leaves
+// the connection to be closed by the caller's ctx ending.
+func (a *IOSAdapter) StageInstall(ctx context.Context, id, path string) (submit func(context.Context) error, err error) {
 	if id == "" || path == "" {
-		return errors.New("device id and path are required")
+		return nil, errors.New("device id and path are required")
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	dev, err := a.goios.Session(id)
 	if err != nil {
-		return fmt.Errorf("install: %w", err)
+		return nil, fmt.Errorf("install: %w", err)
 	}
 	conn, err := zipconduit.New(dev)
 	if err != nil {
 		a.goios.Invalidate(id)
-		return fmt.Errorf("zipconduit on %s: %w", id, err)
+		return nil, fmt.Errorf("zipconduit on %s: %w", id, err)
 	}
-	sent := make(chan struct{})
-	defer close(sent)
-	go func() {
-		select {
-		case <-ctx.Done():
+	if err := ctx.Err(); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("install cancelled while the device was being prepared: %w", err)
+	}
+	return func(ctx context.Context) error {
+		if err := ctx.Err(); err != nil {
 			_ = conn.Close()
-		case <-sent:
+			return err
 		}
-	}()
-	if err := conn.SendFile(path); err != nil {
-		if ctx.Err() != nil {
-			return fmt.Errorf("install cancelled: %w", ctx.Err())
+		sent := make(chan struct{})
+		defer close(sent)
+		go func() {
+			select {
+			case <-ctx.Done():
+				_ = conn.Close()
+			case <-sent:
+			}
+		}()
+		if err := conn.SendFile(path); err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("install cancelled: %w", ctx.Err())
+			}
+			return fmt.Errorf("install %s on %s: %w", filepath.Base(path), id, err)
 		}
-		return fmt.Errorf("install %s on %s: %w", filepath.Base(path), id, err)
-	}
-	return nil
+		return nil
+	}, nil
 }
 
 // UninstallApp removes an app by bundle identifier via go-ios's

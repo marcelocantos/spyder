@@ -796,16 +796,41 @@ func (a *AndroidAdapter) InstallApp(id, path string) error {
 // kills adb, which abandons the install session, so the app on the
 // device is either the old one or the new one, never a mix.
 func (a *AndroidAdapter) InstallAppContext(ctx context.Context, id, path string) error {
+	submit, err := a.StageInstall(ctx, id, path)
+	if err != nil {
+		return err
+	}
+	return submit(ctx)
+}
+
+// StageInstall does everything an install does to the device before the
+// install itself (the settings that keep Play Protect from prompting),
+// under ctx, and returns the install as one call: submit issues `adb
+// install -r` and nothing else. A caller that must check something at
+// the last moment checks it between the two, so no device operation
+// stands between its check and the install.
+func (a *AndroidAdapter) StageInstall(ctx context.Context, id, path string) (submit func(context.Context) error, err error) {
 	if id == "" || path == "" {
-		return errors.New("device id and path are required")
+		return nil, errors.New("device id and path are required")
 	}
 	if _, err := exec.LookPath("adb"); err != nil {
-		return fmt.Errorf("adb not found in PATH: %w", err)
+		return nil, fmt.Errorf("adb not found in PATH: %w", err)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	suppressPlayProtectPrompts(ctx, id)
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("install cancelled while the device was being prepared: %w", err)
+	}
+	return func(ctx context.Context) error { return a.submitInstall(ctx, id, path) }, nil
+}
+
+// submitInstall is the install and only the install.
+func (a *AndroidAdapter) submitInstall(ctx context.Context, id, path string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	suppressPlayProtectPrompts(id)
 	out, stderr, err := androidAdb(ctx, "-s", id, "install", "-r", path)
 	if ctx.Err() != nil {
 		return fmt.Errorf("install cancelled: %w", ctx.Err())
@@ -831,13 +856,16 @@ func (a *AndroidAdapter) InstallAppContext(ctx context.Context, id, path string)
 //   - verifier_verify_adb_installs=0  — skip package verifier on adb installs
 //   - package_verifier_user_consent=-1 — decline "send unknown apps" (Play Protect)
 //   - upload_apk_enable=0             — don't offer to upload APKs for scanning
-func suppressPlayProtectPrompts(id string) {
+func suppressPlayProtectPrompts(ctx context.Context, id string) {
 	for _, kv := range [][2]string{
 		{"verifier_verify_adb_installs", "0"},
 		{"package_verifier_user_consent", "-1"},
 		{"upload_apk_enable", "0"},
 	} {
-		_, _, _ = androidAdbBG("-s", id, "shell", "settings", "put", "global", kv[0], kv[1])
+		if ctx.Err() != nil {
+			return
+		}
+		_, _, _ = androidAdb(ctx, "-s", id, "shell", "settings", "put", "global", kv[0], kv[1])
 	}
 }
 

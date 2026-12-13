@@ -293,6 +293,10 @@ type failure struct {
 	fingerprint string
 	epoch       int
 	at          time.Time
+	// status is what the order showed for the failure, kept so it can be
+	// shown again: while the retry is held back, nothing else must take
+	// its place for good.
+	status Status
 }
 
 // Open loads the store.
@@ -874,8 +878,12 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 	f, failedBefore := m.failed[key]
 	m.mu.Unlock()
 	if failedBefore && f.fingerprint == build.Fingerprint && (f.epoch == epoch || time.Since(f.at) < retryGap) {
-		m.markChecked(o.ID, d)
-		return // the status already says what failed; retried on the next connect
+		// Not retried until the next connect. The order shows what failed
+		// for as long as that holds, even if something in between (a
+		// build directory that could not be read for a moment) put
+		// another status there.
+		m.showFailure(o.ID, d, f.status)
+		return
 	}
 	// skipped records an answer that is not "install". It returns false
 	// for an answer that is an error to report.
@@ -917,7 +925,7 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 		st.State, st.Error = StateFailed, truncate(err.Error())
 		rep.State, rep.Error = StateFailed, st.Error
 		m.mu.Lock()
-		m.failed[key] = failure{fingerprint: build.Fingerprint, epoch: epoch, at: now}
+		m.failed[key] = failure{fingerprint: build.Fingerprint, epoch: epoch, at: now, status: st}
 		m.mu.Unlock()
 		slog.Warn("standing order: install failed", "order", o.ID, "device", d.Alias, "error", err)
 	} else {
@@ -1027,6 +1035,34 @@ func (m *Manager) setStatus(id string, d DeviceRef, st Status) {
 	if !event && old.State == st.State && old.Detail == st.Detail && old.Build == st.Build && old.Error == st.Error {
 		return
 	}
+	m.persistLocked()
+}
+
+// showFailure puts a remembered failure back as the device's status when
+// something else has replaced it, and advances checked_at. What was
+// recorded about the report's delivery is kept.
+func (m *Manager) showFailure(id string, d DeviceRef, failed Status) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.records[id]
+	if !ok {
+		return
+	}
+	now := time.Now()
+	cur, had := r.Status[d.Alias]
+	if had && cur.State == StateFailed && cur.Error == failed.Error && cur.Build == failed.Build {
+		cur.CheckedAt = &now
+		r.Status[d.Alias] = cur
+		return
+	}
+	failed.CheckedAt = &now
+	failed.Installs, failed.InstalledAt = cur.Installs, cur.InstalledAt
+	failed.Reported, failed.ReportError = cur.Reported, cur.ReportError
+	if r.Status == nil {
+		r.Status = map[string]Status{}
+	}
+	r.Status[d.Alias] = failed
+	m.records[id] = r
 	m.persistLocked()
 }
 

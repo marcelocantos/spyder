@@ -32,10 +32,20 @@ spyder tells the thread when it is.
   spyder pending add "A9 tablet" --note "resume the regression"   # just tell me
   spyder pending add Fold --install /abs/app-debug.apk --launch com.example.app \
       --note "install the new build" --ttl 24h          # reports to $T3CODE_THREAD_ID
+  spyder pending add Fold --check is_running --check crashes --check logs \
+      --bundle-id com.example.app --note "how is it doing"   # read-only report
   spyder pending list        # "blocked" says why a connected device has not fired
   spyder pending cancel pa-xxxxxxxxxx
 
-What an unattended action may do. Three things touch the device, and
+Read-only checks (--check, repeatable) finish a plan, or are a plan by
+themselves: is_running (is the app running, its pid), crashes (the app's
+crash reports since the action was registered) and logs (its last lines,
+from the last 2 minutes). They change nothing, take no reservation, and
+are what scripts were mostly used for. With --install or --launch they
+look at that app, a few seconds after the launch; alone they need
+--bundle-id.
+
+What an unattended action may do. Three things change the device, and
 nothing else: the warning broadcast to an app about to be replaced
 (standing orders), an install from a private copy of the build, and a
 launch. Scripts are not run unattended: with nobody watching, a script
@@ -43,14 +53,20 @@ could mutate the device through verbs that are not re-checked at the
 moment they act (ensure_session, deploy_app, launch_player, taps and
 typing). Run a script yourself with app_exec.
 
-Each of the three is checked immediately before it is handed to the
-device: that the alias still names the hardware the action was made for
+An action that waited for its owner to be away (--when idle) opens the
+app only if they still are, and the device says the launcher or the app
+itself is in front. That holds on every device, lab ones included.
+
+Each of the three does whatever the device needs first (an install's
+settings, a launch's app channel), and is then checked immediately
+before the one operation that is the change, with nothing in between: that the alias still names the hardware the action was made for
 (an inventory edited since then makes it refuse, and the hardware id is
 never looked up from a name again), that the build copied is the app and
 version that was asked for, that the action has not been cancelled, and
 (when=idle) that the owner is still away. The whole plan holds the
-device's gate, under a reservation (it waits while another owner holds
-the device, but not past the ttl).
+device's gate, under a reservation. It waits while another owner holds
+the device, or another operation its gate, but not past the ttl: an
+action whose ttl passes before its first change reports expired.
 
 Outcomes: done (with what it did), failed (with the device's own error),
 expired (naming what held it, such as the lock or a lease). A daemon
