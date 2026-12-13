@@ -1685,7 +1685,6 @@ func TestLinksAreCheckedInTheFinishedCopy(t *testing.T) {
 	}
 }
 
-
 // Round 4, finding 2: a launch's own preparation (the app channel's USB
 // reverse) runs inside the unattended preparation stage, under the
 // plan's context, so the stage rule and cancellation reach it.
