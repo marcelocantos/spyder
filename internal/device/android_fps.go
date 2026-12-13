@@ -137,7 +137,7 @@ func (a *AndroidAdapter) MeasureFrameStats(ctx context.Context, id, packageName 
 		if isAndroidDeviceNotConnected(msg) {
 			return FrameStats{}, fmt.Errorf("device not connected: %s", id)
 		}
-		return FrameStats{}, fmt.Errorf("gfxinfo reset: %v\n%s", err, truncate(msg, 200))
+		return FrameStats{}, fmt.Errorf("gfxinfo reset: %w\n%s", err, truncate(msg, 200))
 	}
 
 	if err := androidSleepUntil(ctx, window); err != nil {
@@ -150,7 +150,7 @@ func (a *AndroidAdapter) MeasureFrameStats(ctx context.Context, id, packageName 
 		if isAndroidDeviceNotConnected(msg) {
 			return FrameStats{}, fmt.Errorf("device not connected: %s", id)
 		}
-		return FrameStats{}, fmt.Errorf("gfxinfo dump: %v\n%s", err, truncate(msg, 200))
+		return FrameStats{}, fmt.Errorf("gfxinfo dump: %w\n%s", err, truncate(msg, 200))
 	}
 	text := string(out)
 	total, janky, jankyPct, err := ParseGfxInfo(text)

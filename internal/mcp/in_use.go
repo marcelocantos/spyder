@@ -208,12 +208,20 @@ const (
 // going somewhere else (the Fold, 2026-12-13, where "the owner is in
 // com.android.systemui" stopped a relaunch while they never left the
 // app). A probe that says nothing at all is still no permission.
-func (h *Handler) relaunchBlocker(ctx context.Context, t deviceTarget, bundle string) string {
+//
+// "Where they were" needs evidence too: nobody has touched the screen
+// since the app was replaced (replaced). An install's own notice appears
+// by itself; the owner pulling the shade down is a touch, and then the
+// shade is where they are.
+func (h *Handler) relaunchBlocker(ctx context.Context, t deviceTarget, bundle string, replaced time.Time) string {
 	deadline := time.Now().Add(relaunchSettle)
 	for {
 		why := h.launchBlocker(ctx, t, bundle, true)
 		if why == launchTransient && time.Now().After(deadline) {
-			return ""
+			if h.untouchedSince(ctx, t, replaced) {
+				return ""
+			}
+			return "the notification shade is in front and the screen was touched since the app was replaced"
 		}
 		if (why != launchUnknown && why != launchTransient) || time.Now().After(deadline) {
 			return why
@@ -224,6 +232,21 @@ func (h *Handler) relaunchBlocker(ctx context.Context, t deviceTarget, bundle st
 		case <-time.After(relaunchPoll):
 		}
 	}
+}
+
+// untouchedSince reports positive evidence that nobody has touched the
+// device since when: it says how long since the last input, and that is
+// longer.
+func (h *Handler) untouchedSince(ctx context.Context, t deviceTarget, when time.Time) bool {
+	if when.IsZero() {
+		return false
+	}
+	adapter, err := h.adapterFor(t)
+	if err != nil {
+		return false
+	}
+	act, err := h.activityOf(ctx, adapter, t.ID)
+	return err == nil && act.InputIdleKnown && act.InputIdle >= time.Since(when)
 }
 
 // wasInFront says whether the app is, as far as the device says, in front

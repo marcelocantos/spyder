@@ -4,6 +4,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -35,7 +36,7 @@ func diagnoseListener(t *testing.T, h *Handler, args map[string]any) map[string]
 func TestAppChannelDiagnose_NoSessionAndFailedHello(t *testing.T) {
 	h := startAppChannelHandler(t)
 	key := appchannel.AppKey{DeviceID: "desktop-test", BundleID: "com.example.nonconnecting"}
-	env, err := h.ensureAppChannelEnv(nil, "desktop", key.DeviceID, key.BundleID)
+	env, err := h.ensureAppChannelEnv(context.Background(), nil, "desktop", key.DeviceID, key.BundleID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +83,7 @@ func TestAppChannelDiagnose_ExplicitOverrideAndNoListener(t *testing.T) {
 		t.Fatal(resultText(t, &r))
 	}
 	key := appchannel.AppKey{DeviceID: "explicit", BundleID: "app"}
-	env, err := h.ensureAppChannelEnv(map[string]string{"SPYDER_APP_CHANNEL": "192.0.2.99:9999"}, "desktop", key.DeviceID, key.BundleID)
+	env, err := h.ensureAppChannelEnv(context.Background(), map[string]string{"SPYDER_APP_CHANNEL": "192.0.2.99:9999"}, "desktop", key.DeviceID, key.BundleID)
 	if err != nil {
 		t.Fatal(err)
 	}

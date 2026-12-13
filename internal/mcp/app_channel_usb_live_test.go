@@ -43,7 +43,7 @@ func liveAndroidAppChannel(t *testing.T, expectLAN bool) {
 	h := &Handler{appChannel: appchannel.NewManager()}
 	defer h.appChannel.Close()
 	ad := device.NewAndroidAdapter()
-	env, err := h.ensureAppChannelEnv(nil, "android", serial, bundle)
+	env, err := h.ensureAppChannelEnv(context.Background(), nil, "android", serial, bundle)
 	if err != nil {
 		t.Fatal(err)
 	}

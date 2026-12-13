@@ -764,23 +764,22 @@ type launchArgs struct {
 // ctx, and nothing is launched once ctx has ended.
 func (h *Handler) launchOn(ctx context.Context, a *launchArgs) error {
 	adapter, id, bundleID := a.Adapter, a.ID, a.BundleID
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	env, err := h.ensureAppChannelEnv(a.Env, a.Platform, id, bundleID)
-	if err != nil {
-		return err
-	}
-	grantPlayerPermissions(ctx, adapter, id, bundleID)
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("launch cancelled while the app channel was being set up: %w", err)
-	}
-	if a.Final != nil {
-		if err := a.Final(ctx); err != nil {
-			return err
+	err := device.Mutate(ctx, "launch", a.Final, func(pctx context.Context) (device.Staged, error) {
+		// The launch's preparation: the app channel (and its USB
+		// reverse), the player's permissions, then the adapter's own
+		// (the launcher activity; on iOS the app's config, the session
+		// and the launch service). All under pctx.
+		env, err := h.ensureAppChannelEnv(pctx, a.Env, a.Platform, id, bundleID)
+		if err != nil {
+			return device.Staged{}, err
 		}
-	}
-	if err := adapter.LaunchApp(id, bundleID, env); err != nil {
+		grantPlayerPermissions(pctx, adapter, id, bundleID)
+		if err := pctx.Err(); err != nil {
+			return device.Staged{}, fmt.Errorf("launch cancelled while the app channel was being set up: %w", err)
+		}
+		return device.StageLaunch(pctx, adapter, id, bundleID, env)
+	})
+	if err != nil {
 		return err
 	}
 	h.noteLaunchedAUT(id, bundleID)
@@ -789,7 +788,9 @@ func (h *Handler) launchOn(ctx context.Context, a *launchArgs) error {
 }
 
 // replaceable at the command boundary for hermetic transport tests.
-var reverseAppChannel = func(id string, port int) error { return device.NewAndroidAdapter().ReverseTCP(id, port) }
+var reverseAppChannel = func(ctx context.Context, id string, port int) error {
+	return device.NewAndroidAdapter().ReverseTCPContext(ctx, id, port)
+}
 var unreverseAppChannel = func(id string, port int) error { return device.NewAndroidAdapter().UnreverseTCP(id, port) }
 
 // ensureAppChannelEnv injects SPYDER_APP_CHANNEL=host:port into the
@@ -806,7 +807,7 @@ var unreverseAppChannel = func(id string, port int) error { return device.NewAnd
 // Returns (env, nil) unchanged when the appchannel manager isn't
 // wired (test handlers without WithAppChannel) — channel-less mode
 // is an explicit configuration choice, not a runtime failure.
-func (h *Handler) ensureAppChannelEnv(env map[string]string, platform, deviceID, bundleID string) (map[string]string, error) {
+func (h *Handler) ensureAppChannelEnv(ctx context.Context, env map[string]string, platform, deviceID, bundleID string) (map[string]string, error) {
 	if h.appChannel == nil {
 		return env, nil
 	}
@@ -853,7 +854,7 @@ func (h *Handler) ensureAppChannelEnv(env map[string]string, platform, deviceID,
 		return nil, fmt.Errorf("appchannel: %w", err)
 	}
 	if usbAndroid {
-		if err := reverseAppChannel(deviceID, l.Port); err != nil {
+		if err := reverseAppChannel(ctx, deviceID, l.Port); err != nil {
 			// Never fall back to an exposed LAN socket on a failed USB mapping.
 			return nil, fmt.Errorf("appchannel: USB reverse: %w", err)
 		}
@@ -2390,7 +2391,7 @@ func (h *Handler) deployAppLockedContext(ctx context.Context, args map[string]an
 		return fail("deploy_app cancelled: %v", err)
 	}
 	// Step 3: launch.
-	env, err = h.ensureAppChannelEnv(env, platform, id, bundleID)
+	env, err = h.ensureAppChannelEnv(context.Background(), env, platform, id, bundleID)
 	if err != nil {
 		return fail("deploy_app: launch %s on %s: %v", bundleID, dev, err)
 	}

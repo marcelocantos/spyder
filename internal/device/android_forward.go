@@ -44,7 +44,7 @@ func (a *AndroidAdapter) ForwardTCP(id string, localPort, devicePort int) (PortF
 		if isAndroidDeviceNotConnected(msg) {
 			return PortForward{}, fmt.Errorf("device not connected: %s", id)
 		}
-		return PortForward{}, fmt.Errorf("adb forward: %v\n%s", err, truncate(msg, 200))
+		return PortForward{}, fmt.Errorf("adb forward: %w\n%s", err, truncate(msg, 200))
 	}
 	// When localPort is 0, adb prints the chosen port on stdout.
 	chosen := localPort
@@ -84,7 +84,7 @@ func (a *AndroidAdapter) UnforwardTCP(id string, localPort int) error {
 		if isAndroidDeviceNotConnected(msg) {
 			return fmt.Errorf("device not connected: %s", id)
 		}
-		return fmt.Errorf("adb forward --remove: %v\n%s", err, truncate(msg, 200))
+		return fmt.Errorf("adb forward --remove: %w\n%s", err, truncate(msg, 200))
 	}
 	return nil
 }
@@ -97,7 +97,7 @@ func (a *AndroidAdapter) ListForwards(id string) ([]PortForward, error) {
 	}
 	out, stderr, err := androidAdbBG("forward", "--list")
 	if err != nil {
-		return nil, fmt.Errorf("adb forward --list: %v\n%s", err, truncate(string(stderr), 200))
+		return nil, fmt.Errorf("adb forward --list: %w\n%s", err, truncate(string(stderr), 200))
 	}
 	return ParseForwardList(string(out), id)
 }

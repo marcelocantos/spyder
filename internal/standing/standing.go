@@ -250,6 +250,10 @@ type Confirm func(ctx context.Context) error
 // Report is delivered to the order's thread and/or webhook when an
 // install succeeded or failed. Nothing is reported for a no-op.
 type Report struct {
+	// RetryAt is when a failure of the connection is retried on the same
+	// connection; zero for a failure that waits for the next connect or a
+	// newer build. A report states only the policy that applies.
+	RetryAt    time.Time
 	Order      Order
 	Device     DeviceRef
 	Build      Build
@@ -963,7 +967,7 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 			f.transient = true
 			f.retryAt = now.Add(retrySchedule[min(f.tries-1, len(retrySchedule)-1)])
 			st.Detail = fmt.Sprintf("failed, retrying at %s (try %d; the connection to the device failed, not the build)", f.retryAt.Format("15:04"), f.tries+1)
-			rep.Error += "\nIt is retried at " + f.retryAt.Format("15:04") + " while the device stays connected."
+			rep.RetryAt = f.retryAt
 		}
 		f.status = st
 		m.mu.Lock()

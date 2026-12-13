@@ -3,6 +3,7 @@
 package mcp
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -17,7 +18,7 @@ func TestUSBAndroidAppChannelReverseHandshake(t *testing.T) {
 	oldReverse, oldRemove := reverseAppChannel, unreverseAppChannel
 	t.Cleanup(func() { reverseAppChannel, unreverseAppChannel = oldReverse, oldRemove })
 	var mapped, removed int
-	reverseAppChannel = func(id string, port int) error {
+	reverseAppChannel = func(_ context.Context, id string, port int) error {
 		if id != "SERIAL" {
 			t.Fatalf("id=%s", id)
 		}
@@ -28,7 +29,7 @@ func TestUSBAndroidAppChannelReverseHandshake(t *testing.T) {
 	h := newHandlerWithStubs(t, nil, nil)
 	h.appChannel = appchannel.NewManager()
 	t.Cleanup(h.appChannel.Close)
-	env, err := h.ensureAppChannelEnv(nil, "android", "SERIAL", "com.example.app")
+	env, err := h.ensureAppChannelEnv(context.Background(), nil, "android", "SERIAL", "com.example.app")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +44,7 @@ func TestUSBAndroidAppChannelReverseHandshake(t *testing.T) {
 	c := dialSmoke(t, l.Port, []string{appchannel.MethodPing})
 	defer c.close()
 	_ = waitForAppSession(t, h)
-	_, err = h.ensureAppChannelEnv(nil, "android", "SERIAL", "com.example.app")
+	_, err = h.ensureAppChannelEnv(context.Background(), nil, "android", "SERIAL", "com.example.app")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,11 +74,11 @@ func assertNotLANReachable(t *testing.T, port int) {
 func TestUSBAndroidReverseFailureNeverFallsBackToLAN(t *testing.T) {
 	old := reverseAppChannel
 	t.Cleanup(func() { reverseAppChannel = old })
-	reverseAppChannel = func(string, int) error { return errors.New("USB unavailable") }
+	reverseAppChannel = func(context.Context, string, int) error { return errors.New("USB unavailable") }
 	h := newHandlerWithStubs(t, nil, nil)
 	h.appChannel = appchannel.NewManager()
 	t.Cleanup(h.appChannel.Close)
-	_, err := h.ensureAppChannelEnv(nil, "android", "SERIAL", "com.example.app")
+	_, err := h.ensureAppChannelEnv(context.Background(), nil, "android", "SERIAL", "com.example.app")
 	if err == nil || !strings.Contains(err.Error(), "USB unavailable") {
 		t.Fatalf("err=%v", err)
 	}
@@ -87,7 +88,7 @@ func TestUSBAndroidLaunchInstallsReverseBeforeApp(t *testing.T) {
 	old := reverseAppChannel
 	t.Cleanup(func() { reverseAppChannel = old })
 	mapped := 0
-	reverseAppChannel = func(id string, port int) error { mapped = port; return nil }
+	reverseAppChannel = func(_ context.Context, id string, port int) error { mapped = port; return nil }
 	var injected string
 	android := &stubAdapter{launchApp: func(id, bundle string, env map[string]string) error {
 		injected = env["SPYDER_APP_CHANNEL"]
@@ -117,7 +118,7 @@ func TestPhysicalIOSAppChannelIsLANBound(t *testing.T) {
 	h := newHandlerWithStubs(t, nil, nil)
 	h.appChannel = appchannel.NewManager()
 	t.Cleanup(h.appChannel.Close)
-	env, err := h.ensureAppChannelEnv(nil, "ios", "00008103-001122334455667A", "com.example.app")
+	env, err := h.ensureAppChannelEnv(context.Background(), nil, "ios", "00008103-001122334455667A", "com.example.app")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,18 +146,18 @@ func TestAndroidLANExceptionIsPerSerial(t *testing.T) {
 	old := reverseAppChannel
 	t.Cleanup(func() { reverseAppChannel = old })
 	mapped := 0
-	reverseAppChannel = func(_ string, _ int) error { mapped++; return nil }
+	reverseAppChannel = func(context.Context, string, int) error { mapped++; return nil }
 	h := newHandlerWithStubs(t, nil, nil)
 	h.appChannel = appchannel.NewManager()
 	t.Cleanup(h.appChannel.Close)
-	lan, err := h.ensureAppChannelEnv(nil, "android", "A23", "com.example.app")
+	lan, err := h.ensureAppChannelEnv(context.Background(), nil, "android", "A23", "com.example.app")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(lan["SPYDER_APP_CHANNEL"], "192.168.1.217:") || mapped != 0 {
 		t.Fatalf("LAN exception=%v reverse=%d", lan, mapped)
 	}
-	usb, err := h.ensureAppChannelEnv(nil, "android", "USB_GOOD", "com.example.app")
+	usb, err := h.ensureAppChannelEnv(context.Background(), nil, "android", "USB_GOOD", "com.example.app")
 	if err != nil {
 		t.Fatal(err)
 	}

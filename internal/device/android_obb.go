@@ -122,13 +122,13 @@ func (a *AndroidAdapter) InstallExpansion(ctx context.Context, id, apkPath strin
 		return nil, fmt.Errorf("no versionCode in %s", filepath.Base(apkPath))
 	}
 	dir := androidobb.DeviceDir(ident.Package)
-	if _, stderr, err := androidAdb(ctx, "-s", id, "shell", "mkdir", "-p", dir); err != nil {
+	if _, stderr, err := mutatingAdb(ctx, "OBB directory", "-s", id, "shell", "mkdir", "-p", dir); err != nil {
 		return nil, fmt.Errorf("mkdir %s: %v %s", dir, err, truncate(string(stderr), 200))
 	}
 	var written []string
 	for _, f := range files {
 		remote := androidobb.DevicePath(f.Kind, ident.Package, ident.VersionCode)
-		out, stderr, err := androidAdb(ctx, "-s", id, "push", f.Local, remote)
+		out, stderr, err := mutatingAdb(ctx, "OBB push", "-s", id, "push", f.Local, remote)
 		if err != nil {
 			combined := string(stderr) + " " + string(out)
 			if isAndroidDeviceNotConnected(combined) {
@@ -165,6 +165,6 @@ func removeStaleExpansions(ctx context.Context, id string, ident APKIdentity, fi
 		if !kinds[androidobb.Kind(kind)] {
 			continue
 		}
-		_, _, _ = androidAdb(ctx, "-s", id, "shell", "rm", "-f", dir+"/"+name)
+		_, _, _ = mutatingAdb(ctx, "stale OBB removal", "-s", id, "shell", "rm", "-f", dir+"/"+name)
 	}
 }

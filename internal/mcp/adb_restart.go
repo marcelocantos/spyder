@@ -4,6 +4,7 @@
 package mcp
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -60,7 +61,7 @@ func (h *Handler) restoreReverses(ev adbserver.Event, pending []adbReverse) {
 	for _, r := range pending {
 		var err error
 		for {
-			if err = reverseAppChannel(r.deviceID, r.port); err == nil || time.Now().After(deadline) {
+			if err = reverseAppChannel(context.Background(), r.deviceID, r.port); err == nil || time.Now().After(deadline) {
 				break
 			}
 			time.Sleep(time.Second)

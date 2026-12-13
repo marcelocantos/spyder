@@ -30,14 +30,14 @@ func (a *AndroidAdapter) InjectTapContext(ctx context.Context, id string, x, y i
 	if _, err := exec.LookPath("adb"); err != nil {
 		return fmt.Errorf("adb not found in PATH: %w", err)
 	}
-	_, stderr, err := androidAdb(ctx, "-s", id, "shell", "input", "tap",
+	_, stderr, err := mutatingAdb(ctx, "tap", "-s", id, "shell", "input", "tap",
 		strconv.Itoa(x), strconv.Itoa(y))
 	if err != nil {
 		msg := string(stderr)
 		if isAndroidDeviceNotConnected(msg) {
 			return fmt.Errorf("device not connected: %s", id)
 		}
-		return fmt.Errorf("adb input tap: %v\n%s", err, truncate(msg, 200))
+		return fmt.Errorf("adb input tap: %w\n%s", err, truncate(msg, 200))
 	}
 	return nil
 }
@@ -61,7 +61,7 @@ func (a *AndroidAdapter) InjectSwipeContext(ctx context.Context, id string, x1, 
 	if _, err := exec.LookPath("adb"); err != nil {
 		return fmt.Errorf("adb not found in PATH: %w", err)
 	}
-	_, stderr, err := androidAdb(ctx, "-s", id, "shell", "input", "swipe",
+	_, stderr, err := mutatingAdb(ctx, "swipe", "-s", id, "shell", "input", "swipe",
 		strconv.Itoa(x1), strconv.Itoa(y1),
 		strconv.Itoa(x2), strconv.Itoa(y2),
 		strconv.Itoa(durationMs))
@@ -70,7 +70,7 @@ func (a *AndroidAdapter) InjectSwipeContext(ctx context.Context, id string, x1, 
 		if isAndroidDeviceNotConnected(msg) {
 			return fmt.Errorf("device not connected: %s", id)
 		}
-		return fmt.Errorf("adb input swipe: %v\n%s", err, truncate(msg, 200))
+		return fmt.Errorf("adb input swipe: %w\n%s", err, truncate(msg, 200))
 	}
 	return nil
 }
@@ -90,14 +90,14 @@ func (a *AndroidAdapter) InjectKeyEventContext(ctx context.Context, id string, k
 	if _, err := exec.LookPath("adb"); err != nil {
 		return fmt.Errorf("adb not found in PATH: %w", err)
 	}
-	_, stderr, err := androidAdb(ctx, "-s", id, "shell", "input", "keyevent",
+	_, stderr, err := mutatingAdb(ctx, "key event", "-s", id, "shell", "input", "keyevent",
 		strconv.Itoa(keyCode))
 	if err != nil {
 		msg := string(stderr)
 		if isAndroidDeviceNotConnected(msg) {
 			return fmt.Errorf("device not connected: %s", id)
 		}
-		return fmt.Errorf("adb input keyevent: %v\n%s", err, truncate(msg, 200))
+		return fmt.Errorf("adb input keyevent: %w\n%s", err, truncate(msg, 200))
 	}
 	return nil
 }
@@ -119,7 +119,7 @@ func (a *AndroidAdapter) runStatusBarCmd(id string, subcmd string) error {
 	if _, err := exec.LookPath("adb"); err != nil {
 		return fmt.Errorf("adb not found in PATH: %w", err)
 	}
-	_, stderr, err := androidAdbBG("-s", id, "shell", "cmd", "statusbar", subcmd)
+	_, stderr, err := mutatingAdb(context.Background(), "status bar", "-s", id, "shell", "cmd", "statusbar", subcmd)
 	if err != nil {
 		msg := string(stderr)
 		if isAndroidDeviceNotConnected(msg) {
@@ -141,7 +141,7 @@ func (a *AndroidAdapter) DisplaySize(id string) (int, int, error) {
 		if isAndroidDeviceNotConnected(msg) {
 			return 0, 0, fmt.Errorf("device not connected: %s", id)
 		}
-		return 0, 0, fmt.Errorf("adb wm size: %v\n%s", err, truncate(msg, 200))
+		return 0, 0, fmt.Errorf("adb wm size: %w\n%s", err, truncate(msg, 200))
 	}
 	// Physical size: 1080x2340
 	line := strings.TrimSpace(string(stdout))

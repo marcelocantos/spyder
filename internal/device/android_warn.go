@@ -16,25 +16,35 @@ var broadcastAction = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+
 // that is safe to pass to `am broadcast -a`.
 func ValidBroadcastAction(s string) bool { return len(s) <= 200 && broadcastAction.MatchString(s) }
 
-// AndroidWarnApp tells a running app that it is about to be replaced
-// (🎯T315): an explicit broadcast of action to the app's own package, so
-// it can save its state or play a sound before the install kills it. An
-// app that is not running has nothing to warn: sent is false and nothing
-// is broadcast.
-func AndroidWarnApp(ctx context.Context, id, bundleID, action string) (sent bool, out string, err error) {
+// StageAndroidWarn is the warning an install sends a running app before
+// it replaces it (🎯T315), for Mutate: an explicit broadcast of action to
+// the app's own package, so it can save its state or play a sound. The
+// preparation only asks whether the app is running; an app that is not
+// has nothing to warn, and the commit then sends nothing. sent and out
+// say what happened once Mutate returns.
+func StageAndroidWarn(ctx context.Context, id, bundleID, action string, sent *bool, out *string) (Staged, error) {
 	if !validPackageName(bundleID) || !ValidBroadcastAction(action) {
-		return false, "", fmt.Errorf("invalid bundle id %q or action %q", bundleID, action)
+		return Staged{}, fmt.Errorf("invalid bundle id %q or action %q", bundleID, action)
 	}
-	raw, stderr, err := androidAdb(ctx, "-s", id, "shell",
-		`if pidof `+bundleID+` >/dev/null; then am broadcast -a `+action+` -p `+bundleID+`; else echo NOT_RUNNING; fi`)
+	if err := CheckStage(ctx, "warning preparation"); err != nil {
+		return Staged{}, err
+	}
+	raw, stderr, err := androidAdb(ctx, "-s", id, "shell", `pidof `+bundleID+` >/dev/null && echo RUNNING || echo NOT_RUNNING`)
 	if err != nil {
-		return false, "", fmt.Errorf("adb: %s", truncate(strings.TrimSpace(string(stderr)+" "+err.Error()), 160))
+		return Staged{}, fmt.Errorf("adb: %s", truncate(strings.TrimSpace(string(stderr)+" "+err.Error()), 160))
 	}
-	out = strings.TrimSpace(string(raw))
-	if strings.Contains(out, "NOT_RUNNING") {
-		return false, "not running", nil
+	if !strings.Contains(string(raw), "RUNNING") || strings.Contains(string(raw), "NOT_RUNNING") {
+		*sent, *out = false, "not running"
+		return Staged{}, nil
 	}
-	return true, out, nil
+	return Staged{Commit: func(ctx context.Context) error {
+		raw, stderr, err := mutatingAdb(ctx, "warning broadcast", "-s", id, "shell", "am", "broadcast", "-a", action, "-p", bundleID)
+		if err != nil {
+			return fmt.Errorf("adb: %s", truncate(strings.TrimSpace(string(stderr)+" "+err.Error()), 160))
+		}
+		*sent, *out = true, strings.TrimSpace(string(raw))
+		return nil
+	}}, nil
 }
 
 func validPackageName(s string) bool {

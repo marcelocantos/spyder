@@ -161,9 +161,11 @@ type actionRun struct {
 	bundle string
 	// changed is set once the plan has replaced an app.
 	changed bool
-	// inFront is whether the app was in front just before it was replaced.
-	inFront bool
-	out     []string
+	// inFront is whether the app was in front just before it was replaced,
+	// and replacedAt when the install that replaced it was submitted.
+	inFront    bool
+	replacedAt time.Time
+	out        []string
 }
 
 // mutation is one thing a plan does to its device.
@@ -204,11 +206,11 @@ func (r *actionRun) dispatch(ctx context.Context, m mutation) error {
 		return fmt.Errorf("%s not sent: cancelled: %w", m.what, err)
 	}
 	if err := r.h.assertPinned(r.target); err != nil {
-		return fmt.Errorf("%s refused: %w", m.what, err)
+		return &pinRefusal{what: m.what, err: err}
 	}
 	adapter, err := r.h.adapterFor(r.target)
 	if err != nil {
-		return fmt.Errorf("%s refused: %w", m.what, err)
+		return &pinRefusal{what: m.what, err: err}
 	}
 	asked := false
 	final := func(ctx context.Context) error {
@@ -220,16 +222,20 @@ func (r *actionRun) dispatch(ctx context.Context, m mutation) error {
 			return &pending.Expired{Reason: "it expired before its first change to the device"}
 		}
 		if err := r.h.assertPinned(r.target); err != nil {
-			return fmt.Errorf("%s refused: %w", m.what, err)
+			return &pinRefusal{what: m.what, err: err}
 		}
 		if m.policy != nil {
 			if err := m.policy(ctx); err != nil {
 				return err
 			}
 		}
-		// The policy asked the device; cancellation may have come meanwhile.
+		// The policy asked the device, which takes time: cancellation and
+		// the deadline are asked again, last, with only the commit after.
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("%s not sent: cancelled: %w", m.what, err)
+		}
+		if !r.changed && !r.a.ExpiresAt.IsZero() && !time.Now().Before(r.a.ExpiresAt) {
+			return &pending.Expired{Reason: "it expired while its last check was being made"}
 		}
 		return nil
 	}
@@ -264,6 +270,9 @@ func (r *actionRun) read(ctx context.Context, what string, ask func(ctx context.
 }
 
 func (h *Handler) runAction(ctx context.Context, a pending.Action, args *actionRunArgs) (string, error) {
+	// Everything below is unattended: an adapter reached with this
+	// context refuses any device change made outside device.Mutate.
+	ctx = device.WithUnattended(ctx)
 	if strings.TrimSpace(a.Script) == "" {
 		// A notify-only action: the transition is the news (🎯T314).
 		return a.Device + " is " + pendingReadyWord(a) + ".", nil
@@ -281,7 +290,7 @@ func (h *Handler) runAction(ctx context.Context, a pending.Action, args *actionR
 		run.bundle = a.Params[checkBundleParam]
 	}
 	if err := h.assertPinned(run.target); err != nil {
-		return "", fmt.Errorf("refused: %w", err)
+		return "", &pinRefusal{what: "action", err: err}
 	}
 	done := func(step string) bool { return slices.Contains(a.Steps, step) }
 	expired := func() bool { return !a.ExpiresAt.IsZero() && !time.Now().Before(a.ExpiresAt) }
@@ -469,12 +478,33 @@ func (r *actionRun) install(ctx context.Context, snap *buildSnapshot) error {
 			// owner being back) ends the plan here. Only the broadcast
 			// itself failing is not fatal.
 			err := r.dispatch(ctx, mutation{what: "warn", policy: r.mayReplace, do: func(ctx context.Context, _ device.Adapter, id string, final func(context.Context) error) error {
-				if err := final(ctx); err != nil {
-					return err
-				}
 				wctx, cancel := context.WithTimeout(ctx, standingProbeTimeout)
 				defer cancel()
-				sent, said, sendErr = device.AndroidWarnApp(wctx, id, r.bundle, action)
+				var refused error
+				guardRan := false
+				guard := func(gctx context.Context) error { guardRan = true; refused = final(gctx); return refused }
+				err := device.Mutate(wctx, "warn", guard, func(pctx context.Context) (device.Staged, error) {
+					return device.StageAndroidWarn(pctx, id, r.bundle, action, &sent, &said)
+				})
+				switch {
+				case refused != nil, ctx.Err() != nil:
+					// The last check said no, or the plan was cancelled:
+					// the plan ends here.
+					if refused != nil {
+						return refused
+					}
+					return err
+				case err != nil:
+					// The broadcast itself failed: the install goes ahead.
+					sendErr = err
+					if !guardRan {
+						// It failed before its last check: the check is
+						// still the gate of the install that follows.
+						if ferr := final(ctx); ferr != nil {
+							return ferr
+						}
+					}
+				}
 				return nil
 			}})
 			switch {
@@ -513,7 +543,14 @@ func (r *actionRun) install(ctx context.Context, snap *buildSnapshot) error {
 		},
 		do: func(ctx context.Context, adapter device.Adapter, id string, final func(context.Context) error) error {
 			var err error
-			installed, err = h.installOn(ctx, &installArgs{Adapter: adapter, ID: id, Path: snap.Path, Parts: snap.Parts, BundleID: snap.BundleID, Source: &snap.Source, Abort: ctx, Final: final})
+			installed, err = h.installOn(ctx, &installArgs{Adapter: adapter, ID: id, Path: snap.Path, Parts: snap.Parts, BundleID: snap.BundleID, Source: &snap.Source, Abort: ctx,
+				Final: func(fctx context.Context) error {
+					if err := final(fctx); err != nil {
+						return err
+					}
+					r.replacedAt = time.Now()
+					return nil
+				}})
 			return err
 		}})
 	if err != nil {
@@ -539,22 +576,23 @@ func (r *actionRun) install(ctx context.Context, snap *buildSnapshot) error {
 //     the registrar's explicit "open it when the device is ready".
 func (r *actionRun) launchPolicy(ctx context.Context, bundle string) string {
 	mode := r.a.Params[launchGuardParam]
-	idle := r.a.When == pending.WhenIdle && r.args.Confirm == nil
-	switch {
-	case mode == launchGuardRelaunchOnly && !r.inFront:
-		return "the app was not in front before it was replaced"
-	case mode != "" && mode != launchGuarded && r.inFront:
-		return r.h.relaunchBlocker(ctx, r.target, bundle)
-	case idle:
-		// The app the plan just installed is not "the owner's app in
-		// front" for the idle rule: only someone else's presence counts.
+	// A plan that waited for its owner to be away (a pending action or a
+	// standing order with when=idle) opens the app only if they still
+	// are. The app the plan just installed is not "the owner's app in
+	// front" for that rule: only someone's presence counts.
+	if r.a.When == pending.WhenIdle {
 		if why, err := r.h.installBlocker(ctx, r.target, nil); err != nil {
 			return "cannot tell whether the owner is away: " + err.Error()
 		} else if why != "" {
 			return why
 		}
-		return r.h.launchBlocker(ctx, r.target, bundle, false)
-	case mode == "":
+	}
+	switch {
+	case mode == launchGuardRelaunchOnly && !r.inFront:
+		return "the app was not in front before it was replaced"
+	case mode != "" && mode != launchGuarded && r.inFront:
+		return r.h.relaunchBlocker(ctx, r.target, bundle, r.replacedAt)
+	case mode == "" && r.a.When != pending.WhenIdle:
 		return ""
 	}
 	return r.h.launchBlocker(ctx, r.target, bundle, false)
@@ -687,32 +725,44 @@ func (r *actionRun) checks(ctx context.Context) {
 				return b.String(), nil
 			})
 		case checkLogs:
-			r.read(ctx, fmt.Sprintf("%s log, last %s", bundle, checkLogWindow), func(_ context.Context, adapter device.Adapter, id string) (string, error) {
-				exe, err := process(adapter, id)
-				if err != nil {
-					return "", err
+			r.read(ctx, fmt.Sprintf("%s log, last %s", bundle, checkLogWindow), func(ctx context.Context, adapter device.Adapter, id string) (string, error) {
+				if r.target.Platform != "android" {
+					// iOS keeps no log history spyder can read: its only
+					// log source is a live stream, which would show only
+					// what happens from now on and read as "no lines".
+					return "", errors.New("not available on " + r.target.Platform + ": the device keeps no log history spyder can read, only a live stream of what happens next")
 				}
-				now := time.Now()
-				lines, err := adapter.LogRange(id, device.LogFilter{Process: exe}, now.Add(-checkLogWindow), now)
+				lines, err := device.AndroidAppLog(ctx, id, bundle, time.Now().Add(-checkLogWindow), checkLogLines)
+				if errors.Is(err, device.ErrLogHistoryUnsupported) {
+					return "", errors.New("not available: this Android version cannot select log history by app")
+				}
 				if err != nil {
 					return "", err
 				}
 				if len(lines) == 0 {
-					return "no lines", nil
-				}
-				if len(lines) > checkLogLines {
-					lines = lines[len(lines)-checkLogLines:]
+					return "no lines from the app", nil
 				}
 				var b strings.Builder
 				fmt.Fprintf(&b, "%d line(s)", len(lines))
 				for _, l := range lines {
-					fmt.Fprintf(&b, "\n  %s %s %s", l.Timestamp.Format("15:04:05.000"), l.Level, truncateStr(l.Message, 200))
+					fmt.Fprintf(&b, "\n  %s %s %s: %s", l.Timestamp.Format("15:04:05.000"), l.Level, l.Tag, truncateStr(l.Message, 200))
 				}
 				return b.String(), nil
 			})
 		}
 	}
 }
+
+// pinRefusal is a mutation refused because its target is no longer the
+// hardware it was pinned to. It is never retried as a failure of the
+// connection.
+type pinRefusal struct {
+	what string
+	err  error
+}
+
+func (e *pinRefusal) Error() string { return e.what + " refused: " + e.err.Error() }
+func (e *pinRefusal) Unwrap() error { return e.err }
 
 // assertPinned refuses to act unless the target is still the hardware it
 // was pinned to: the entry whose alias this is (the alias alone, never

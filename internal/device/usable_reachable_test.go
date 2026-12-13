@@ -37,26 +37,37 @@ func TestReachableIgnoresTheLockScreenOnAndroid(t *testing.T) {
 	}
 }
 
-func TestAndroidWarnApp(t *testing.T) {
-	var script string
-	reply := "Broadcasting: Intent { act=com.example.app.ACTION_UPDATE_IMMINENT pkg=com.example.app }\nBroadcast completed: result=0\n"
+func TestAndroidWarnIsStaged(t *testing.T) {
+	var calls []string
+	running := "RUNNING\n"
 	restore := SetAndroidAdbForTest(func(_ context.Context, args ...string) ([]byte, []byte, error) {
-		script = args[len(args)-1]
-		return []byte(reply), nil, nil
+		calls = append(calls, strings.Join(args, " "))
+		if strings.Contains(strings.Join(args, " "), "pidof") {
+			return []byte(running), nil, nil
+		}
+		return []byte("Broadcast completed: result=0\n"), nil, nil
 	})
 	defer restore()
-	sent, out, err := AndroidWarnApp(context.Background(), "SERIAL", "com.example.app", "com.example.app.ACTION_UPDATE_IMMINENT")
+	warn := func(action string) (bool, string, error) {
+		var sent bool
+		var out string
+		err := Mutate(context.Background(), "warn", nil, func(ctx context.Context) (Staged, error) {
+			return StageAndroidWarn(ctx, "SERIAL", "com.example.app", action, &sent, &out)
+		})
+		return sent, out, err
+	}
+	sent, out, err := warn("com.example.app.ACTION_UPDATE_IMMINENT")
 	if err != nil || !sent || !strings.Contains(out, "Broadcast completed") {
 		t.Fatalf("sent=%v out=%q err=%v", sent, out, err)
 	}
-	if !strings.Contains(script, "am broadcast -a com.example.app.ACTION_UPDATE_IMMINENT -p com.example.app") {
-		t.Fatalf("script = %s", script)
+	if last := calls[len(calls)-1]; last != "-s SERIAL shell am broadcast -a com.example.app.ACTION_UPDATE_IMMINENT -p com.example.app" {
+		t.Fatalf("the commit issued %q", last)
 	}
-	reply = "NOT_RUNNING\n"
-	if sent, out, _ := AndroidWarnApp(context.Background(), "SERIAL", "com.example.app", "com.example.app.X"); sent || out != "not running" {
-		t.Fatalf("a stopped app was warned: sent=%v out=%q", sent, out)
+	running, calls = "NOT_RUNNING\n", nil
+	if sent, out, _ := warn("com.example.app.X"); sent || out != "not running" || len(calls) != 1 {
+		t.Fatalf("a stopped app was warned: sent=%v out=%q calls=%v", sent, out, calls)
 	}
-	if _, _, err := AndroidWarnApp(context.Background(), "SERIAL", "com.example.app", "x; reboot"); err == nil {
+	if _, _, err := warn("x; reboot"); err == nil {
 		t.Fatal("accepted a shell-injecting action")
 	}
 }

@@ -1501,7 +1501,7 @@ func TestEnsureAppChannelEnvExplicitReusesLANListener(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env, err := h.ensureAppChannelEnv(map[string]string{"SPYDER_APP_CHANNEL": "169.254.1.1:9"}, "ios", key.DeviceID, key.BundleID)
+	env, err := h.ensureAppChannelEnv(context.Background(), map[string]string{"SPYDER_APP_CHANNEL": "169.254.1.1:9"}, "ios", key.DeviceID, key.BundleID)
 	if err != nil {
 		t.Fatalf("explicit channel rejected: %v", err)
 	}

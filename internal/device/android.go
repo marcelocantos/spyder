@@ -332,8 +332,23 @@ func (a *AndroidAdapter) ResolveExecutable(id, bundleID string) (string, bool, e
 // ("unable to resolve Intent … (has extras)"), which is the common
 // deploy_app path because ensureAppChannelEnv always sets env.
 func (a *AndroidAdapter) LaunchApp(id, bundleID string, env map[string]string) error {
+	return a.LaunchAppContext(context.Background(), id, bundleID, env)
+}
+
+// LaunchAppContext is LaunchApp that ends with ctx.
+func (a *AndroidAdapter) LaunchAppContext(ctx context.Context, id, bundleID string, env map[string]string) error {
+	return Mutate(ctx, "launch", nil, func(ctx context.Context) (Staged, error) { return a.StageLaunch(ctx, id, bundleID, env) })
+}
+
+// StageLaunch is a launch's preparation, for Mutate: it resolves the
+// app's launcher activity (when extras are passed) under ctx, and
+// returns the launch itself, one `am start` or `monkey`, as the commit.
+func (a *AndroidAdapter) StageLaunch(ctx context.Context, id, bundleID string, env map[string]string) (Staged, error) {
 	if id == "" || bundleID == "" {
-		return errors.New("device id and bundle_id are required")
+		return Staged{}, errors.New("device id and bundle_id are required")
+	}
+	if err := CheckStage(ctx, "launch preparation"); err != nil {
+		return Staged{}, err
 	}
 	var args []string
 	if len(env) == 0 {
@@ -342,9 +357,9 @@ func (a *AndroidAdapter) LaunchApp(id, bundleID string, env map[string]string) e
 		// foldable emulator, unless system-key events are switched off.
 		args = []string{"-s", id, "shell", "monkey", "-p", bundleID, "-c", "android.intent.category.LAUNCHER", "--pct-syskeys", "0", "1"}
 	} else {
-		comp, err := androidLauncherComponent(id, bundleID)
+		comp, err := androidLauncherComponent(ctx, id, bundleID)
 		if err != nil {
-			return err
+			return Staged{}, err
 		}
 		args = []string{
 			"-s", id, "shell", "am", "start",
@@ -356,29 +371,31 @@ func (a *AndroidAdapter) LaunchApp(id, bundleID string, env map[string]string) e
 			args = append(args, "--es", k, v)
 		}
 	}
-	out, stderr, err := androidAdbBG(args...)
-	combined := string(stderr) + " " + string(out)
-	if isAndroidDeviceNotConnected(combined) {
-		return fmt.Errorf("device not connected: %s", id)
-	}
-	lower := strings.ToLower(combined)
-	if strings.Contains(lower, "no activities found") ||
-		strings.Contains(lower, "no packages found") ||
-		strings.Contains(lower, "does not exist") ||
-		strings.Contains(lower, "unable to resolve intent") {
-		return fmt.Errorf("app not installed or has no launcher activity: %s", bundleID)
-	}
-	if err != nil {
-		return fmt.Errorf("adb start: %v\n%s", err, truncate(string(stderr), 200))
-	}
-	return nil
+	return Staged{Commit: func(ctx context.Context) error {
+		out, stderr, err := mutatingAdb(ctx, "launch", args...)
+		combined := string(stderr) + " " + string(out)
+		if isAndroidDeviceNotConnected(combined) {
+			return fmt.Errorf("device not connected: %s", id)
+		}
+		lower := strings.ToLower(combined)
+		if strings.Contains(lower, "no activities found") ||
+			strings.Contains(lower, "no packages found") ||
+			strings.Contains(lower, "does not exist") ||
+			strings.Contains(lower, "unable to resolve intent") {
+			return fmt.Errorf("app not installed or has no launcher activity: %s", bundleID)
+		}
+		if err != nil {
+			return fmt.Errorf("adb start: %w\n%s", err, truncate(string(stderr), 200))
+		}
+		return nil
+	}}, nil
 }
 
 // androidLauncherComponent returns "package/activity" for the package's
 // MAIN/LAUNCHER activity via `cmd package resolve-activity --brief`.
-func androidLauncherComponent(id, bundleID string) (string, error) {
-	out, stderr, err := runCapture(
-		"adb", "-s", id, "shell", "cmd", "package", "resolve-activity", "--brief",
+func androidLauncherComponent(ctx context.Context, id, bundleID string) (string, error) {
+	out, stderr, err := androidAdb(ctx,
+		"-s", id, "shell", "cmd", "package", "resolve-activity", "--brief",
 		"-a", "android.intent.action.MAIN",
 		"-c", "android.intent.category.LAUNCHER",
 		bundleID,
@@ -421,12 +438,12 @@ func (a *AndroidAdapter) TerminateAppContext(ctx context.Context, id, bundleID s
 	if id == "" || bundleID == "" {
 		return errors.New("device id and bundle_id are required")
 	}
-	_, stderr, err := androidAdb(ctx, "-s", id, "shell", "am", "force-stop", bundleID)
+	_, stderr, err := mutatingAdb(ctx, "force-stop", "-s", id, "shell", "am", "force-stop", bundleID)
 	if isAndroidDeviceNotConnected(string(stderr)) {
 		return fmt.Errorf("device not connected: %s", id)
 	}
 	if err != nil {
-		return fmt.Errorf("adb force-stop: %v\n%s", err, truncate(string(stderr), 200))
+		return fmt.Errorf("adb force-stop: %w\n%s", err, truncate(string(stderr), 200))
 	}
 	return nil
 }
@@ -453,7 +470,7 @@ func isEmulatorSerial(serial string) bool {
 func androidCurrentRotation(serial string) (int, error) {
 	out, stderr, err := androidAdbBG("-s", serial, "shell", "settings", "get", "system", "user_rotation")
 	if err != nil {
-		return 0, fmt.Errorf("adb settings get user_rotation: %v\n%s", err, truncate(string(stderr), 160))
+		return 0, fmt.Errorf("adb settings get user_rotation: %w\n%s", err, truncate(string(stderr), 160))
 	}
 	val, err := strconv.Atoi(strings.TrimSpace(string(out)))
 	if err != nil {
@@ -488,9 +505,9 @@ func (a *AndroidAdapter) Rotate(id, orientation string) error {
 	// are needed to reach the target orientation from the current one.
 	steps := (target - current + 4) % 4
 	for range steps {
-		_, stderr, err := androidAdbBG("-s", id, "emu", "rotate")
+		_, stderr, err := mutatingAdb(context.Background(), "rotate", "-s", id, "emu", "rotate")
 		if err != nil {
-			return fmt.Errorf("adb emu rotate: %v\n%s", err, truncate(string(stderr), 160))
+			return fmt.Errorf("adb emu rotate: %w\n%s", err, truncate(string(stderr), 160))
 		}
 	}
 	return nil
@@ -627,13 +644,13 @@ func androidLogcatCrashes(id string, since time.Time, processFilter string) ([]C
 		// adb logcat -T accepts "MM-DD HH:MM:SS.mmm" or a Unix timestamp.
 		args = append(args, "-T", since.Format("01-02 15:04:05.000"))
 	}
-	out, stderr, err := androidAdbBG(args...)
+	out, stderr, err := readAdb(context.Background(), args...)
 	combined := string(stderr) + " " + string(out)
 	if isAndroidDeviceNotConnected(combined) {
 		return nil, fmt.Errorf("device not connected: %s", id)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("adb logcat: %v\n%s", err, truncate(string(stderr), 200))
+		return nil, fmt.Errorf("adb logcat: %w\n%s", err, truncate(string(stderr), 200))
 	}
 	return parseLogcatCrashBuffer(string(out), since, processFilter), nil
 }
@@ -723,7 +740,7 @@ func (a *AndroidAdapter) StartRecording(id, dest string) (func() error, int, err
 	}
 
 	// Remove stale recording from a previous interrupted session.
-	_, _, _ = androidAdbBG("-s", id, "shell", "rm", "-f", androidDeviceRecordPath)
+	_, _, _ = mutatingAdb(context.Background(), "recording cleanup", "-s", id, "shell", "rm", "-f", androidDeviceRecordPath)
 
 	cmd := exec.Command("adb", "-s", id, "shell", "screenrecord",
 		"--bit-rate", "4000000",
@@ -756,7 +773,7 @@ func (a *AndroidAdapter) StartRecording(id, dest string) (func() error, int, err
 			return fmt.Errorf("adb pull %s → %s: %w", androidDeviceRecordPath, dest, pullErr)
 		}
 		// Clean up on device.
-		_, _, _ = androidAdbBG("-s", id, "shell", "rm", "-f", androidDeviceRecordPath)
+		_, _, _ = mutatingAdb(context.Background(), "recording cleanup", "-s", id, "shell", "rm", "-f", androidDeviceRecordPath)
 		return nil
 	}
 
@@ -796,34 +813,28 @@ func (a *AndroidAdapter) InstallApp(id, path string) error {
 // kills adb, which abandons the install session, so the app on the
 // device is either the old one or the new one, never a mix.
 func (a *AndroidAdapter) InstallAppContext(ctx context.Context, id, path string) error {
-	submit, err := a.StageInstall(ctx, id, path)
-	if err != nil {
-		return err
-	}
-	return submit(ctx)
+	return Mutate(ctx, "install", nil, func(ctx context.Context) (Staged, error) { return a.StageInstall(ctx, id, path) })
 }
 
-// StageInstall does everything an install does to the device before the
-// install itself (the settings that keep Play Protect from prompting),
-// under ctx, and returns the install as one call: submit issues `adb
-// install -r` and nothing else. A caller that must check something at
-// the last moment checks it between the two, so no device operation
-// stands between its check and the install.
-func (a *AndroidAdapter) StageInstall(ctx context.Context, id, path string) (submit func(context.Context) error, err error) {
+// StageInstall is an install's preparation, for Mutate: the settings
+// that keep Play Protect from prompting, written under ctx, and the
+// install itself as the commit (`adb install -r` and the app's OBB
+// files, nothing else).
+func (a *AndroidAdapter) StageInstall(ctx context.Context, id, path string) (Staged, error) {
 	if id == "" || path == "" {
-		return nil, errors.New("device id and path are required")
+		return Staged{}, errors.New("device id and path are required")
 	}
 	if _, err := exec.LookPath("adb"); err != nil {
-		return nil, fmt.Errorf("adb not found in PATH: %w", err)
+		return Staged{}, fmt.Errorf("adb not found in PATH: %w", err)
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	if err := CheckStage(ctx, "install preparation"); err != nil {
+		return Staged{}, err
 	}
 	suppressPlayProtectPrompts(ctx, id)
 	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("install cancelled while the device was being prepared: %w", err)
+		return Staged{}, fmt.Errorf("install cancelled while the device was being prepared: %w", err)
 	}
-	return func(ctx context.Context) error { return a.submitInstall(ctx, id, path) }, nil
+	return Staged{Commit: func(ctx context.Context) error { return a.submitInstall(ctx, id, path) }}, nil
 }
 
 // submitInstall is the install and only the install.
@@ -831,7 +842,7 @@ func (a *AndroidAdapter) submitInstall(ctx context.Context, id, path string) err
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	out, stderr, err := androidAdb(ctx, "-s", id, "install", "-r", path)
+	out, stderr, err := mutatingAdb(ctx, "install", "-s", id, "install", "-r", path)
 	if ctx.Err() != nil {
 		return fmt.Errorf("install cancelled: %w", ctx.Err())
 	}
@@ -840,7 +851,7 @@ func (a *AndroidAdapter) submitInstall(ctx context.Context, id, path string) err
 		return fmt.Errorf("device not connected: %s", id)
 	}
 	if err != nil {
-		return fmt.Errorf("adb install: %v\n%s", err, truncate(combined, 300))
+		return fmt.Errorf("adb install: %w\n%s", err, truncate(combined, 300))
 	}
 	// adb install may exit 0 but include FAILURE in stdout.
 	if strings.Contains(strings.ToUpper(string(out)), "FAILURE") {
@@ -865,7 +876,7 @@ func suppressPlayProtectPrompts(ctx context.Context, id string) {
 		if ctx.Err() != nil {
 			return
 		}
-		_, _, _ = androidAdb(ctx, "-s", id, "shell", "settings", "put", "global", kv[0], kv[1])
+		_, _, _ = mutatingAdb(ctx, "Play Protect setting", "-s", id, "shell", "settings", "put", "global", kv[0], kv[1])
 	}
 }
 
@@ -877,13 +888,13 @@ func (a *AndroidAdapter) UninstallApp(id, bundleID string) error {
 	if _, err := exec.LookPath("adb"); err != nil {
 		return fmt.Errorf("adb not found in PATH: %w", err)
 	}
-	out, stderr, err := androidAdbBG("-s", id, "uninstall", bundleID)
+	out, stderr, err := mutatingAdb(context.Background(), "uninstall", "-s", id, "uninstall", bundleID)
 	combined := string(stderr) + " " + string(out)
 	if isAndroidDeviceNotConnected(combined) {
 		return fmt.Errorf("device not connected: %s", id)
 	}
 	if err != nil {
-		return fmt.Errorf("adb uninstall: %v\n%s", err, truncate(combined, 300))
+		return fmt.Errorf("adb uninstall: %w\n%s", err, truncate(combined, 300))
 	}
 	return nil
 }
@@ -1021,7 +1032,7 @@ func (a *AndroidAdapter) ClearNetwork(id string) error {
 // console and will return an error.
 func adbEmu(id string, args ...string) error {
 	cmdArgs := append([]string{"-s", id, "emu"}, args...)
-	out, stderr, err := androidAdbBG(cmdArgs...)
+	out, stderr, err := mutatingAdb(context.Background(), "emulator console", cmdArgs...)
 	if err != nil {
 		combined := string(stderr) + " " + string(out)
 		if isAndroidDeviceNotConnected(combined) {

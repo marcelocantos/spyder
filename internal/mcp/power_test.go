@@ -4,6 +4,7 @@
 package mcp
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -177,7 +178,7 @@ func TestRestoreReverses_RetriesUntilDeviceReturns(t *testing.T) {
 	calls := 0
 	orig := reverseAppChannel
 	t.Cleanup(func() { reverseAppChannel = orig })
-	reverseAppChannel = func(id string, port int) error {
+	reverseAppChannel = func(_ context.Context, id string, port int) error {
 		calls++
 		if id != "R58TESTREV" || port != 41234 {
 			t.Errorf("unexpected reverse %s:%d", id, port)

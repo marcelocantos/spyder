@@ -149,10 +149,30 @@ func missingFromUsbmux() ([]string, error) {
 	return missing, nil
 }
 
+// usbmuxProbeTimeout bounds the usbmux query a snapshot makes: a wedged
+// usbmuxd is the very thing being diagnosed, and it must not hang the
+// caller (a resolve that just failed).
+var usbmuxProbeTimeout = 5 * time.Second
+
 func usbmuxUDIDs() ([]string, string) {
-	list, err := goios_ios.ListDevices()
-	if err != nil {
-		return nil, err.Error()
+	type result struct {
+		list goios_ios.DeviceList
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		list, err := goios_ios.ListDevices()
+		ch <- result{list, err}
+	}()
+	var list goios_ios.DeviceList
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			return nil, r.err.Error()
+		}
+		list = r.list
+	case <-time.After(usbmuxProbeTimeout):
+		return nil, fmt.Sprintf("usbmuxd did not answer within %s", usbmuxProbeTimeout)
 	}
 	udids := make([]string, 0, len(list.DeviceList))
 	for _, dev := range list.DeviceList {

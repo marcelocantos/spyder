@@ -201,7 +201,7 @@ func (a *AndroidAdapter) SetPosture(ctx context.Context, id, posture string) (Po
 	case PostureHalfOpen:
 		console = []string{"posture", emuPostureHalfOpen}
 	}
-	out, stderr, err := androidAdb(ctx, append([]string{"-s", id, "emu"}, console...)...)
+	out, stderr, err := mutatingAdb(ctx, "posture", append([]string{"-s", id, "emu"}, console...)...)
 	if err != nil {
 		return cur, fmt.Errorf("adb emu %s: %v: %s", strings.Join(console, " "), err, truncate(string(stderr), 160))
 	}
@@ -329,13 +329,13 @@ func (a *AndroidAdapter) screencap(ctx context.Context, id, physical string) (pn
 	if physical != "" {
 		args = append(args, "-d", physical)
 	}
-	out, stderr, err := androidAdb(ctx, args...)
+	out, stderr, err := readAdb(ctx, args...)
 	combined := string(stderr) + " " + string(out[:min(len(out), 512)])
 	if isAndroidDeviceNotConnected(combined) {
 		return nil, false, fmt.Errorf("device not connected: %s", id)
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("adb screencap: %v\n%s", err, truncate(string(stderr), 200))
+		return nil, false, fmt.Errorf("adb screencap: %w\n%s", err, truncate(string(stderr), 200))
 	}
 	if len(out) == 0 {
 		return nil, false, errors.New("adb screencap returned empty output")

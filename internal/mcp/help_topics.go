@@ -39,8 +39,9 @@ spyder tells the thread when it is.
 
 Read-only checks (--check, repeatable) finish a plan, or are a plan by
 themselves: is_running (is the app running, its pid), crashes (the app's
-crash reports since the action was registered) and logs (its last lines,
-from the last 2 minutes). They change nothing, take no reservation, and
+crash reports since the action was registered) and logs (its last lines
+from the last 2 minutes, read from the device's log history by the app's
+own identity; iOS keeps no readable history, and the check says so). They change nothing, take no reservation, and
 are what scripts were mostly used for. With --install or --launch they
 look at that app, a few seconds after the launch; alone they need
 --bundle-id.

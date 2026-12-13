@@ -206,7 +206,7 @@ func (h *Handler) handleEnsureSessionContext(ctx context.Context, args map[strin
 			return res
 		}
 		var eerr error
-		env, eerr = h.ensureAppChannelEnv(env, platform, id, bundleID)
+		env, eerr = h.ensureAppChannelEnv(context.Background(), env, platform, id, bundleID)
 		if eerr != nil {
 			res, _ := toolErr("ensure_session: %v", eerr)
 			return res

@@ -1179,25 +1179,116 @@ func (a *IOSAdapter) ResolveExecutable(id, bundleID string) (string, bool, error
 // sandboxed UI apps that never see argv/env (common on physical
 // devices) can still skip the QR path.
 func (a *IOSAdapter) LaunchApp(id, bundleID string, env map[string]string) error {
+	return a.LaunchAppContext(context.Background(), id, bundleID, env)
+}
+
+// LaunchAppContext is LaunchApp that ends with ctx.
+func (a *IOSAdapter) LaunchAppContext(ctx context.Context, id, bundleID string, env map[string]string) error {
+	return Mutate(ctx, "launch", nil, func(ctx context.Context) (Staged, error) { return a.StageLaunch(ctx, id, bundleID, env) })
+}
+
+// StageLaunch is a launch's preparation, for Mutate, under ctx and
+// within iosServiceOpen: the app's stream config written to its
+// container, the device session, and the launch service's connection.
+// The launch is the commit; the cleanup releases the connection.
+func (a *IOSAdapter) StageLaunch(ctx context.Context, id, bundleID string, env map[string]string) (Staged, error) {
 	if id == "" || bundleID == "" {
-		return errors.New("device id and bundle_id are required")
+		return Staged{}, errors.New("device id and bundle_id are required")
+	}
+	if err := CheckStage(ctx, "launch preparation"); err != nil {
+		return Staged{}, err
 	}
 	if a != nil {
 		a.controlLaunches.Add(1)
 	}
-	if err := a.writeAppStreamConfig(id, bundleID, env); err != nil {
+	octx, cancel := context.WithTimeout(ctx, iosServiceOpen)
+	defer cancel()
+	if _, err := bounded(octx, func() (struct{}, error) { return struct{}{}, a.writeAppStreamConfig(octx, id, bundleID, env) }, nil); err != nil {
+		if octx.Err() != nil {
+			return Staged{}, fmt.Errorf("launch %s on %s: writing its stream config: %w", bundleID, id, err)
+		}
 		// Non-fatal: argv/env may still work (simulator, some OS versions).
-		slog.Warn("launch stream config write failed",
-			"device", id, "bundle", bundleID, "err", err)
+		slog.Warn("launch stream config write failed", "device", id, "bundle", bundleID, "err", err)
 	}
-	_, major, sErr := a.goios.SessionWithVersion(id)
-	if sErr != nil {
-		return fmt.Errorf("launch %s on %s: %w", bundleID, id, sErr)
+	dev, major, err := a.goios.SessionWithVersionContext(octx, id)
+	if err != nil {
+		return Staged{}, fmt.Errorf("launch %s on %s: %w", bundleID, id, err)
+	}
+	args := launchArgsFromEnv(env)
+	var envArg map[string]any
+	if len(env) > 0 {
+		envArg = make(map[string]any, len(env))
+		for k, v := range env {
+			envArg[k] = v
+		}
+	}
+	notInstalled := func(err error) bool {
+		msg := err.Error()
+		return strings.Contains(msg, "BundleIdentifier") || strings.Contains(strings.ToLower(msg), "not installed")
 	}
 	if major != 0 && major < 17 {
-		return a.launchAppLockdown(id, bundleID, env)
+		// The iOS ≤16 path: DTX over lockdown (instruments).
+		pc, err := bounded(octx, func() (*instruments.ProcessControl, error) {
+			return instruments.NewProcessControl(dev)
+		}, func(p *instruments.ProcessControl) { p.Close() })
+		if err != nil {
+			if octx.Err() == nil {
+				a.goios.Invalidate(id)
+			}
+			return Staged{}, wrapMissingDDI(fmt.Errorf("launch %s on %s: instruments.ProcessControl: %w", bundleID, id, err))
+		}
+		return Staged{
+			Cleanup: func() { pc.Close() },
+			Commit: func(ctx context.Context) error {
+				if err := CheckStage(ctx, "launch"); err != nil {
+					return err
+				}
+				if _, err := pc.LaunchAppWithArgs(bundleID, args, envArg, nil); err != nil {
+					if notInstalled(err) {
+						return fmt.Errorf("app not installed: %s", bundleID)
+					}
+					return wrapMissingDDI(fmt.Errorf("launch %s on %s: %w", bundleID, id, err))
+				}
+				return nil
+			},
+		}, nil
 	}
-	return a.launchAppAppservice(id, bundleID, env)
+	type lease struct {
+		conn    *appservice.Connection
+		release func()
+	}
+	l, err := bounded(octx, func() (lease, error) {
+		c, release, err := a.asPool.Acquire(id)
+		return lease{c, release}, err
+	}, func(l lease) { l.release() })
+	if err != nil {
+		if octx.Err() == nil {
+			a.goios.Invalidate(id)
+		}
+		return Staged{}, fmt.Errorf("appservice on %s: %w", id, err)
+	}
+	return Staged{
+		Cleanup: l.release,
+		Commit: func(ctx context.Context) error {
+			if err := CheckStage(ctx, "launch"); err != nil {
+				return err
+			}
+			if _, err := launchViaAppservice(l.conn, bundleID, args, envArg); err != nil {
+				if notInstalled(err) {
+					return fmt.Errorf("app not installed: %s", bundleID)
+				}
+				// A CoreDevice-level rejection arrived over a healthy
+				// connection; only transport failures warrant dropping the
+				// pooled connection.
+				var cde *appservice.CoreDeviceError
+				if !errors.As(err, &cde) {
+					a.asPool.Invalidate(id)
+				}
+				return fmt.Errorf("launch %s on %s: %w", bundleID, id, err)
+			}
+			return nil
+		},
+	}, nil
 }
 
 // launchArgsFromEnv maps known address keys into process argv. Sandboxed
@@ -1231,7 +1322,10 @@ func launchArgsFromEnv(env map[string]string) []interface{} {
 //
 //	Documents/stream_addr  → host:port
 //	Documents/server_name  → server name (optional)
-func (a *IOSAdapter) writeAppStreamConfig(id, bundleID string, env map[string]string) error {
+func (a *IOSAdapter) writeAppStreamConfig(ctx context.Context, id, bundleID string, env map[string]string) error {
+	if err := CheckStage(ctx, "app stream config write"); err != nil {
+		return err
+	}
 	if len(env) == 0 {
 		return nil
 	}
@@ -1359,73 +1453,6 @@ func launchViaAppserviceRetry(conn appserviceLaunchConn, bundleID string, args [
 	return pid, err
 }
 
-// launchAppAppservice is the iOS-17+ path (CoreDevice/RemoteXPC).
-func (a *IOSAdapter) launchAppAppservice(id, bundleID string, env map[string]string) error {
-	conn, release, err := a.asPool.Acquire(id)
-	if err != nil {
-		a.goios.Invalidate(id)
-		return fmt.Errorf("appservice on %s: %w", id, err)
-	}
-	defer release()
-	var envArg map[string]interface{}
-	if len(env) > 0 {
-		envArg = make(map[string]interface{}, len(env))
-		for k, v := range env {
-			envArg[k] = v
-		}
-	}
-	args := launchArgsFromEnv(env)
-	if _, err := launchViaAppservice(conn, bundleID, args, envArg); err != nil {
-		// Map "app not installed"-shaped errors to the spyder convention.
-		msg := err.Error()
-		if strings.Contains(msg, "BundleIdentifier") || strings.Contains(strings.ToLower(msg), "not installed") {
-			return fmt.Errorf("app not installed: %s", bundleID)
-		}
-		// A CoreDevice-level rejection arrived over a healthy connection;
-		// only transport failures warrant dropping the pooled connection.
-		var cde *appservice.CoreDeviceError
-		if !errors.As(err, &cde) {
-			a.asPool.Invalidate(id)
-		}
-		return fmt.Errorf("launch %s on %s: %w", bundleID, id, err)
-	}
-	return nil
-}
-
-// launchAppLockdown is the iOS ≤16 path (DTX-over-lockdown via
-// instruments.ProcessControl). Requires a mounted Developer Disk Image
-// — if the device doesn't have one (Xcode hasn't opened it recently),
-// the underlying ProcessControl handshake fails with a clear error that
-// we wrap with a hint.
-func (a *IOSAdapter) launchAppLockdown(id, bundleID string, env map[string]string) error {
-	dev, _, err := a.goios.SessionWithVersion(id)
-	if err != nil {
-		return fmt.Errorf("launch %s on %s: %w", bundleID, id, err)
-	}
-	pc, err := instruments.NewProcessControl(dev)
-	if err != nil {
-		a.goios.Invalidate(id)
-		return wrapMissingDDI(fmt.Errorf("launch %s on %s: instruments.ProcessControl: %w", bundleID, id, err))
-	}
-	defer pc.Close()
-	var envArg map[string]any
-	if len(env) > 0 {
-		envArg = make(map[string]any, len(env))
-		for k, v := range env {
-			envArg[k] = v
-		}
-	}
-	args := launchArgsFromEnv(env)
-	if _, err := pc.LaunchAppWithArgs(bundleID, args, envArg, nil); err != nil {
-		msg := err.Error()
-		if strings.Contains(msg, "BundleIdentifier") || strings.Contains(strings.ToLower(msg), "not installed") {
-			return fmt.Errorf("app not installed: %s", bundleID)
-		}
-		return wrapMissingDDI(fmt.Errorf("launch %s on %s: %w", bundleID, id, err))
-	}
-	return nil
-}
-
 // wrapMissingDDI adds a helpful hint to errors that look like the
 // device's Developer Disk Image isn't mounted. The bundled `ios image
 // auto <udid>` (or opening the device once in Xcode) installs it.
@@ -1492,6 +1519,9 @@ func (a *IOSAdapter) TerminateAppContext(ctx context.Context, id, bundleID strin
 			return wrapMissingDDI(fmt.Errorf("terminate %s on %s: instruments.ProcessControl: %w", bundleID, id, err))
 		}
 		defer pc.Close()
+		if err := CheckStage(ctx, "terminate"); err != nil {
+			return err
+		}
 		if err := pc.KillProcess(uint64(pid)); err != nil {
 			return fmt.Errorf("terminate %s (pid %d) on %s: %w", bundleID, pid, id, err)
 		}
@@ -1528,6 +1558,9 @@ func (a *IOSAdapter) TerminateAppContext(ctx context.Context, id, bundleID strin
 		return fmt.Errorf("appservice on %s: %w", id, err)
 	}
 	defer lease.Release()
+	if err := CheckStage(ctx, "terminate"); err != nil {
+		return err
+	}
 	ended := goios.LifecyclePhase(ctx, "terminate.kill_process", "device_id", id)
 	err = lease.Conn.KillProcess(pid)
 	ended(err)
@@ -1989,58 +2022,55 @@ func (a *IOSAdapter) InstallApp(id, path string) error {
 // closes the transfer connection, which fails the transfer before the
 // device commits the new app.
 func (a *IOSAdapter) InstallAppContext(ctx context.Context, id, path string) error {
-	submit, err := a.StageInstall(ctx, id, path)
-	if err != nil {
-		return err
-	}
-	return submit(ctx)
+	return Mutate(ctx, "install", nil, func(ctx context.Context) (Staged, error) { return a.StageInstall(ctx, id, path) })
 }
 
-// StageInstall opens the session and the transfer connection, under ctx,
-// and returns the transfer as one call, so a caller's last-moment check
-// has only the transfer after it. A submit that is never called leaves
-// the connection to be closed by the caller's ctx ending.
-func (a *IOSAdapter) StageInstall(ctx context.Context, id, path string) (submit func(context.Context) error, err error) {
+// iosServiceOpen bounds opening one device service (the session and the
+// service's check-in), which go-ios does with no deadline.
+const iosServiceOpen = 20 * time.Second
+
+// StageInstall is an install's preparation, for Mutate: the device
+// session and the install service's connection, opened under ctx and
+// within iosServiceOpen; the transfer is the commit, and the cleanup
+// closes the connection on every path.
+func (a *IOSAdapter) StageInstall(ctx context.Context, id, path string) (Staged, error) {
 	if id == "" || path == "" {
-		return nil, errors.New("device id and path are required")
+		return Staged{}, errors.New("device id and path are required")
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	if err := CheckStage(ctx, "install preparation"); err != nil {
+		return Staged{}, err
 	}
-	dev, err := a.goios.Session(id)
+	octx, cancel := context.WithTimeout(ctx, iosServiceOpen)
+	defer cancel()
+	dev, err := a.goios.SessionContext(octx, id)
 	if err != nil {
-		return nil, fmt.Errorf("install: %w", err)
+		return Staged{}, fmt.Errorf("install: %w", err)
 	}
-	conn, err := zipconduit.New(dev)
+	conn, err := bounded(octx, func() (*zipconduit.Connection, error) {
+		return zipconduit.New(dev)
+	}, func(c *zipconduit.Connection) { _ = c.Close() })
 	if err != nil {
-		a.goios.Invalidate(id)
-		return nil, fmt.Errorf("zipconduit on %s: %w", id, err)
-	}
-	if err := ctx.Err(); err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("install cancelled while the device was being prepared: %w", err)
-	}
-	return func(ctx context.Context) error {
-		if err := ctx.Err(); err != nil {
-			_ = conn.Close()
-			return err
+		if octx.Err() == nil {
+			a.goios.Invalidate(id)
 		}
-		sent := make(chan struct{})
-		defer close(sent)
-		go func() {
-			select {
-			case <-ctx.Done():
-				_ = conn.Close()
-			case <-sent:
+		return Staged{}, fmt.Errorf("zipconduit on %s: %w", id, err)
+	}
+	return Staged{
+		Cleanup: func() { _ = conn.Close() },
+		Commit: func(ctx context.Context) error {
+			if err := CheckStage(ctx, "install"); err != nil {
+				return err
 			}
-		}()
-		if err := conn.SendFile(path); err != nil {
-			if ctx.Err() != nil {
-				return fmt.Errorf("install cancelled: %w", ctx.Err())
+			stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+			defer stop()
+			if err := conn.SendFile(path); err != nil {
+				if ctx.Err() != nil {
+					return fmt.Errorf("install cancelled: %w", ctx.Err())
+				}
+				return fmt.Errorf("install %s on %s: %w", filepath.Base(path), id, err)
 			}
-			return fmt.Errorf("install %s on %s: %w", filepath.Base(path), id, err)
-		}
-		return nil
+			return nil
+		},
 	}, nil
 }
 
@@ -2056,6 +2086,9 @@ func (a *IOSAdapter) UninstallApp(id, bundleID string) error {
 		return fmt.Errorf("installation_proxy on %s: %w", id, err)
 	}
 	defer release()
+	if err := CheckStage(context.Background(), "uninstall"); err != nil {
+		return err
+	}
 	if err := conn.Uninstall(bundleID); err != nil {
 		a.ipPool.Invalidate(id)
 		return fmt.Errorf("uninstall %s on %s: %w", bundleID, id, err)

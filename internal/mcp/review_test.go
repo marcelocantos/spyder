@@ -272,6 +272,8 @@ func newOrderWorld(t *testing.T) *orderWorld {
 				hook()
 			}
 			return []byte("Broadcast completed: result=0\n"), nil, nil
+		case strings.Contains(joined, "pidof"):
+			return []byte("RUNNING\n"), nil, nil
 		case strings.Contains(joined, "dumpsys package"):
 			return []byte("tz=+0000\npm=ok\nprobe=done\n"), nil, nil // the app is not installed
 		}
@@ -672,13 +674,13 @@ func TestRelaunchWaitsForTheDeviceToSayWhatIsInFront(t *testing.T) {
 		time.Sleep(400 * time.Millisecond)
 		ad.set(awake, nil) // the launcher comes to the front
 	}()
-	if why := h.relaunchBlocker(context.Background(), foldTarget, appName); why != "" {
+	if why := h.relaunchBlocker(context.Background(), foldTarget, appName, time.Time{}); why != "" {
 		t.Fatalf("relaunch blocked although the launcher came to the front: %q", why)
 	}
 	ad.set(unknownForeground(awake), nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	if why := h.relaunchBlocker(ctx, foldTarget, appName); why != launchUnknown {
+	if why := h.relaunchBlocker(ctx, foldTarget, appName, time.Time{}); why != launchUnknown {
 		t.Fatalf("relaunch with no evidence of what is in front: %q", why)
 	}
 }
@@ -693,11 +695,13 @@ type ctxInstaller struct {
 	ended   chan error
 }
 
-func (a *ctxInstaller) InstallAppContext(ctx context.Context, id, path string) error {
-	close(a.started)
-	<-ctx.Done()
-	a.ended <- ctx.Err()
-	return ctx.Err()
+func (a *ctxInstaller) StageInstall(ctx context.Context, id, path string) (device.Staged, error) {
+	return device.Staged{Commit: func(ctx context.Context) error {
+		close(a.started)
+		<-ctx.Done()
+		a.ended <- ctx.Err()
+		return ctx.Err()
+	}}, nil
 }
 
 // P0.1. The owner comes back while the build is being prepared: a build
@@ -1083,15 +1087,26 @@ type stagedInstaller struct {
 	prepare func(ctx context.Context) error
 }
 
-func (a *stagedInstaller) StageInstall(ctx context.Context, id, path string) (func(context.Context) error, error) {
+func (a *stagedInstaller) StageInstall(ctx context.Context, id, path string) (device.Staged, error) {
 	a.calls.add("prepare " + id)
 	if a.prepare != nil {
 		if err := a.prepare(ctx); err != nil {
-			return nil, err
+			return device.Staged{}, err
 		}
 	}
-	return func(context.Context) error { a.calls.add("install " + id); return nil }, nil
+	return device.Staged{Commit: func(context.Context) error { a.calls.add("install " + id); return nil }}, nil
 }
+
+// The test doubles stage like the real adapters; if an interface drifts,
+// this stops compiling instead of the doubles quietly falling back.
+var (
+	_ device.InstallStager = (*stagedInstaller)(nil)
+	_ device.InstallStager = (*ctxInstaller)(nil)
+	_ device.InstallStager = (*device.AndroidAdapter)(nil)
+	_ device.InstallStager = (*device.IOSAdapter)(nil)
+	_ device.LaunchStager  = (*device.AndroidAdapter)(nil)
+	_ device.LaunchStager  = (*device.IOSAdapter)(nil)
+)
 
 func installs(c *touched) int {
 	n := 0
@@ -1173,18 +1188,18 @@ func TestAndroidInstallPreparationIsCancellableAndTheSubmissionIsOneOperation(t 
 	calls, stall = nil, false
 	mu.Unlock()
 
-	submit, err := a.StageInstall(context.Background(), "SERIAL", "/x.apk")
+	prepared := 0
+	err := device.Mutate(context.Background(), "install", func(context.Context) error {
+		mu.Lock()
+		prepared = len(calls)
+		mu.Unlock()
+		return nil
+	}, func(ctx context.Context) (device.Staged, error) { return a.StageInstall(ctx, "SERIAL", "/x.apk") })
 	if err != nil {
 		t.Fatal(err)
 	}
-	mu.Lock()
-	prepared := len(calls)
-	mu.Unlock()
 	if prepared == 0 {
 		t.Fatal("the preparation did nothing; the test does not see it")
-	}
-	if err := submit(context.Background()); err != nil {
-		t.Fatal(err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -1295,7 +1310,7 @@ func TestRemovingAnOrderDuringChannelSetupDoesNotLaunch(t *testing.T) {
 	var once sync.Once
 	oldReverse, oldRemove := reverseAppChannel, unreverseAppChannel
 	t.Cleanup(func() { reverseAppChannel, unreverseAppChannel = oldReverse, oldRemove })
-	reverseAppChannel = func(string, int) error {
+	reverseAppChannel = func(context.Context, string, int) error {
 		once.Do(func() { close(reached) })
 		<-let
 		return nil
@@ -1458,9 +1473,20 @@ func TestReadOnlyChecksReportWithoutTouchingTheDevice(t *testing.T) {
 	ad.stubAdapter.crashes = func(id string, since time.Time, process string) ([]device.CrashReport, error) {
 		return []device.CrashReport{{Process: process, Reason: "SIGSEGV", Timestamp: time.Now()}}, nil
 	}
-	ad.stubAdapter.logRange = func(string, device.LogFilter, time.Time, time.Time) ([]device.LogLine, error) {
-		return []device.LogLine{{Timestamp: time.Now(), Level: "I", Message: "ready"}}, nil
-	}
+	var logcat string
+	restore := device.SetAndroidAdbForTest(func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case strings.Contains(joined, "list packages -U"):
+			return []byte("package:" + appName + " uid:10234\npackage:" + appName + ".debug uid:10999\n"), nil, nil
+		case strings.Contains(joined, "logcat"):
+			logcat = joined
+			at := time.Now().Add(-time.Minute)
+			return []byte(fmt.Sprintf("--------- beginning of main\n%d.000  4242  4242 I GameView: ready\n", at.Unix())), nil, nil
+		}
+		return nil, nil, nil
+	})
+	defer restore()
 	// Someone else holds the device: a read does not wait for them.
 	if _, err := h.reservations.Acquire("Fold", "office", time.Hour, ""); err != nil {
 		t.Fatal(err)
@@ -1471,10 +1497,27 @@ func TestReadOnlyChecksReportWithoutTouchingTheDevice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"running: yes (pid 4242)", "crashes since", "SIGSEGV", "1 line(s)", "ready"} {
+	for _, want := range []string{"running: yes (pid 4242)", "crashes since", "SIGSEGV", "1 line(s)", "GameView: ready"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
+	}
+	// Round 4, finding 10: the log is the device's history (-d), selected
+	// by the app's own uid, not a live stream and not a tag match.
+	if !strings.Contains(logcat, "logcat -d") || !strings.Contains(logcat, "--uid=10234") {
+		t.Fatalf("the log was read with %q", logcat)
+	}
+	// On iOS there is no history to read, and the check says so instead
+	// of reporting "no lines".
+	ios := a
+	ios.ID, ios.Device, ios.DeviceID, ios.Platform = "pa-read-ios", "Pad", "00008103-001122334455667A", "ios"
+	ios.Params = map[string]string{checksParam: "logs", checkBundleParam: appName}
+	out, err = h.RunPendingAction(context.Background(), ios)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "not available on ios") || strings.Contains(out, "no lines") {
+		t.Fatalf("iOS log check: %q", out)
 	}
 	if got := calls.all(); len(got) != 0 {
 		t.Fatalf("a read-only plan changed the device: %v", got)
@@ -1513,11 +1556,14 @@ func TestSystemUIOverTheReplacedAppDoesNotStopTheRelaunch(t *testing.T) {
 	h, ad := newInUseHandler(t)
 	shade := awake
 	shade.Home, shade.ForegroundKnown, shade.Transient = false, false, true
-	ad.set(shade, nil)
+	// The install's notice came up by itself: nobody has touched the
+	// screen since the app was replaced, a second ago.
+	replaced := time.Now().Add(-time.Second)
+	ad.set(idleFor(shade, 10*time.Second), nil)
 	ctx, cancel := context.WithTimeout(context.Background(), relaunchSettle+2*time.Second)
 	defer cancel()
 	start := time.Now()
-	if why := h.relaunchBlocker(ctx, foldTarget, appName); why != "" {
+	if why := h.relaunchBlocker(ctx, foldTarget, appName, replaced); why != "" {
 		t.Fatalf("relaunch blocked by system UI over the app: %q", why)
 	}
 	if waited := time.Since(start); waited < relaunchSettle-time.Second {
@@ -1528,14 +1574,14 @@ func TestSystemUIOverTheReplacedAppDoesNotStopTheRelaunch(t *testing.T) {
 	}
 	// Another real app in front still stops the relaunch.
 	ad.set(withForeground(awake, "com.android.settings"), nil)
-	if why := h.relaunchBlocker(context.Background(), foldTarget, appName); !strings.Contains(why, "com.android.settings") {
+	if why := h.relaunchBlocker(context.Background(), foldTarget, appName, time.Time{}); !strings.Contains(why, "com.android.settings") {
 		t.Fatalf("relaunch over Settings: %q", why)
 	}
 	// And a probe that says nothing is still no permission.
 	ad.set(unknownForeground(awake), nil)
 	ctx2, cancel2 := context.WithTimeout(context.Background(), relaunchSettle+2*time.Second)
 	defer cancel2()
-	if why := h.relaunchBlocker(ctx2, foldTarget, appName); why != launchUnknown {
+	if why := h.relaunchBlocker(ctx2, foldTarget, appName, time.Time{}); why != launchUnknown {
 		t.Fatalf("relaunch with no evidence: %q", why)
 	}
 }
@@ -1549,6 +1595,7 @@ func TestTransientDeviceErrorClassification(t *testing.T) {
 		"install App.app on X: read tcp: connection reset by peer":                    true,
 		"adb install failed: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]":            false,
 		"adb install failed: Failure [INSTALL_FAILED_VERIFICATION_TIMEOUT]":           false,
+		"install App.app on X: dial tcp [fd00::1]:58783: connect: connection refused": true,
 		"install App.app on X: ApplicationVerificationFailed: signature invalid":      false,
 		"refused: \"Fold\" now resolves to a different device":                        false,
 		"the copy says it is com.other":                                               false,
@@ -1562,5 +1609,106 @@ func TestTransientDeviceErrorClassification(t *testing.T) {
 	}
 	if transientDeviceError(standing.Deferred("the owner is back")) {
 		t.Error("a deferral is not a failure to retry")
+	}
+}
+
+// Round 4, finding 6: the owner pulling the shade down is not an install
+// notice. A touch since the app was replaced stops the relaunch.
+func TestTheOwnerInTheShadeStopsTheRelaunch(t *testing.T) {
+	h, ad := newInUseHandler(t)
+	shade := awake
+	shade.Home, shade.ForegroundKnown, shade.Transient = false, false, true
+	replaced := time.Now().Add(-3 * time.Second)
+	ad.set(idleFor(shade, time.Second), nil) // touched a second ago
+	ctx, cancel := context.WithTimeout(context.Background(), relaunchSettle+2*time.Second)
+	defer cancel()
+	if why := h.relaunchBlocker(ctx, foldTarget, appName, replaced); !strings.Contains(why, "touched") {
+		t.Fatalf("relaunch over the owner's shade: %q", why)
+	}
+}
+
+// Round 4, finding 6: an idle standing order (which carries Confirm) has
+// its launch held to the idle rule like an idle pending action.
+func TestIdleStandingOrderLaunchKeepsTheIdleRule(t *testing.T) {
+	h, ad := newInUseHandler(t)
+	calls := &touched{}
+	recordCalls(ad, calls)
+	ad.set(idleFor(awake, 2*time.Second), nil) // at home, touched a moment ago
+	a := pending.Action{ID: "order-idle", Device: "Lab", DeviceID: "LABSERIAL", Platform: "android", When: pending.WhenIdle,
+		Script: pendingShorthand, Params: map[string]string{"launch": appName, launchGuardParam: launchGuarded}}
+	out, err := h.runAction(context.Background(), a, &actionRunArgs{Confirm: func(context.Context) error { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(calls.all()) != 0 || !strings.Contains(out, "not launched") {
+		t.Fatalf("an idle order launched under the owner's hands: calls=%v out=%q", calls.all(), out)
+	}
+}
+
+// Round 4, finding 9: a failure message states only the policy that
+// applies to it.
+func TestFailureMessageStatesOnlyItsOwnRetryPolicy(t *testing.T) {
+	r := standing.Report{Order: standing.Order{ID: "so-x", BundleID: appName}, Device: standing.DeviceRef{Alias: "Pippa"}, Build: standing.Build{Path: "/b/App.app"}, State: standing.StateFailed, Error: "session timed out"}
+	refused := standingMessage(r)
+	r.RetryAt = time.Date(2026, 12, 13, 15, 4, 0, 0, time.Local)
+	transient := standingMessage(r)
+	if !strings.Contains(refused, "next connects") || strings.Contains(refused, "retried at") {
+		t.Fatalf("a refusal's message: %q", refused)
+	}
+	if !strings.Contains(transient, "retried at 15:04") || strings.Contains(transient, "next connects") {
+		t.Fatalf("a transient failure's message: %q", transient)
+	}
+}
+
+// Round 4, finding 11: every link in the finished copy is checked where
+// it now lives, against the copy itself.
+func TestLinksAreCheckedInTheFinishedCopy(t *testing.T) {
+	root := t.TempDir()
+	inside := filepath.Join(root, "copy")
+	if err := os.MkdirAll(filepath.Join(inside, "A"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("A", filepath.Join(inside, "Current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := linksStayInside(inside); err != nil {
+		t.Fatalf("a link inside the copy was refused: %v", err)
+	}
+	if err := os.Symlink("../elsewhere", filepath.Join(inside, "out")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "elsewhere"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := linksStayInside(inside); err == nil || !strings.Contains(err.Error(), "outside it") {
+		t.Fatalf("a link leading out of the copy: %v", err)
+	}
+}
+
+
+// Round 4, finding 2: a launch's own preparation (the app channel's USB
+// reverse) runs inside the unattended preparation stage, under the
+// plan's context, so the stage rule and cancellation reach it.
+func TestLaunchPreparationRunsInsideTheStage(t *testing.T) {
+	h, ad := newInUseHandler(t)
+	calls := &touched{}
+	recordCalls(ad, calls)
+	ad.set(awake, nil)
+	h.appChannel = appchannel.NewManager()
+	oldReverse, oldRemove := reverseAppChannel, unreverseAppChannel
+	t.Cleanup(func() { reverseAppChannel, unreverseAppChannel = oldReverse, oldRemove })
+	var staged, unattended, sawCall bool
+	reverseAppChannel = func(ctx context.Context, _ string, _ int) error {
+		sawCall, staged, unattended = true, device.InStage(ctx), device.Unattended(ctx)
+		return nil
+	}
+	unreverseAppChannel = func(string, int) error { return nil }
+	a := pending.Action{ID: "pa-stage", Device: "Lab", DeviceID: "LABSERIAL", Platform: "android",
+		Script: pendingShorthand, Params: map[string]string{"launch": appName}}
+	if _, err := h.RunPendingAction(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	if !sawCall || !staged || !unattended {
+		t.Fatalf("the reverse ran with called=%v staged=%v unattended=%v; it must run in the plan's preparation stage", sawCall, staged, unattended)
 	}
 }

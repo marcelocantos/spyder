@@ -224,7 +224,7 @@ func (a *AndroidAdapter) InputTextContext(ctx context.Context, id, text, mode st
 	res := TextInputResult{Mode: plan.Mode, Steps: len(plan.Steps), Chars: len([]rune(text))}
 	for i, step := range plan.Steps {
 		args := append([]string{"-s", id, "shell"}, step...)
-		stdout, stderr, err := androidAdb(ctx, args...)
+		stdout, stderr, err := mutatingAdb(ctx, "text input", args...)
 		msg := strings.TrimSpace(string(stderr) + " " + string(stdout))
 		if err == nil && strings.Contains(strings.ToLower(msg), "exception") {
 			err = errors.New("input command reported an exception")
@@ -260,13 +260,13 @@ func (a *AndroidAdapter) InjectKeyEventsContext(ctx context.Context, id string, 
 		}
 		args = append(args, strconv.Itoa(c))
 	}
-	_, stderr, err := androidAdb(ctx, args...)
+	_, stderr, err := mutatingAdb(ctx, "key events", args...)
 	if err != nil {
 		msg := string(stderr)
 		if isAndroidDeviceNotConnected(msg) {
 			return fmt.Errorf("device not connected: %s", id)
 		}
-		return fmt.Errorf("adb input keyevent: %v\n%s", err, truncate(msg, 200))
+		return fmt.Errorf("adb input keyevent: %w\n%s", err, truncate(msg, 200))
 	}
 	return nil
 }
@@ -564,12 +564,12 @@ func dumpUITreeOnce(ctx context.Context, id string) ([]byte, error) {
 		return nil, ErrUIIdle
 	}
 	if err != nil {
-		return nil, fmt.Errorf("uiautomator dump: %v\n%s", err, truncate(combined, 200))
+		return nil, fmt.Errorf("uiautomator dump: %w\n%s", err, truncate(combined, 200))
 	}
 	out, stderr, err := androidAdb(ctx, "-s", id, "exec-out", "cat", tmp)
-	_, _, _ = androidAdb(ctx, "-s", id, "shell", "rm", "-f", tmp)
+	_, _, _ = mutatingAdb(ctx, "temp file removal", "-s", id, "shell", "rm", "-f", tmp)
 	if err != nil {
-		return nil, fmt.Errorf("read ui dump: %v\n%s", err, truncate(string(stderr), 200))
+		return nil, fmt.Errorf("read ui dump: %w\n%s", err, truncate(string(stderr), 200))
 	}
 	return out, nil
 }
@@ -751,7 +751,7 @@ func (a *AndroidAdapter) ScreenSecureContext(ctx context.Context, id string, scr
 		if isAndroidDeviceNotConnected(msg) {
 			return ScreenSecureInfo{}, fmt.Errorf("device not connected: %s", id)
 		}
-		return ScreenSecureInfo{}, fmt.Errorf("dumpsys window: %v\n%s", err, truncate(msg, 200))
+		return ScreenSecureInfo{}, fmt.Errorf("dumpsys window: %w\n%s", err, truncate(msg, 200))
 	}
 	info := ScreenSecureInfo{WindowSecureInfo: ParseDumpsysWindowSecure(string(stdout))}
 

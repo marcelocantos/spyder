@@ -203,6 +203,9 @@ func (a *SimulatorAdapter) LaunchApp(id, bundleID string, env map[string]string)
 }
 
 func (a *SimulatorAdapter) TerminateApp(id, bundleID string) error {
+	if err := CheckStage(context.Background(), "terminate"); err != nil {
+		return err
+	}
 	if _, err := simctlQuick("terminate", id, bundleID); err != nil {
 		if strings.Contains(err.Error(), "found nothing to terminate") {
 			return fmt.Errorf("%s is not running", bundleID)
@@ -250,11 +253,17 @@ func (a *SimulatorAdapter) InstallApp(id, path string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
+	if err := CheckStage(ctx, "install"); err != nil {
+		return err
+	}
 	_, err := runSimctl(ctx, "install", id, path)
 	return err
 }
 
 func (a *SimulatorAdapter) UninstallApp(id, bundleID string) error {
+	if err := CheckStage(context.Background(), "uninstall"); err != nil {
+		return err
+	}
 	_, err := simctlQuick("uninstall", id, bundleID)
 	return err
 }

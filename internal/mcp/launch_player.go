@@ -183,7 +183,7 @@ func (h *Handler) handleLaunchPlayer(args map[string]any) (*mcpgo.CallToolResult
 	}
 
 	// No path: launch already-installed player.
-	env, err = h.ensureAppChannelEnv(env, platform, id, bundleID)
+	env, err = h.ensureAppChannelEnv(context.Background(), env, platform, id, bundleID)
 	if err != nil {
 		h.playerForwards.cleanup(id)
 		return toolErr("launch_player: %v", err)

@@ -6,6 +6,7 @@ package goios
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/danielpaulus/go-ios/ios"
+	"github.com/danielpaulus/go-ios/ios/tunnel"
 )
 
 // hungTunnel accepts connections and never says anything: a wedged
@@ -219,4 +221,165 @@ func TestResolveTimeoutIsRecognisable(t *testing.T) {
 	if reestablished.Load() != 1 {
 		t.Fatal("the timeout did not count towards the device's recovery")
 	}
+}
+
+// fakeResolveDeps makes r.resolve run without a device: usbmux says the
+// device is there (iOS 17+), the tunnel registry gives an address, and
+// handshake answers as the device at that address.
+func fakeResolveDeps(t *testing.T, r *Resolver, handshake func() (ios.RsdHandshakeResponse, error)) (enriched *atomic.Int32) {
+	t.Helper()
+	enriched = &atomic.Int32{}
+	oldGet, oldValues, oldEnrich, oldHS := getDeviceFn, getValuesFn, enrichFn, rsdHandshakeFn
+	t.Cleanup(func() { getDeviceFn, getValuesFn, enrichFn, rsdHandshakeFn = oldGet, oldValues, oldEnrich, oldHS })
+	getDeviceFn = func(udid string) (ios.DeviceEntry, error) { return ios.DeviceEntry{}, nil }
+	getValuesFn = func(ios.DeviceEntry) (ios.GetAllValuesResponse, error) {
+		var v ios.GetAllValuesResponse
+		v.Value.ProductVersion = "27.2"
+		return v, nil
+	}
+	r.tunnelInfoFn = func(string) (tunnel.Tunnel, error) {
+		return tunnel.Tunnel{Address: "fd00::1", RsdPort: 58783}, nil
+	}
+	rsdHandshakeFn = func(context.Context, string, int, ios.DeviceEntry) (ios.RsdHandshakeResponse, error) {
+		return handshake()
+	}
+	enrichFn = func(udid, address string, p ios.RsdHandshakeResponse) (ios.DeviceEntry, error) {
+		enriched.Add(1)
+		return ios.DeviceEntry{}, nil
+	}
+	return enriched
+}
+
+// Round 4, finding 1: the device at the far end of the tunnel must prove
+// it is the one asked for. Another device answering is refused before
+// enrichment, nothing is cached, and the error says which device answered.
+func TestAnotherDeviceAnsweringTheHandshakeIsRefused(t *testing.T) {
+	r := New("", 0)
+	const pippa, jevons = "00008103-000D39301A6A201E", "00008130-0009702E1110001C"
+	enriched := fakeResolveDeps(t, r, func() (ios.RsdHandshakeResponse, error) {
+		return ios.RsdHandshakeResponse{Udid: jevons}, nil
+	})
+	_, _, err := r.SessionWithVersion(pippa)
+	if !errors.Is(err, ErrIdentityMismatch) || !strings.Contains(err.Error(), jevons) {
+		t.Fatalf("err = %v, want an identity mismatch naming the device that answered", err)
+	}
+	if enriched.Load() != 0 {
+		t.Fatal("the wrong device's services were enriched under the requested UDID")
+	}
+	r.mu.Lock()
+	_, cached := r.cache[pippa]
+	r.mu.Unlock()
+	if cached {
+		t.Fatal("the wrong device was cached")
+	}
+	// The same device, written without the dash, is the same device.
+	fakeResolveDeps(t, r, func() (ios.RsdHandshakeResponse, error) {
+		return ios.RsdHandshakeResponse{Udid: strings.ReplaceAll(strings.ToLower(pippa), "-", "")}, nil
+	})
+	if _, _, err := r.SessionWithVersion(pippa); err != nil {
+		t.Fatalf("the right device was refused: %v", err)
+	}
+}
+
+// Round 4, finding 4: a handshake that gives up on its own (before the
+// outer resolve timeout) counts towards recovery, through the resolver.
+func TestHandshakeTimeoutsCountTowardsRecoveryThroughTheResolver(t *testing.T) {
+	r := New("", 0)
+	r.hostWedged = func() bool { return false }
+	var reestablished atomic.Int32
+	r.reestablishFn = func(string) error { reestablished.Add(1); return nil }
+	fakeResolveDeps(t, r, func() (ios.RsdHandshakeResponse, error) {
+		return ios.RsdHandshakeResponse{}, fmt.Errorf("%w after 13s: read: i/o timeout", ErrHandshakeTimeout)
+	})
+	for i := range resolveTimeoutsBeforeRecovery {
+		if _, _, err := r.SessionWithVersion("UDID-H"); !errors.Is(err, ErrHandshakeTimeout) {
+			t.Fatalf("resolve %d: err = %v", i, err)
+		}
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for reestablished.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if reestablished.Load() != 1 {
+		t.Fatalf("re-established %d times after %d handshake timeouts", reestablished.Load(), resolveTimeoutsBeforeRecovery)
+	}
+}
+
+// Round 4, finding 5: a recovery decided on old timeouts does not tear
+// down a session that has succeeded since, and does not replace an
+// initializer lock nobody is stuck in.
+func TestRecoveryLeavesANewerHealthySessionAlone(t *testing.T) {
+	r := New("", 0)
+	r.hostWedged = func() bool { return false }
+	var reestablished, invalidated atomic.Int32
+	r.reestablishFn = func(string) error { reestablished.Add(1); return nil }
+	r.SetOnInvalidate(func(string) { invalidated.Add(1) })
+	healthy := false
+	fakeResolveDeps(t, r, func() (ios.RsdHandshakeResponse, error) {
+		if healthy {
+			return ios.RsdHandshakeResponse{Udid: "UDID-G"}, nil
+		}
+		return ios.RsdHandshakeResponse{}, ErrHandshakeTimeout
+	})
+	// Hold the resolution slot so the recovery, once decided, has to wait.
+	release := r.claim("UDID-G")
+	for range resolveTimeoutsBeforeRecovery - 1 {
+		r.noteResolve("UDID-G", true)
+	}
+	r.mu.Lock()
+	gen := r.gen["UDID-G"]
+	r.mu.Unlock()
+	r.noteResolve("UDID-G", true) // decided now, at gen
+	// Meanwhile a resolve succeeds.
+	r.mu.Lock()
+	r.gen["UDID-G"] = gen + 1
+	r.mu.Unlock()
+	release()
+	time.Sleep(200 * time.Millisecond)
+	if reestablished.Load() != 0 || invalidated.Load() != 0 {
+		t.Fatalf("a newer session was torn down: reestablished=%d invalidated=%d", reestablished.Load(), invalidated.Load())
+	}
+	// Without a newer success it recovers, and an initializer nobody
+	// holds is kept.
+	before := r.deviceInit("UDID-G")
+	for range resolveTimeoutsBeforeRecovery {
+		r.noteResolve("UDID-G", true)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for reestablished.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if reestablished.Load() != 1 {
+		t.Fatal("did not recover")
+	}
+	if r.deviceInit("UDID-G") != before {
+		t.Fatal("replaced an initializer lock that nobody held")
+	}
+}
+
+// diagnosticsInLock counts diagnostics run while the initializer lock
+// was held (a mutation test of the round-4 fix increments it).
+var diagnosticsInLock atomic.Int32
+
+// Round 4, finding 3: after a failed handshake the device's initializer
+// lock is released before diagnostics run (they query usbmux, which may
+// be the thing that is wedged).
+func TestHandshakeDiagnosticsRunOutsideTheLock(t *testing.T) {
+	r := New("", 0)
+	r.hostWedged = func() bool { return false }
+	r.reestablishFn = func(string) error { return nil }
+	fakeResolveDeps(t, r, func() (ios.RsdHandshakeResponse, error) {
+		return ios.RsdHandshakeResponse{}, errors.New("RSD handshake: read: connection reset")
+	})
+	if _, _, err := r.resolve("UDID-D"); err == nil {
+		t.Fatal("no error")
+	}
+	if diagnosticsInLock.Load() != 0 {
+		t.Fatal("diagnostics ran inside the initializer lock")
+	}
+	release, ok := r.TryDeviceInitializer("UDID-D")
+	if !ok {
+		t.Fatal("the lock is still held after the failed handshake")
+	}
+	release()
 }

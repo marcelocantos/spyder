@@ -41,7 +41,7 @@ func GrantAndroidPermission(ctx context.Context, id, pkg, perm string) error {
 	if id == "" || pkg == "" || perm == "" {
 		return errors.New("device id, package and permission are required")
 	}
-	out, stderr, err := androidAdb(ctx, "-s", id, "shell", "pm", "grant", pkg, perm)
+	out, stderr, err := mutatingAdb(ctx, "permission grant", "-s", id, "shell", "pm", "grant", pkg, perm)
 	combined := string(stderr) + " " + string(out)
 	if isAndroidDeviceNotConnected(combined) {
 		return fmt.Errorf("device not connected: %s", id)

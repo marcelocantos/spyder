@@ -507,33 +507,38 @@ func (h *Handler) installOn(ctx context.Context, a *installArgs) ([]string, erro
 	// Preparation first, then the caller's last check, then the
 	// submission: the rule that a device operation is re-validated
 	// immediately before it is issued reaches inside the install.
-	ended := goios.LifecyclePhase(ctx, "install.prepare")
-	submit, err := device.StageInstall(abort, adapter, id, path)
-	ended(err)
-	if err != nil {
-		return nil, err
-	}
-	if a.Final != nil {
-		if err := a.Final(abort); err != nil {
-			return nil, err
-		}
-	}
-	ended = goios.LifecyclePhase(ctx, "install.transfer")
-	err = submit(abort)
-	ended(err)
-	if err != nil {
-		return nil, err
-	}
 	installed := []string{filepath.Base(path)}
 	var obbErr error
-	if len(obbs) > 0 {
-		ended = goios.LifecyclePhase(ctx, "install.expansion")
-		written, err := exp.InstallExpansion(abort, id, path, obbs)
+	err := device.Mutate(abort, "install", a.Final, func(pctx context.Context) (device.Staged, error) {
+		ended := goios.LifecyclePhase(ctx, "install.prepare")
+		s, err := device.StageInstall(pctx, adapter, id, path)
 		ended(err)
-		installed = append(installed, written...)
-		if err != nil {
-			obbErr = fmt.Errorf("APK installed but OBB push failed: %w", err)
+		if err != nil || s.Commit == nil {
+			return s, err
 		}
+		transfer := s.Commit
+		// The commit is the install: the app, then (Android) its OBB
+		// files, which are part of the same build.
+		s.Commit = func(cctx context.Context) error {
+			ended := goios.LifecyclePhase(ctx, "install.transfer")
+			err := transfer(cctx)
+			ended(err)
+			if err != nil || len(obbs) == 0 {
+				return err
+			}
+			ended = goios.LifecyclePhase(ctx, "install.expansion")
+			written, err := exp.InstallExpansion(cctx, id, path, obbs)
+			ended(err)
+			installed = append(installed, written...)
+			if err != nil {
+				obbErr = fmt.Errorf("APK installed but OBB push failed: %w", err)
+			}
+			return nil
+		}
+		return s, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	// What was sent is known only if it was a private copy or the path
 	// held still for the whole transfer.

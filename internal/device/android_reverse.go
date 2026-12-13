@@ -3,6 +3,7 @@
 package device
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 )
@@ -10,6 +11,11 @@ import (
 // ReverseTCP maps device localhost:port to host localhost:port over USB.
 // adb reverse is idempotent for the same device/port pair.
 func (a *AndroidAdapter) ReverseTCP(id string, port int) error {
+	return a.ReverseTCPContext(context.Background(), id, port)
+}
+
+// ReverseTCPContext is ReverseTCP under ctx (a launch's preparation).
+func (a *AndroidAdapter) ReverseTCPContext(ctx context.Context, id string, port int) error {
 	if id == "" || port <= 0 || port > 65535 {
 		return fmt.Errorf("adb reverse: invalid device or port")
 	}
@@ -17,7 +23,7 @@ func (a *AndroidAdapter) ReverseTCP(id string, port int) error {
 		return fmt.Errorf("adb not found: %w", err)
 	}
 	spec := fmt.Sprintf("tcp:%d", port)
-	out, stderr, err := androidAdbBG("-s", id, "reverse", spec, spec)
+	out, stderr, err := mutatingAdb(ctx, "port reverse", "-s", id, "reverse", spec, spec)
 	if err != nil {
 		return fmt.Errorf("adb reverse for %s: %w: %s", id, err, truncate(string(stderr)+string(out), 200))
 	}
@@ -30,7 +36,7 @@ func (a *AndroidAdapter) UnreverseTCP(id string, port int) error {
 		return fmt.Errorf("adb reverse: invalid device or port")
 	}
 	spec := fmt.Sprintf("tcp:%d", port)
-	_, stderr, err := androidAdbBG("-s", id, "reverse", "--remove", spec)
+	_, stderr, err := mutatingAdb(context.Background(), "port reverse removal", "-s", id, "reverse", "--remove", spec)
 	if err != nil {
 		return fmt.Errorf("adb reverse --remove for %s: %w: %s", id, err, truncate(string(stderr), 200))
 	}

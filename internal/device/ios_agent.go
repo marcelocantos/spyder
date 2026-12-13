@@ -1188,6 +1188,9 @@ func (h *AutomationHost) TapButton(id, button string) error {
 		return fmt.Errorf("resident agent documents: %w", err)
 	}
 	defer afc.Close()
+	if err := CheckStage(context.Background(), "agent command"); err != nil {
+		return err
+	}
 	_ = afc.MkDir("Documents")
 	if err := afc.WriteToFile(strings.NewReader("wait\n"), "Documents/spyder-agent-result.txt"); err != nil {
 		return err

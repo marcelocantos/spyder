@@ -221,21 +221,30 @@ func (h *Handler) installStanding(ctx context.Context, o standing.Order, d stand
 // rather than at it. The device refusing the build (an install or
 // signing rejection) is never transient: retrying it only repeats the
 // refusal.
+//
+// Typed errors decide first. Of the rest, which come from adb and go-ios
+// as text, the device's own words for refusing a build are matched
+// before the transport phrases (an install can fail with
+// INSTALL_FAILED_VERIFICATION_TIMEOUT), and the transport phrases are
+// specific ("connection refused" is a transport phrase; a bare "refused"
+// matches nothing).
 func transientDeviceError(err error) bool {
 	var skip *standing.Skip
-	if errors.As(err, &skip) || errors.Is(err, standing.ErrRemoved) || errors.Is(err, context.Canceled) {
+	var pin *pinRefusal
+	switch {
+	case errors.As(err, &skip), errors.As(err, &pin), errors.Is(err, standing.ErrRemoved), errors.Is(err, context.Canceled),
+		errors.Is(err, goios.ErrIdentityMismatch), errors.Is(err, device.ErrOutsideStage):
 		return false
-	}
-	if errors.Is(err, goios.ErrResolveTimeout) || errors.Is(err, goios.ErrHandshakeTimeout) || errors.Is(err, goios.ErrStaleTunnel) || errors.Is(err, context.DeadlineExceeded) {
+	case errors.Is(err, goios.ErrResolveTimeout), errors.Is(err, goios.ErrHandshakeTimeout), errors.Is(err, goios.ErrStaleTunnel), errors.Is(err, context.DeadlineExceeded):
 		return true
 	}
 	msg := strings.ToLower(err.Error())
-	for _, refusal := range []string{"install_failed", "install_parse_failed", "failure [", "signature", "signing", "provision", "applicationverificationfailed", "entitlement", "not signed", "version_downgrade", "refused"} {
+	for _, refusal := range []string{"install_failed", "install_parse_failed", "failure [", "applicationverificationfailed", "signature", "code signing", "provisioning profile", "entitlement", "version_downgrade"} {
 		if strings.Contains(msg, refusal) {
 			return false
 		}
 	}
-	for _, link := range []string{"timed out", "timeout", "tunnel", "device not connected", "device offline", "no devices/emulators found", "connection refused", "connection reset", "broken pipe", "eof", "usbmux", "i/o timeout", "wedged", "rsd"} {
+	for _, link := range []string{"timed out", "i/o timeout", "tunnel", "device not connected", "device offline", "no devices/emulators found", "connection refused", "connection reset", "broken pipe", "unexpected eof", ": eof", "usbmux", "wedged", "rsd "} {
 		if strings.Contains(msg, link) {
 			return true
 		}
@@ -266,8 +275,12 @@ func standingMessage(r standing.Report) string {
 		what = r.Order.BundleID
 	}
 	if r.State == standing.StateFailed {
-		return fmt.Sprintf("spyder: standing order %s could not update %s on %s (%s): %s\nIt retries when the device next connects, or when a newer build appears.",
-			r.Order.ID, what, r.Device.Alias, filepath.Base(r.Build.Path), r.Error)
+		next := "It is retried when the device next connects, or when a newer build appears."
+		if !r.RetryAt.IsZero() {
+			next = "The connection to the device failed, not the build: it is retried at " + r.RetryAt.Format("15:04") + " while the device stays connected."
+		}
+		return fmt.Sprintf("spyder: standing order %s could not update %s on %s (%s): %s\n%s",
+			r.Order.ID, what, r.Device.Alias, filepath.Base(r.Build.Path), r.Error, next)
 	}
 	msg := fmt.Sprintf("spyder: standing order %s updated %s on %s to %s.", r.Order.ID, what, r.Device.Alias, filepath.Base(r.Build.Path))
 	if r.Output != "" {
@@ -279,7 +292,7 @@ func standingMessage(r standing.Report) string {
 func postStandingWebhook(ctx context.Context, r standing.Report) error {
 	body, err := json.Marshal(map[string]any{
 		"event_id": r.Order.ID + ":" + r.Device.ID + ":" + r.Build.Fingerprint + ":" + r.State,
-		"event":    "order." + r.State, "order": r.Order.ID, "device": r.Device.Alias, "build": r.Build.Path, "error": r.Error, "output": r.Output,
+		"event":    "order." + r.State, "order": r.Order.ID, "device": r.Device.Alias, "build": r.Build.Path, "error": r.Error, "output": r.Output, "retry_at": retryAtJSON(r.RetryAt),
 	})
 	if err != nil {
 		return err
@@ -300,6 +313,13 @@ func postStandingWebhook(ctx context.Context, r standing.Report) error {
 		return fmt.Errorf("webhook: HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func retryAtJSON(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return t.Format(time.RFC3339)
 }
 
 func truncateStr(s string, n int) string {

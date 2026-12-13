@@ -228,6 +228,12 @@ func (h *Handler) snapshotBuild(ctx context.Context, src string, parts []string)
 			}
 		}
 		if err == nil {
+			// Every link checked again where it now lives: a link that
+			// stayed inside the build at its old place must stay inside
+			// the copy at its new one.
+			err = linksStayInside(dir)
+		}
+		if err == nil {
 			snap.digest, err = treeDigest(dir)
 		}
 		switch {
@@ -331,6 +337,32 @@ func treeDigest(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(sum.Sum(nil)), nil
+}
+
+// linksStayInside checks every symbolic link under root, followed to
+// where it really leads, against root itself.
+func linksStayInside(root string) error {
+	rootReal, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return err
+	}
+	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type()&fs.ModeSymlink == 0 {
+			return nil
+		}
+		real, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			return fmt.Errorf("in the copy, %s is a symbolic link that cannot be followed: %v", p, err)
+		}
+		rel, err := filepath.Rel(rootReal, real)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("in the copy, %s leads to %s, outside it", p, real)
+		}
+		return nil
+	})
 }
 
 // dropSnapshot removes a copy.

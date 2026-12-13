@@ -150,7 +150,7 @@ func (h *Handler) spawnOnDevice(dev, bundleID string, args map[string]any) (*mcp
 	} else if !installed {
 		return toolErr("app_spawn: %s is not installed on %s — deploy_app it first (games(device=%q) lists installed bundles)", bundleID, dev, dev)
 	}
-	env, err = h.ensureAppChannelEnv(env, platform, id, bundleID)
+	env, err = h.ensureAppChannelEnv(context.Background(), env, platform, id, bundleID)
 	if err != nil {
 		return toolErr("app_spawn %s on %s: %v", bundleID, dev, err)
 	}
