@@ -380,7 +380,7 @@ func (h *Handler) reserveQueued(ctx context.Context, args map[string]any, owner 
 		case err != nil:
 			return toolErr("reserve: %v", err)
 		case r != nil:
-			h.openRunOnReserve(r.Device, owner, note, args)
+			h.openRunOnReserve(ctx, r.Device, owner, note, args)
 			return toolJSON(queuedReservation{Reservation: *r, QueuedSeconds: int(time.Since(cur.Enqueued).Seconds()), Ticket: cur.Ticket})
 		}
 		return toolJSON(h.queueStatusFor(cur))
