@@ -173,7 +173,10 @@ func (w *world) args(path string) *Args {
 				return "", errors.New("adb: INSTALL_FAILED_UPDATE_INCOMPATIBLE")
 			}
 			w.installs = append(w.installs, d.ID)
-			w.installed[d.ID] = Installed{Present: true, VersionCode: b.VersionCode, UpdatedAt: time.Now()}
+			// The device's install time comes from the build's own clock, never
+			// the wall clock: a fixed BuiltAt compared with time.Now() turns into
+			// a time bomb once the wall clock passes it (it did, 2026-12-13 09:00Z).
+			w.installed[d.ID] = Installed{Present: true, VersionCode: b.VersionCode, UpdatedAt: b.BuiltAt.Add(time.Minute)}
 			w.ledger[d.ID] = Ledger{Fingerprint: b.Fingerprint, BuiltAt: b.BuiltAt}
 			return "installed " + b.Path, nil
 		},
