@@ -193,9 +193,32 @@ func (s *Supervisor) start(ctx context.Context) error {
 	defer cancel()
 	out, err := exec.CommandContext(ctx, s.adb, "start-server").CombinedOutput()
 	if err != nil {
+		// Another client can start the server between our check and
+		// ours ("Address already in use"); a server that answers is up.
+		if s.answers(ctx) {
+			return nil
+		}
 		return fmt.Errorf("adb start-server: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// answers reports whether an adb server responds on s.addr.
+func (s *Supervisor) answers(ctx context.Context) bool {
+	d := net.Dialer{Timeout: dialTimeout}
+	conn, err := d.DialContext(ctx, "tcp", s.addr)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	const req = "host:version"
+	_ = conn.SetDeadline(time.Now().Add(dialTimeout))
+	if _, err := fmt.Fprintf(conn, "%04x%s", len(req), req); err != nil {
+		return false
+	}
+	status := make([]byte, 4)
+	_, err = io.ReadFull(conn, status)
+	return err == nil && string(status) == "OKAY"
 }
 
 // track opens host:track-devices. The server keeps the connection open

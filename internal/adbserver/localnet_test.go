@@ -117,3 +117,38 @@ func TestHealWaitsForIdle(t *testing.T) {
 	}
 	t.Fatal("server never restarted after going idle")
 }
+
+// A start that loses the race to another client still counts as up
+// when a server answers.
+func TestStartLosingTheRaceIsNotAFailure(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			buf := make([]byte, 16)
+			_, _ = c.Read(buf)
+			_, _ = c.Write([]byte("OKAY"))
+			c.Close()
+		}
+	}()
+	dir := t.TempDir()
+	adb := filepath.Join(dir, "adb")
+	if err := os.WriteFile(adb, []byte("#!/bin/sh\necho 'ADB server didn'\\''t ACK' >&2\nexit 255\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Args{Adb: adb, Addr: ln.Addr().String()})
+	if err := s.start(context.Background()); err != nil {
+		t.Fatalf("start = %v, want nil while a server answers", err)
+	}
+	ln.Close()
+	if err := s.start(context.Background()); err == nil {
+		t.Fatal("start = nil with no server answering")
+	}
+}
