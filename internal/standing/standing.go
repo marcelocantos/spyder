@@ -359,30 +359,16 @@ func (m *Manager) Add(req Request) (Order, error) {
 			}
 		}
 	}
-	// An app's devices belong to the orders that already name it: a later
-	// order may not carry the app to a device none of them covers. Moving
-	// the app to another device means removing its orders first, a
+	// One order per app per platform, and its device list is the whole
+	// set: a later order cannot carry the app to another device of that
+	// platform. Changing the set means removing the order first, a
 	// deliberate act, so a demo or a stray order cannot put the owner's
-	// app on a lab phone (🎯T315, the ASUS, 2026-12-13).
-	var covered []string
-	var owners []string
+	// app on a lab phone (🎯T315, the ASUS, 2026-12-13). Another platform's
+	// order for the same app (the Fold's and Pippa's) is a separate order.
 	for _, x := range m.records {
-		if x.BundleID == r.BundleID {
-			owners = append(owners, x.ID)
-			for _, y := range x.Devices {
-				if !slices.Contains(covered, y.Alias) {
-					covered = append(covered, y.Alias)
-				}
-			}
-		}
-	}
-	if len(owners) > 0 {
-		for _, d := range r.Devices {
-			if !slices.Contains(covered, d.Alias) {
-				m.mu.Unlock()
-				slices.Sort(covered)
-				return Order{}, fmt.Errorf("%s is kept on %s by %s; it is not carried to %s unless those orders are removed first", r.BundleID, strings.Join(covered, ", "), strings.Join(owners, ", "), d.Alias)
-			}
+		if x.BundleID == r.BundleID && x.Devices[0].Platform == r.Devices[0].Platform {
+			m.mu.Unlock()
+			return Order{}, fmt.Errorf("%s already has %s order %s, for %s; an app has one order per platform, so remove it first to change its devices", r.BundleID, r.Devices[0].Platform, x.ID, deviceAliases(x.Devices))
 		}
 	}
 	m.records[r.ID] = r
@@ -818,6 +804,14 @@ func (m *Manager) markChecked(id string, d DeviceRef) {
 			r.Status[d.Alias] = st
 		}
 	}
+}
+
+func deviceAliases(ds []DeviceRef) string {
+	names := make([]string, len(ds))
+	for i, d := range ds {
+		names[i] = d.Alias
+	}
+	return strings.Join(names, ", ")
 }
 
 func truncate(s string) string {

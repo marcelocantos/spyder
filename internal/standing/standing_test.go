@@ -512,8 +512,10 @@ func TestWarnAndRelaunchAreValidatedAndPersisted(t *testing.T) {
 	}
 }
 
-// An app's devices belong to the orders that already name it (🎯T315).
-func TestAnAppIsNotCarriedToANewDevice(t *testing.T) {
+// One order per app per platform (🎯T315): an app is not carried to a new
+// device of a platform that already has an order for it, but the Fold's and
+// Pippa's orders for the same app coexist.
+func TestOneOrderPerAppPerPlatform(t *testing.T) {
 	m, err := Open(newWorld().args(filepath.Join(t.TempDir(), "o.json")))
 	if err != nil {
 		t.Fatal(err)
@@ -522,10 +524,17 @@ func TestAnAppIsNotCarriedToANewDevice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Add(order(lab)); err == nil || !strings.Contains(err.Error(), "kept on Fold") {
-		t.Fatalf("a second order carried the app to another device: %v", err)
+	if _, err := m.Add(order(lab)); err == nil || !strings.Contains(err.Error(), "one order per platform") {
+		t.Fatalf("a second Android order carried the app to another device: %v", err)
 	}
-	// Removing the order is the deliberate way to change the set.
+	if _, err := m.Add(order(fold, lab)); err == nil {
+		t.Fatal("an order widened the device set")
+	}
+	// The iOS order for the same app is a different platform's order.
+	if _, err := m.Add(order(pip)); err != nil {
+		t.Fatalf("the iOS order could not coexist: %v", err)
+	}
+	// Removing the Android order is the deliberate way to change its set.
 	if _, err := m.Remove(o.ID); err != nil {
 		t.Fatal(err)
 	}
