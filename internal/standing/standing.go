@@ -55,6 +55,9 @@ const (
 // locked or booting. A variable so tests can shorten it.
 var readyPoll = 3 * time.Second
 
+// absentRefresh is how often a waiting device's reason is refreshed.
+var absentRefresh = 30 * time.Second
+
 // DefaultStarveAfter is how long an order may stay deferred on a device
 // before spyder says so in a report: a session that never ends (an app
 // stuck recording, a lease nobody releases) would otherwise hold every
@@ -295,6 +298,10 @@ type Args struct {
 	Path       string
 	// Wait returns when the device is connected and authorised.
 	Wait func(ctx context.Context, platform, id string) error
+	// Absent, when set, says why a device that is not connected cannot
+	// be reached over Wi-Fi either ("" when nothing is known), so the
+	// order says more than "not connected" (🎯T322).
+	Absent func(id string) string
 	// Ready reports whether a connected device is usable, and if not why.
 	Ready func(ctx context.Context, platform, id string) (ok bool, reason string, err error)
 	// Resolve finds the latest build for the order.
@@ -698,8 +705,7 @@ func (m *Manager) pause(ctx context.Context, d time.Duration) bool {
 func (m *Manager) deviceLoop(ctx context.Context, d DeviceRef) {
 	epoch := 0
 	for ctx.Err() == nil {
-		m.setDevice(d, StateWaiting, "not connected")
-		if err := m.args.Wait(ctx, d.Platform, d.ID); err != nil {
+		if err := m.waitConnected(ctx, d); err != nil {
 			if ctx.Err() != nil {
 				return
 			}
@@ -729,6 +735,30 @@ func (m *Manager) deviceLoop(ctx context.Context, d DeviceRef) {
 			if err != nil || !ok {
 				break // gone or locked again: wait for it to become usable
 			}
+		}
+	}
+}
+
+// waitConnected waits for the device to connect, keeping its status
+// saying why it cannot be reached meanwhile.
+func (m *Manager) waitConnected(ctx context.Context, d DeviceRef) error {
+	for {
+		detail := "not connected"
+		if m.args.Absent != nil {
+			if why := m.args.Absent(d.ID); why != "" {
+				detail = "not connected by USB, and Wi-Fi cannot be used: " + why
+			}
+		}
+		m.setDevice(d, StateWaiting, detail)
+		if m.args.Absent == nil {
+			return m.args.Wait(ctx, d.Platform, d.ID)
+		}
+		wctx, cancel := context.WithTimeout(ctx, absentRefresh)
+		err := m.args.Wait(wctx, d.Platform, d.ID)
+		timedOut := wctx.Err() != nil && ctx.Err() == nil
+		cancel()
+		if !timedOut {
+			return err
 		}
 	}
 }

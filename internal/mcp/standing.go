@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/marcelocantos/spyder/internal/adbserver"
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/goios"
 	"github.com/marcelocantos/spyder/internal/inventory"
@@ -48,7 +49,9 @@ func (h *Handler) SetBuildLedger(path string) error {
 // RunStanding runs the standing-order watchers until ctx ends.
 func (h *Handler) RunStanding(ctx context.Context) {
 	if h.standing != nil {
-		h.standing.Run(ctx)
+		// Its probes and installs reach a phone over verified Wi-Fi
+		// when it has no USB attachment (🎯T322).
+		h.standing.Run(device.AllowWireless(ctx))
 	}
 }
 
@@ -241,7 +244,10 @@ func transientDeviceError(err error) bool {
 	case errors.As(err, &skip), errors.As(err, &pin), errors.Is(err, standing.ErrRemoved), errors.Is(err, context.Canceled),
 		errors.Is(err, goios.ErrIdentityMismatch), errors.Is(err, device.ErrOutsideStage):
 		return false
-	case errors.Is(err, goios.ErrResolveTimeout), errors.Is(err, goios.ErrHandshakeTimeout), errors.Is(err, goios.ErrStaleTunnel), errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, goios.ErrResolveTimeout), errors.Is(err, goios.ErrHandshakeTimeout), errors.Is(err, goios.ErrStaleTunnel), errors.Is(err, context.DeadlineExceeded),
+		// The Wi-Fi attachment changed under the command (an adb server
+		// restart); the next attachment is checked afresh (🎯T322).
+		errors.Is(err, adbserver.ErrIdentity):
 		return true
 	}
 	msg := strings.ToLower(err.Error())

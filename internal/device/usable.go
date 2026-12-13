@@ -179,6 +179,13 @@ func ConnectionID(parent context.Context, platform, id string) string {
 				}
 			}
 		}
+		// A Wi-Fi attachment, for a standing order reaching the phone
+		// that way (🎯T322): its own transport number on this server.
+		if WirelessAllowed(parent) {
+			if r := unattendedRoute(ctx, id); r.Wireless && r.Transport != "" {
+				return attachment("wifi:transport_id:" + r.Transport)
+			}
+		}
 	case "ios":
 		list, err := goios.AttachmentList(ctx, id, ios.ListDevices)
 		if err != nil {
