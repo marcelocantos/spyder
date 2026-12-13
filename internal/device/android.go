@@ -6,6 +6,8 @@ package device
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -825,8 +827,14 @@ func (a *AndroidAdapter) InstallAppContext(ctx context.Context, id, path string)
 
 // StageInstall is an install's preparation, for Mutate: the settings
 // that keep Play Protect from prompting, written under ctx, and the
-// install itself as the commit (`adb install -r` and the app's OBB
-// files, nothing else).
+// build's transfer to a staging file on the device; the commit is the
+// install of that file (`pm install -r`, which removes the staging file
+// as it ends) and the app's OBB files, nothing else.
+//
+// The transfer is in the preparation so that the last check before the
+// app is replaced (the guard, asked before each command) comes after it:
+// a transfer of a large build takes long enough for the owner to start
+// dictating in the meantime (🎯T315).
 func (a *AndroidAdapter) StageInstall(ctx context.Context, id, path string) (Staged, error) {
 	if id == "" || path == "" {
 		return Staged{}, errors.New("device id and path are required")
@@ -854,15 +862,84 @@ func (a *AndroidAdapter) StageInstall(ctx context.Context, id, path string) (Sta
 	if err := ctx.Err(); err != nil {
 		return Staged{}, fmt.Errorf("install cancelled while the device was being prepared: %w", err)
 	}
-	return Staged{commit: func(ctx context.Context) error { return a.submitInstall(ctx, id, path) }}, nil
+	staging, err := newStagingAPK()
+	if err != nil {
+		return Staged{}, err
+	}
+	// The install's own command removes the staging file when it runs;
+	// until it has, a cleanup must.
+	submitted := false
+	removeStaging := func() {
+		if !submitted {
+			removeStagingAPK(ctx, id, staging)
+		}
+	}
+	out, stderr, err := mutatingAdb(ctx, "APK staging", "-s", id, "push", path, staging)
+	if ctx.Err() != nil {
+		removeStaging()
+		return Staged{}, fmt.Errorf("install cancelled while the build was being transferred: %w", ctx.Err())
+	}
+	if err != nil {
+		if !refusedBeforeSending(ctx, err) {
+			removeStaging()
+		}
+		combined := string(stderr) + " " + string(out)
+		if isAndroidDeviceNotConnected(combined) {
+			return Staged{}, fmt.Errorf("device not connected: %s", id)
+		}
+		return Staged{}, fmt.Errorf("adb push (staging the build): %w\n%s", err, truncate(combined, 300))
+	}
+	return Staged{
+		commit: func(ctx context.Context) error {
+			err := a.submitInstall(ctx, id, staging)
+			submitted = err == nil || !refusedBeforeSending(ctx, err)
+			return err
+		},
+		cleanup: removeStaging,
+	}, nil
 }
 
-// submitInstall is the install and only the install.
-func (a *AndroidAdapter) submitInstall(ctx context.Context, id, path string) error {
+// stagingAPKRE is the only name a staged build may have on the device.
+var stagingAPKRE = regexp.MustCompile(`^/data/local/tmp/spyder-[0-9a-f]{16}\.apk$`)
+
+func newStagingAPK() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("naming the staging file: %w", err)
+	}
+	return "/data/local/tmp/spyder-" + hex.EncodeToString(b[:]) + ".apk", nil
+}
+
+// pmInstallScript installs a staged build and removes it, keeping the
+// install's exit status.
+func pmInstallScript(staging string) string {
+	return "pm install -r " + staging + "; s=$?; rm -f " + staging + "; exit $s"
+}
+
+// removeStagingAPK removes a staged build that was not installed (the
+// install refused by its last check, or cancelled, or failed before it
+// ran). Removing it disturbs nobody, so it is its own change with no
+// owner check, under a context that the install's end does not cancel.
+func removeStagingAPK(ctx context.Context, id, staging string) {
+	rctx := manualRequest()
+	if Unattended(ctx) {
+		rctx = WithUnattended(context.Background())
+	}
+	rctx, cancel := context.WithTimeout(rctx, 15*time.Second)
+	defer cancel()
+	_ = Mutate(rctx, id, "install", func(context.Context) error { return nil }, func(pctx context.Context) (Staged, error) {
+		_, _, err := mutatingAdb(pctx, "staged APK removal", "-s", id, "shell", "rm", "-f", staging)
+		return Staged{}, err
+	})
+}
+
+// submitInstall is the install and only the install: the staged build,
+// installed by the package manager.
+func (a *AndroidAdapter) submitInstall(ctx context.Context, id, staging string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	out, stderr, err := mutatingAdb(ctx, "install", "-s", id, "install", "-r", path)
+	out, stderr, err := mutatingAdb(ctx, "install", "-s", id, "shell", pmInstallScript(staging))
 	if ctx.Err() != nil {
 		return fmt.Errorf("install cancelled: %w", ctx.Err())
 	}
@@ -871,11 +948,11 @@ func (a *AndroidAdapter) submitInstall(ctx context.Context, id, path string) err
 		return fmt.Errorf("device not connected: %s", id)
 	}
 	if err != nil {
-		return fmt.Errorf("adb install: %w\n%s", err, truncate(combined, 300))
+		return fmt.Errorf("pm install: %w\n%s", err, truncate(combined, 300))
 	}
-	// adb install may exit 0 but include FAILURE in stdout.
+	// pm install may exit 0 but include Failure in its output.
 	if strings.Contains(strings.ToUpper(string(out)), "FAILURE") {
-		return fmt.Errorf("adb install failed: %s", truncate(string(out), 300))
+		return fmt.Errorf("pm install failed: %s", truncate(string(out), 300))
 	}
 	return nil
 }

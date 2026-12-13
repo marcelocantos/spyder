@@ -108,7 +108,13 @@ func TestUnattendedInstallChecksPrerequisitesWithoutWriting(t *testing.T) {
 					}
 					return []byte("0\n"), nil, nil
 				}
-				if strings.Join(a, " ") != "-s SERIAL install -r demo.apk" {
+				// The build is staged, installed from the staging file, and
+				// the staging file removed again.
+				switch {
+				case len(a) == 5 && a[2] == "push" && a[3] == "demo.apk" && stagingAPKRE.MatchString(a[4]):
+				case len(a) == 4 && a[2] == "shell" && strings.HasPrefix(a[3], "pm install -r /data/local/tmp/spyder-"):
+				case len(a) == 6 && strings.Join(a[2:5], " ") == "shell rm -f" && stagingAPKRE.MatchString(a[5]):
+				default:
 					t.Fatalf("unexpected write %v", a)
 				}
 				writes++
@@ -122,7 +128,7 @@ func TestUnattendedInstallChecksPrerequisitesWithoutWriting(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), "do one interactive install first") || writes != 0 || guards != 0 {
 					t.Fatalf("missing %q: %v writes=%d guards=%d", missing, err, writes, guards)
 				}
-			} else if err != nil || reads != 3 || writes != 1 || guards != 1 {
+			} else if err != nil || reads != 3 || writes != 2 || guards != 2 {
 				t.Fatalf("prepared device: %v reads=%d writes=%d guards=%d", err, reads, writes, guards)
 			}
 		})

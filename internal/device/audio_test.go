@@ -4,63 +4,201 @@
 package device
 
 import (
+	"context"
+	"errors"
 	"os"
-	"reflect"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
-const packagesTail = "\n--- packages ---\npackage:com.canticode.orthograph uid:10398\npackage:com.canticode.jevons uid:10401\npackage:com.android.systemui uid:10061\n"
+const (
+	orthograph = "com.canticode.orthograph"
+	jevons     = "com.canticode.jevons"
+)
+
+func s24Dump(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/dumpsys-audio-s24-idle.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw) + "\n--- media_session ---\n"
+}
+
+func appTail(pkg, uid, ops string) string {
+	return ops + "\n--- uid ---\npackage:" + pkg + " uid:" + uid + "\npackage:" + pkg + ".helper uid:99999\n"
+}
 
 // A real S24 dump with nothing recording or playing: its log is full of
 // Orthograph's dictations, each stopped.
 func TestAndroidAudioIdleDeviceHasNoSession(t *testing.T) {
-	raw, err := os.ReadFile("testdata/dumpsys-audio-s24-idle.txt")
+	s, err := parseAndroidAudio(s24Dump(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	uses, err := parseAndroidAudio(string(raw) + packagesTail)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(uses) != 0 {
-		t.Fatalf("an idle device reports %v", uses)
+	for _, pkg := range []string{orthograph, jevons} {
+		if u := s.verdict(pkg, appTail(pkg, "10398", "RECORD_AUDIO: allow; time=+5m ago; duration=+2s")); u.Kind != AudioSilent {
+			t.Fatalf("%s on an idle device: %+v", pkg, u)
+		}
 	}
 }
 
 func TestAndroidAudioRecordingAndPlaying(t *testing.T) {
-	raw, err := os.ReadFile("testdata/dumpsys-audio-s24-idle.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dump := string(raw)
+	dump := s24Dump(t)
 	// A dictation starts in the Jevons app; a spoken reply plays in Orthograph's.
 	dump = strings.Replace(dump, "### Recording Activity\n", "### Recording Activity\n"+
-		"12-13 19:00:00:000 rec start riid:9001 uid:10401 session:4001 src:VOICE_RECOGNITION not silenced pack:com.canticode.jevons\n"+
-		"12-13 19:00:01:000 rec update riid:9001 uid:10401 session:4001 src:VOICE_RECOGNITION not silenced pack:com.canticode.jevons\n", 1)
+		"12-13 19:00:00:000 rec start riid:9001 uid:10401 session:4001 src:VOICE_RECOGNITION not silenced pack:com.canticode.jevons\n", 1)
 	dump = strings.Replace(dump, "  players:\n", "  players:\n"+
-		"  AudioPlaybackConfiguration piid:7001 deviceIds:[] type:android.media.MediaPlayer u/pid:10398/555 state:started attr:AudioAttributes: usage=USAGE_ASSISTANT sessionId:1\n"+
-		"  AudioPlaybackConfiguration piid:7002 deviceIds:[] type:android.media.SoundPool u/pid:10061/3089 state:idle attr:AudioAttributes: usage=USAGE_ASSISTANCE_SONIFICATION sessionId:0\n", 1)
-	uses, err := parseAndroidAudio(dump + packagesTail)
+		"  AudioPlaybackConfiguration piid:7001 deviceIds:[] type:android.media.MediaPlayer u/pid:10398/555 state:started attr:AudioAttributes: usage=USAGE_MEDIA sessionId:1\n", 1)
+	s, err := parseAndroidAudio(dump)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []AudioUse{{"com.canticode.jevons", AudioRecording}, {"com.canticode.orthograph", AudioPlaying}}
-	if !reflect.DeepEqual(uses, want) {
-		t.Fatalf("got %v, want %v", uses, want)
+	if u := s.verdict(jevons, appTail(jevons, "10401", "")); u.Kind != AudioRecording {
+		t.Fatalf("jevons: %+v", u)
 	}
-	// The dictation stops: only the reply plays.
-	stopped := strings.Replace(dump, "### Recording Activity\n", "### Recording Activity\n", 1) +
-		"" // events are in order: append the stop after the start
-	stopped = strings.Replace(stopped, "pack:com.canticode.jevons\n12-13 10:03", "pack:com.canticode.jevons\n12-13 19:00:02:000 rec stop riid:9001 uid:10401 session:4001 src:VOICE_RECOGNITION not silenced pack:com.canticode.jevons\n12-13 10:03", 1)
-	uses, _ = parseAndroidAudio(stopped + packagesTail)
-	if !reflect.DeepEqual(uses, []AudioUse{{"com.canticode.orthograph", AudioPlaying}}) {
-		t.Fatalf("after the stop: %v", uses)
+	if u := s.verdict(orthograph, appTail(orthograph, "10398", "")); u.Kind != AudioPlaying {
+		t.Fatalf("orthograph: %+v", u)
+	}
+	// A player is matched by its uid: another app's started player is
+	// not the app's, whatever package it can or cannot be named by.
+	if u := s.verdict("com.example.other", appTail("com.example.other", "10500", "")); u.Kind != AudioSilent {
+		t.Fatalf("other: %+v", u)
+	}
+}
+
+// The recording log rolls over; the microphone app-op says what is
+// running now, so a dictation whose start has left the log still holds.
+func TestAndroidAudioRunningMicrophoneOpIsRecording(t *testing.T) {
+	s, err := parseAndroidAudio(s24Dump(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := s.verdict(jevons, appTail(jevons, "10401", "Uid mode: RECORD_AUDIO: foreground\nRECORD_AUDIO: allow; time=+3s ago; duration=+3s (running)"))
+	if u.Kind != AudioRecording {
+		t.Fatalf("got %+v", u)
+	}
+}
+
+func TestAndroidAudioPlayingMediaSession(t *testing.T) {
+	dump := s24Dump(t) + "  Sessions Stack - have 1 sessions:\n    Reply jevons/1 (userId=0)\n      ownerPid=555, ownerUid=10401, userId=0\n      package=com.canticode.jevons\n      active=true\n      state=PlaybackState {state=PLAYING(3), position=0, buffered position=0, speed=1.0}\n"
+	s, err := parseAndroidAudio(dump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := s.verdict(jevons, appTail(jevons, "10401", "")); u.Kind != AudioPlaying {
+		t.Fatalf("got %+v", u)
+	}
+	if u := s.verdict(orthograph, appTail(orthograph, "10398", "")); u.Kind != AudioSilent {
+		t.Fatalf("another app's session counted: %+v", u)
 	}
 }
 
 func TestAndroidAudioNoAnswerIsAnError(t *testing.T) {
 	if _, err := parseAndroidAudio("error: closed\n"); err == nil {
 		t.Fatal("a device that did not answer reported no audio")
+	}
+	s, _ := parseAndroidAudio(s24Dump(t))
+	if u := s.verdict(jevons, "error: closed"); u.Kind != AudioUnknown {
+		t.Fatalf("a truncated answer is not silence: %+v", u)
+	}
+}
+
+func TestAndroidBusyFile(t *testing.T) {
+	for _, c := range []struct {
+		name, out string
+		published bool
+		kind      string
+	}{
+		{"no file", "\nrunning=4242\n", false, ""},
+		{"idle", "state=idle\npid=4242\nat=1797151241000\nrunning=4242\n", true, AudioSilent},
+		{"recording, writer alive", "state=recording\npid=4242\nat=1797151241000\nrunning=4242\n", true, AudioRecording},
+		{"playing, writer alive among others", "state=playing\npid=4242\nat=1\nrunning=17 4242\n", true, AudioPlaying},
+		{"recording, writer gone", "state=recording\npid=4242\nat=1\nrunning=\n", true, AudioSilent},
+		{"recording, app restarted", "state=recording\npid=4242\nat=1\nrunning=5000\n", true, AudioSilent},
+		{"recording, no pid", "state=recording\nat=1\nrunning=4242\n", true, AudioUnknown},
+		{"garbled", "state=wat\npid=4242\nrunning=4242\n", true, AudioUnknown},
+		{"no answer", "error: device offline", true, AudioUnknown},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			u, published := androidBusyVerdict(jevons, c.out)
+			if published != c.published || (published && u.Kind != c.kind) {
+				t.Fatalf("got %+v published=%v, want %s published=%v", u, published, c.kind, c.published)
+			}
+		})
+	}
+}
+
+func TestIOSBusyFile(t *testing.T) {
+	now := time.UnixMilli(1797151241000)
+	at := func(ago time.Duration) string { return "\nat=" + strconv.FormatInt(now.Add(-ago).UnixMilli(), 10) }
+	for _, c := range []struct {
+		name, text string
+		err        error
+		kind       string
+	}{
+		{"fresh recording", "state=recording" + at(3*time.Second), nil, AudioRecording},
+		{"fresh playing", "state=playing" + at(20*time.Second), nil, AudioPlaying},
+		{"stale claim: the app stopped writing", "state=recording" + at(10*time.Minute), nil, AudioSilent},
+		{"idle", "state=idle" + at(time.Hour), nil, AudioSilent},
+		{"no file: iOS has nothing else", "", nil, AudioUnknown},
+		{"container unreadable", "", errors.New("InstallationLookupFailed"), AudioUnknown},
+		{"not installed", "", errNotInstalled, AudioSilent},
+		{"busy with no time", "state=recording", nil, AudioUnknown},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if u := iosBusyVerdict(jevons, c.text, c.err, now); u.Kind != c.kind {
+				t.Fatalf("got %+v, want %s", u, c.kind)
+			}
+		})
+	}
+}
+
+// The class behind a missing allow-list entry: the real adapter, called
+// unattended, so every probe it sends goes through the production
+// authorisation path (adbProbe's allowedProbe) to a fake adb.
+func TestAudioInUseRunsUnattendedThroughTheAllowList(t *testing.T) {
+	const serial = "R58T61ER0ZB"
+	var mu sync.Mutex
+	var sent []string
+	restore := SetAndroidAdbForTest(func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		mu.Lock()
+		sent = append(sent, strings.Join(args, " "))
+		mu.Unlock()
+		last := args[len(args)-1]
+		switch {
+		case strings.Contains(last, "/files/"+BusyFile) && strings.Contains(last, orthograph):
+			return []byte("state=recording\npid=4242\nat=1\n\nrunning=4242\n"), nil, nil
+		case strings.Contains(last, "/files/"+BusyFile):
+			return []byte("\nrunning=\n"), nil, nil // Jevons keeps no BusyFile
+		case last == androidAudioScript:
+			raw, _ := os.ReadFile("testdata/dumpsys-audio-s24-idle.txt")
+			return append(raw, "\n--- media_session ---\n"...), nil, nil
+		case strings.HasPrefix(last, "cmd appops get "+jevons):
+			return []byte(appTail(jevons, "10401", "RECORD_AUDIO: allow; time=+1m ago; duration=+2s")), nil, nil
+		}
+		return nil, []byte("unexpected"), errors.New("unexpected probe: " + last)
+	})
+	defer restore()
+	ctx := WithUnattended(context.Background())
+	uses, err := NewAndroidAdapter().AudioInUse(ctx, serial, []string{orthograph, jevons})
+	if err != nil {
+		t.Fatalf("the unattended probe was refused: %v (sent %v)", err, sent)
+	}
+	if len(uses) != 2 || uses[0].Kind != AudioRecording || uses[0].Source != AudioFromApp || uses[1].Kind != AudioSilent || uses[1].Source != AudioFromSystem {
+		t.Fatalf("got %+v", uses)
+	}
+	if len(sent) != 4 {
+		t.Fatalf("sent %v", sent)
+	}
+	// A package name that could carry shell is never sent.
+	if _, err := NewAndroidAdapter().AudioInUse(ctx, serial, []string{"x;reboot"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 4 {
+		t.Fatalf("a bad package name reached adb: %v", sent[4:])
 	}
 }

@@ -414,45 +414,46 @@ func (r *actionRun) notNow(why string) error {
 	return errors.New(why)
 }
 
-// ownerAway is the idle rule: why the owner is not away, or "".
+// ownerAway is the idle rule without its audio check: why the owner is
+// not away, or "".
 func (r *actionRun) ownerAway(ctx context.Context) string {
-	var bundles []string
-	if r.bundle != "" {
-		bundles = append(bundles, r.bundle)
-	}
-	why, err := r.h.installBlocker(ctx, r.target, bundles)
+	why, err := r.h.presenceBlocker(ctx, r.target, r.bundles())
 	if err != nil {
 		return "cannot tell whether the owner is away: " + err.Error()
 	}
 	return why
 }
 
+func (r *actionRun) bundles() []string {
+	if r.bundle == "" {
+		return nil
+	}
+	return []string{r.bundle}
+}
+
 // mayReplace is the owner-presence policy of anything that replaces the
 // app or tells it that it is about to be replaced: the standing order's
 // own re-check, or for an idle action that the owner is still away.
 //
-// In every mode an owner app recording or playing holds the replacement
-// (audioBlocker): a when=usable install killed a dictation on the Fold
-// (2026-12-13). A standing order asks it in its own Confirm.
+// In every mode an owner app recording or playing, or one whose audio
+// cannot be told, holds the replacement (audioBlocker): a when=usable
+// install killed a dictation on the Fold (2026-12-13). It is asked last,
+// so nothing comes between it and the command it permits. A standing
+// order asks it in its own Confirm.
 func (r *actionRun) mayReplace(ctx context.Context) error {
 	if r.args.Confirm != nil {
 		return r.args.Confirm(ctx)
 	}
-	var bundles []string
-	if r.bundle != "" {
-		bundles = append(bundles, r.bundle)
+	if r.a.When == pending.WhenIdle {
+		if why := r.ownerAway(ctx); why != "" {
+			return r.notNow(why)
+		}
 	}
-	if why := r.h.audioBlocker(ctx, r.target, bundles); why != "" {
+	if why := r.h.audioBlocker(ctx, r.target, r.bundles()); why != "" {
 		if !r.changed {
 			return &pending.NotYet{Reason: why}
 		}
 		return errors.New(why)
-	}
-	if r.a.When != pending.WhenIdle {
-		return nil
-	}
-	if why := r.ownerAway(ctx); why != "" {
-		return r.notNow(why)
 	}
 	return nil
 }

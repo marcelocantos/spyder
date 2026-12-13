@@ -25,6 +25,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/goios"
 	"github.com/marcelocantos/spyder/internal/inventory"
+	"github.com/marcelocantos/spyder/internal/notify"
 	"github.com/marcelocantos/spyder/internal/pending"
 	"github.com/marcelocantos/spyder/internal/standing"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
@@ -68,9 +69,10 @@ func (h *Handler) StandingArgs() standing.Args {
 	}
 }
 
-// standingIdle says whether the owner is away from the device.
+// standingIdle says whether the owner is away from the device. The audio
+// check is the order's Sounding, which the manager asks after it.
 func (h *Handler) standingIdle(ctx context.Context, d standing.DeviceRef, bundleID string) (bool, string, error) {
-	why, err := h.installBlocker(ctx, deviceTarget{Alias: d.Alias, Platform: d.Platform, ID: d.ID}, []string{bundleID})
+	why, err := h.presenceBlocker(ctx, deviceTarget{Alias: d.Alias, Platform: d.Platform, ID: d.ID}, []string{bundleID})
 	return why == "", why, err
 }
 
@@ -260,6 +262,9 @@ func transientDeviceError(err error) bool {
 
 func (h *Handler) reportStanding(ctx context.Context, r standing.Report) error {
 	var errs []error
+	if r.State == standing.ReportStarved {
+		h.publishNotification(notify.Event{Event: "order.starved", DeviceID: r.Device.ID, Data: map[string]string{"order": r.Order.ID, "bundle_id": r.Order.BundleID, "reason": r.Error, "deferred_since": r.DeferredSince.Format(time.RFC3339)}})
+	}
 	if r.Order.T3Thread != "" {
 		if err := t3ThreadSend(r.Order.T3Thread, standingMessage(r)); err != nil {
 			errs = append(errs, err)
@@ -277,6 +282,10 @@ func standingMessage(r standing.Report) string {
 	what := r.Order.Name
 	if what == "" {
 		what = r.Order.BundleID
+	}
+	if r.State == standing.ReportStarved {
+		return fmt.Sprintf("spyder: standing order %s has held %s on %s (%s) back since %s (%s): %s\nSpyder never installs over an app that is recording or playing, or over a lease, by itself. If that session is stuck, end it (close the app, release the lease) and the install follows at the next check.",
+			r.Order.ID, what, r.Device.Alias, filepath.Base(r.Build.Path), r.DeferredSince.Format("15:04"), time.Since(r.DeferredSince).Round(time.Second), r.Error)
 	}
 	if r.State == standing.StateFailed {
 		next := "Spyder retries when the device next connects, when a newer build appears, or after 24 hours."
@@ -474,7 +483,7 @@ func standingDefinitions() []mcpgo.Tool {
 			mcpgo.WithString("bundle_id", mcpgo.Required(), mcpgo.Description("App bundle id / Android package")),
 			mcpgo.WithArray("devices", mcpgo.Required(), mcpgo.Description("Inventory aliases of the devices to keep updated; the complete list"), mcpgo.Items(map[string]any{"type": "string"})),
 			mcpgo.WithString("glob", mcpgo.Description("Absolute pattern for the build (.apk or .app); `*` matches within one path segment. The newest match by build time wins")),
-			mcpgo.WithString("when", mcpgo.Description("idle (the Android default; refused on iOS, which cannot say whether its owner is away): install only while the owner is away from the device (no one else holds a lease, and the screen is off or locked, or the device says another app or the launcher is in front and it has been untouched for 2 minutes; when the device cannot say what is in front the install waits); usable: install as soon as the device is usable, even with the app open in front of the owner (combine with relaunch and warn_action); on Android a locked screen is no obstacle to either mode, on iOS the device must be unlocked")),
+			mcpgo.WithString("when", mcpgo.Description("idle (the Android default; refused on iOS, which cannot say whether its owner is away): install only while the owner is away from the device (no one else holds a lease, and the screen is off or locked, or the device says another app or the launcher is in front and it has been untouched for 2 minutes; when the device cannot say what is in front the install waits); usable: install as soon as the device is usable, even with the app open in front of the owner (combine with relaunch and warn_action); on Android a locked screen is no obstacle to either mode, on iOS the device must be unlocked. In both modes the install waits while any owner app (this one or another a standing order keeps on the device) is recording or playing, or when spyder cannot tell: the app's own spyder-busy file first (Android: getExternalFilesDir; iOS: Documents), then on Android the audio service. On iOS an app that keeps no spyder-busy file installs only while the device is locked. An order deferred for 2 hours is reported to its thread and webhook; spyder never overrides confirmed audio use")),
 			mcpgo.WithBoolean("launch", mcpgo.Description("Open the app after installing (default true) — but only when the screen is on and unlocked and the device says the launcher or the app itself is in front; never over another app (Settings and other system apps included), never when the device cannot say, and never on iOS, which cannot say what is in front")),
 			mcpgo.WithBoolean("adopt", mcpgo.Description("Say the listed devices already hold the build the source finds now: record it as installed without touching them. For iOS, which cannot tell spyder what it holds; use it only when you know")),
 			mcpgo.WithBoolean("relaunch", mcpgo.Description("After an install that replaced the app while it was in front (screen on and unlocked), open it again so the owner lands back in it on the new build. Pair with when=usable for a forced upgrade that restarts the app under the owner's hands. On iOS, which cannot say what is in front, an unlocked device counts as having it in front. Default false")),

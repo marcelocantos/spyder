@@ -493,6 +493,113 @@ func TestNoInstallWhileAnOwnerAppIsRecording(t *testing.T) {
 	}
 }
 
+// A session that never ends (an app stuck recording) would hold every
+// update back in silence. After StarveAfter of deferrals the order says
+// so, once, and still installs nothing; a new run of deferrals, after the
+// install goes ahead, is reported afresh.
+func TestALongDeferralIsReportedOnceAndOverridesNothing(t *testing.T) {
+	w := newWorld()
+	w.set(func() {
+		w.connected["FOLD"], w.usable["FOLD"] = true, true
+		w.sounding = "com.canticode.jevons is recording audio"
+	})
+	args := w.args(filepath.Join(t.TempDir(), "orders.json"))
+	args.StarveAfter = 150 * time.Millisecond
+	m, err := Open(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { m.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	r := order(fold)
+	r.When = WhenUsable
+	if _, err := m.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	starved := func() []Report {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		var out []Report
+		for _, r := range w.reports {
+			if r.State == ReportStarved {
+				out = append(out, r)
+			}
+		}
+		return out
+	}
+	eventually(t, "the report of the long deferral", func() bool { return len(starved()) == 1 })
+	time.Sleep(300 * time.Millisecond) // more checks, still deferred
+	if n := len(starved()); n != 1 || w.count() != 0 {
+		t.Fatalf("starved reports = %d, installs = %d; want 1 and 0", n, w.count())
+	}
+	rep := starved()[0]
+	if !strings.Contains(rep.Error, "recording") || rep.DeferredSince.IsZero() {
+		t.Fatalf("report = %+v", rep)
+	}
+	st := m.List()[0].Status["Fold"]
+	if st.State != StateDeferred || st.DeferredSince == nil || !st.StarveReported {
+		t.Fatalf("status = %+v", st)
+	}
+	// The session ends: the build goes on, and the run of deferrals is over.
+	w.set(func() { w.sounding = "" })
+	eventually(t, "the install", func() bool { return w.count() == 1 })
+	if st := m.List()[0].Status["Fold"]; st.DeferredSince != nil || st.StarveReported {
+		t.Fatalf("the run of deferrals outlived the install: %+v", st)
+	}
+	// A newer build, held back again: a new run, reported again.
+	w.set(func() {
+		w.sounding = "com.canticode.jevons is playing audio"
+		w.build = Build{Path: "/b/app-2.apk", BundleID: "com.example.app", VersionCode: "1", BuiltAt: t0.Add(time.Hour), Fingerprint: "fp2"}
+	})
+	eventually(t, "the second report", func() bool { return len(starved()) == 2 })
+	if w.count() != 1 {
+		t.Fatal("installed over the second session")
+	}
+}
+
+// The audio check is asked last, after the owner-away check, so nothing
+// slow comes between it and the install it permits.
+func TestTheAudioCheckIsAskedLast(t *testing.T) {
+	w := newWorld()
+	w.set(func() { w.connected["FOLD"], w.usable["FOLD"] = true, true })
+	var mu sync.Mutex
+	var asked []string
+	args := w.args(filepath.Join(t.TempDir(), "orders.json"))
+	idle, sounding := args.Idle, args.Sounding
+	args.Idle = func(ctx context.Context, d DeviceRef, b string) (bool, string, error) {
+		mu.Lock()
+		asked = append(asked, "idle")
+		mu.Unlock()
+		return idle(ctx, d, b)
+	}
+	args.Sounding = func(ctx context.Context, d DeviceRef, b string) string {
+		mu.Lock()
+		asked = append(asked, "sounding")
+		mu.Unlock()
+		return sounding(ctx, d, b)
+	}
+	m, err := Open(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { m.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	if _, err := m.Add(order(fold)); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "install", func() bool { return w.count() == 1 })
+	mu.Lock()
+	defer mu.Unlock()
+	// The check, then the install's own Confirm: each ends with sounding.
+	if len(asked) < 4 || asked[0] != "idle" || asked[1] != "sounding" || asked[2] != "idle" || asked[3] != "sounding" {
+		t.Fatalf("asked %v", asked)
+	}
+}
+
 // A deferred order must keep being checked, and say so: checked_at is how
 // anyone sees an order that has stopped being re-evaluated.
 func TestDeferredOrderIsRecheckedAndSaysWhen(t *testing.T) {
