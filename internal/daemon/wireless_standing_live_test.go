@@ -4,7 +4,9 @@
 package daemon
 
 import (
+	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -22,9 +24,56 @@ import (
 	"github.com/marcelocantos/spyder/internal/adbserver"
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/inventory"
+	"github.com/marcelocantos/spyder/internal/pending"
 	"github.com/marcelocantos/spyder/internal/requester"
 	"github.com/marcelocantos/spyder/internal/usbmuxstub"
 )
+
+// Build a no-code APK with a unique package and an Android framework
+// activity. No caller-supplied APK or installed app can be the fixture.
+func wirelessFixture(t *testing.T) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	pkg := "com.marcelocantos.spyder.fixture.w" + strings.ToLower(rand.Text())
+	manifest := filepath.Join(dir, "AndroidManifest.xml")
+	xml := fmt.Sprintf(`<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="%s" android:versionCode="1" android:versionName="1">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+    <application android:hasCode="false" android:label="Spyder Wi-Fi test">
+      <activity android:name="android.app.Activity" android:exported="true">
+        <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+      </activity>
+    </application>
+</manifest>`, pkg)
+	if err := os.WriteFile(manifest, []byte(xml), 0600); err != nil {
+		t.Fatal(err)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sdk := os.Getenv("ANDROID_HOME")
+	if sdk == "" {
+		sdk = filepath.Join(home, "Library/Android/sdk")
+	}
+	build := filepath.Join(sdk, "build-tools/35.0.0")
+	run := func(tool string, args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), tool, args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v: %s", tool, err, out)
+		}
+	}
+	run(filepath.Join(build, "aapt2"), "link", "-o", "fixture.apk", "--manifest", manifest, "-I", filepath.Join(sdk, "platforms/android-35/android.jar"))
+	run("keytool", "-genkeypair", "-keystore", "fixture.jks", "-alias", "fixture", "-keyalg", "RSA", "-storepass", "fixture", "-keypass", "fixture", "-dname", "CN=Spyder Test")
+	run(filepath.Join(build, "apksigner"), "sign", "--ks", "fixture.jks", "--ks-pass", "pass:fixture", "fixture.apk")
+	apk := filepath.Join(dir, "fixture.apk")
+	ident, err := device.ReadAPKIdentity(apk)
+	if err != nil || ident.Package != pkg {
+		t.Fatalf("unexpected fixture identity: %+v, %v", ident, err)
+	}
+	return apk, pkg
+}
 
 // TestWirelessStandingOrder_Live proves a standing order installs,
 // warns and relaunches over Wi-Fi alone (🎯T322). The dev daemon sees
@@ -37,23 +86,20 @@ import (
 // the Mac's Wi-Fi, and be plugged in by USB for enrolment. Never the
 // owner's personal devices.
 //
-//	SPYDER_LIVE_WIFI_SERIAL=<serial> SPYDER_LIVE_WIFI_APK=<abs apk> \
+//	SPYDER_LIVE_WIFI_SERIAL=<serial> \
 //	  make test-wireless-standing
 func TestWirelessStandingOrder_Live(t *testing.T) {
-	serial, apkSrc := os.Getenv("SPYDER_LIVE_WIFI_SERIAL"), os.Getenv("SPYDER_LIVE_WIFI_APK")
-	if serial == "" || apkSrc == "" {
-		t.Skip("set SPYDER_LIVE_WIFI_SERIAL (a lab phone) and SPYDER_LIVE_WIFI_APK")
+	if !*liveWiFi {
+		t.Skip("run make test-wireless-standing in the lab pool")
 	}
+	serial := os.Getenv("SPYDER_LIVE_WIFI_SERIAL")
 	entry, ok := inventory.New().Lookup(serial)
-	if !ok || entry.AndroidSerial != serial || entry.Platform != "android" || entry.Attrs["availability"] == "personal-daily" || slices.Contains(entry.Tags, "personal") {
-		t.Fatal("not a lab Android phone in the inventory")
+	if !ok || serial == "" || entry.AndroidSerial != serial || entry.Platform != "android" ||
+		(entry.Alias != "S24" && entry.Alias != "ASUS") || entry.Attrs["availability"] == "personal-daily" || slices.Contains(entry.Tags, "personal") {
+		t.Fatal("need the reserved S24 or ASUS")
 	}
 	alias := entry.Alias
-	ident, err := device.ReadAPKIdentity(apkSrc)
-	if err != nil || ident.Package == "" {
-		t.Fatalf("read %s: %v", apkSrc, err)
-	}
-	pkg := ident.Package
+	apkSrc, pkg := wirelessFixture(t)
 	realADB, err := exec.LookPath("adb")
 	if err != nil {
 		t.Fatal(err)
@@ -67,10 +113,16 @@ func TestWirelessStandingOrder_Live(t *testing.T) {
 		cmd.Env = slices.DeleteFunc(os.Environ(), func(s string) bool {
 			return strings.HasPrefix(s, "ADB_SERVER_SOCKET=") || strings.HasPrefix(s, "ANDROID_ADB_SERVER_PORT=")
 		})
-		out, _ := cmd.CombinedOutput()
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			if args[0] == "shell" && args[1] == "pidof" && len(out) == 0 {
+				return ""
+			}
+			t.Fatalf("host adb %s: %v: %s", args[0], err, out)
+		}
 		return strings.TrimSpace(string(out))
 	}
-	if !strings.Contains(hostADB("shell", "settings", "get", "global", "adb_wifi_enabled"), "1") {
+	if hostADB("shell", "settings", "get", "global", "adb_wifi_enabled") != "1" {
 		t.Fatal("turn wireless debugging on for the phone first")
 	}
 
@@ -114,10 +166,14 @@ func TestWirelessStandingOrder_Live(t *testing.T) {
 		return strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
 	}
 	adbPort, spyderPort := port(), port()
+	if adbPort == "5037" || spyderPort == "3030" || adbPort == spyderPort {
+		t.Fatal("need two private ports")
+	}
 	addr := "127.0.0.1:" + spyderPort
 	t.Setenv("SPYDER_DAEMON_URL", "http://"+addr)
 	t.Setenv("SPYDER_DATA_DIR", dir)
 	t.Setenv("SPYDER_IDLE_HALT", "off")
+	t.Setenv("SPYDER_APP_CHANNEL_ANDROID_LAN_SERIALS", "")
 	t.Setenv("SPYDER_IOS_TUNNEL_BINARY", filepath.Join(dir, "no-ios"))
 	t.Setenv("SPYDER_PIGEON_RELAY", "")
 	t.Setenv(requester.ThreadEnv, "")
@@ -141,8 +197,16 @@ func TestWirelessStandingOrder_Live(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The order must find the app absent, so it installs.
-	hostADB("uninstall", pkg)
-	t.Cleanup(func() { hostADB("uninstall", pkg) })
+	if out := hostADB("shell", "pm", "list", "packages", "-u", pkg); out != "" {
+		t.Fatalf("fixture package already exists: %s", out)
+	}
+	t.Cleanup(func() {
+		if hostADB("shell", "pm", "list", "packages", pkg) == "package:"+pkg {
+			if got := hostADB("uninstall", pkg); got != "Success" {
+				t.Errorf("fixture cleanup: %s", got)
+			}
+		}
+	})
 
 	// Everything from here sees only the private server, which has no
 	// USB access. The shim logs every command the daemon sends.
@@ -213,7 +277,7 @@ func TestWirelessStandingOrder_Live(t *testing.T) {
 		body, _ := io.ReadAll(r.Body)
 		var rep map[string]any
 		_ = json.Unmarshal(body, &rep)
-		t.Logf("order report: %.600s", body)
+		t.Logf("webhook: %v", rep["event"])
 		reports <- rep
 	}))
 	defer hook.Close()
@@ -225,12 +289,15 @@ func TestWirelessStandingOrder_Live(t *testing.T) {
 		"--name", "T322 live", "--webhook-url", hook.URL)
 	_ = json.Unmarshal(out, &added)
 	t.Logf("order added: %.300s", out)
-	if added.ID != "" {
-		defer cli("order", "remove", added.ID)
+	if added.ID == "" {
+		t.Fatal("order id missing")
 	}
+	removeOrder := sync.OnceFunc(func() { cli("order", "remove", added.ID) })
+	defer removeOrder()
 	select {
 	case rep := <-reports:
-		if rep["event"] != "order.installed" {
+		output, _ := rep["output"].(string)
+		if rep["event"] != "order.installed" || !strings.Contains(output, "launched "+pkg) {
 			t.Fatalf("order report: %+v\norders: %s", rep, cli("order", "list"))
 		}
 	case <-time.After(4 * time.Minute):
@@ -260,7 +327,7 @@ func TestWirelessStandingOrder_Live(t *testing.T) {
 	select {
 	case rep := <-reports:
 		out, _ := rep["output"].(string)
-		if rep["event"] != "order.installed" || !strings.Contains(out, "installed app-live2.apk") || strings.Contains(out, "not sent") {
+		if rep["event"] != "order.installed" || !strings.Contains(out, "installed app-live2.apk") || !strings.Contains(out, "warned "+pkg) || !strings.Contains(out, "launched "+pkg) {
 			t.Fatalf("second report: %+v\norders: %s", rep, cli("order", "list"))
 		}
 	case <-time.After(4 * time.Minute):
@@ -273,14 +340,81 @@ func TestWirelessStandingOrder_Live(t *testing.T) {
 	if got := hostADB("shell", "pm", "list", "packages", pkg); !strings.Contains(got, "package:"+pkg) {
 		t.Fatalf("not installed on the phone: %q", got)
 	}
+	removeOrder()
+
+	// Block an install on a real reservation, then cancel it. It must
+	// neither run nor take a late grant when the holder releases.
+	const holder = "wireless-fixture"
+	cli("reserve", alias, "--as", holder, "--ttl", "180")
+	release := sync.OnceFunc(func() { cli("release", alias, "--as", holder) })
+	defer release()
+	addPending := func() pending.Action {
+		t.Helper()
+		var a pending.Action
+		raw := cli("pending", "add", alias, "--when", "usable", "--install", apk, "--launch", pkg, "--check", "is_running", "--check", "crashes", "--check", "logs", "--webhook-url", hook.URL, "--ttl", "2m")
+		if err := json.Unmarshal(raw, &a); err != nil || a.ID == "" || a.DeviceID != serial || a.T3Thread != "" {
+			t.Fatalf("pending add: %v: %s", err, raw)
+		}
+		return a
+	}
+	state := func(id string) pending.Action {
+		t.Helper()
+		var actions []pending.Action
+		if err := json.Unmarshal(cli("pending", "list"), &actions); err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range actions {
+			if a.ID == id {
+				return a
+			}
+		}
+		t.Fatalf("pending action %s not listed", id)
+		return pending.Action{}
+	}
+	held := addPending()
+	deadline = time.Now().Add(40 * time.Second)
+	for held.State != pending.StateRunning {
+		if time.Now().After(deadline) || !held.Active() {
+			t.Fatalf("pending action never reached lease wait: %+v", held)
+		}
+		time.Sleep(200 * time.Millisecond)
+		held = state(held.ID)
+	}
+	cli("pending", "cancel", held.ID)
+	release()
+	if a := state(held.ID); a.State != pending.StateCancelled || len(a.Steps) != 0 {
+		t.Fatalf("cancelled action: %+v", a)
+	}
+	before := running("")
+	next := addPending()
+	select {
+	case report := <-reports:
+		a := state(next.ID)
+		if report["event"] != "pending.done" || a.State != pending.StateDone || a.Attempts != 1 ||
+			!strings.Contains(a.Output, "installed app-live.apk") || !strings.Contains(a.Output, "running: yes (pid ") ||
+			!strings.Contains(a.Output, "crashes since ") || !strings.Contains(a.Output, "log, last ") ||
+			strings.Contains(a.Output, "could not be read") || running(before) == "" {
+			t.Fatalf("pending action: %+v", a)
+		}
+		t.Logf("pending %s cancelled without submission; %s ran once, installed, launched and read PID, crashes and logs", held.ID, a.ID)
+	case <-time.After(2 * time.Minute):
+		t.Fatalf("no pending result: %+v", state(next.ID))
+	}
+	if a := state(held.ID); a.State != pending.StateCancelled || len(a.Steps) != 0 {
+		t.Fatalf("late grant after cancellation: %+v", a)
+	}
 	// Every unattended device command over Wi-Fi carried the guard; the
 	// only unguarded -t commands are identity reads and proofs.
 	log, _ := os.ReadFile(filepath.Join(dir, "adb.log"))
 	guarded, installs := 0, 0
 	for line := range strings.SplitSeq(string(log), "\n") {
 		f := strings.SplitN(line, " ", 4)
-		if len(f) < 4 || f[0] != "-t" || f[2] != "shell" {
-			continue // USB-free private server: only -t reaches the phone
+		if f[0] != "-t" {
+			continue
+		}
+		if len(f) < 4 || f[2] != "shell" {
+			t.Errorf("unexpected unguarded adb transport command: %s", line)
+			continue
 		}
 		switch cmd := f[3]; {
 		case strings.HasPrefix(cmd, "case \"$(sha256sum < /data/local/tmp/.spyder-") && strings.Contains(cmd, adbserver.IdentityMismatch):
@@ -294,8 +428,8 @@ func TestWirelessStandingOrder_Live(t *testing.T) {
 			t.Errorf("unguarded command over Wi-Fi: %s", line)
 		}
 	}
-	if installs == 0 || guarded == 0 {
-		t.Fatalf("no guarded install over Wi-Fi in the adb log (guarded=%d)", guarded)
+	if installs != 3 || guarded == 0 {
+		t.Fatalf("want exactly three guarded installs over Wi-Fi (guarded=%d installs=%d)", guarded, installs)
 	}
 	t.Logf("%s: standing order installed and relaunched %s over Wi-Fi only; %d guarded commands, %d guarded installs", alias, pkg, guarded, installs)
 }

@@ -414,7 +414,7 @@ func androidLauncherComponent(ctx context.Context, id, bundleID string) (string,
 		return "", fmt.Errorf("device not connected: %s", id)
 	}
 	if err != nil {
-		return "", fmt.Errorf("resolve launcher for %s: %v\n%s", bundleID, err, truncate(combined, 200))
+		return "", fmt.Errorf("resolve launcher for %s: %w\n%s", bundleID, err, truncate(combined, 200))
 	}
 	// Output is typically:
 	//   priority=0 preferredOrder=0 match=… isDefault=false
@@ -866,36 +866,36 @@ func (a *AndroidAdapter) StageInstall(ctx context.Context, id, path string) (Sta
 	if err != nil {
 		return Staged{}, err
 	}
-	// The install's own command removes the staging file when it runs;
-	// until it has, a cleanup must.
-	submitted := false
-	removeStaging := func() {
-		if !submitted {
-			removeStagingAPK(ctx, id, staging)
-		}
-	}
+	// A partial transfer or refused install leaves the staged copy ours
+	// to remove. Once submitted, the device-side script owns it.
+	rollback := func() error { return removeStagingAPK(ctx, id, staging) }
 	out, stderr, err := mutatingAdb(ctx, "APK staging", "-s", id, "push", path, staging)
+	if refusedBeforeSending(ctx, err) {
+		return Staged{}, err
+	}
 	if ctx.Err() != nil {
-		removeStaging()
-		return Staged{}, fmt.Errorf("install cancelled while the build was being transferred: %w", ctx.Err())
+		return Staged{rollback: rollback}, fmt.Errorf("install cancelled while the build was being transferred: %w", ctx.Err())
 	}
 	if err != nil {
-		if !refusedBeforeSending(ctx, err) {
-			removeStaging()
-		}
 		combined := string(stderr) + " " + string(out)
 		if isAndroidDeviceNotConnected(combined) {
-			return Staged{}, fmt.Errorf("device not connected: %s", id)
+			return Staged{rollback: rollback}, fmt.Errorf("device not connected: %s", id)
 		}
-		return Staged{}, fmt.Errorf("adb push (staging the build): %w\n%s", err, truncate(combined, 300))
+		return Staged{rollback: rollback}, fmt.Errorf("adb push (staging the build): %w\n%s", err, truncate(combined, 300))
 	}
+	submitted := false
 	return Staged{
 		commit: func(ctx context.Context) error {
 			err := a.submitInstall(ctx, id, staging)
-			submitted = err == nil || !refusedBeforeSending(ctx, err)
+			submitted = !refusedBeforeSending(ctx, err)
 			return err
 		},
-		cleanup: removeStaging,
+		rollback: func() error {
+			if submitted {
+				return nil
+			}
+			return rollback()
+		},
 	}, nil
 }
 
@@ -910,26 +910,48 @@ func newStagingAPK() (string, error) {
 	return "/data/local/tmp/spyder-" + hex.EncodeToString(b[:]) + ".apk", nil
 }
 
+// ErrInstalledCleanup is a confirmed install whose temporary file
+// could not be removed. Retrying the install would misreport its outcome.
+var ErrInstalledCleanup = errors.New("installed, but staged APK cleanup failed")
+
+const cleanupFailedMarker = "spyder-staging-cleanup-failed"
+
 // pmInstallScript installs a staged build and removes it, keeping the
 // install's exit status.
 func pmInstallScript(staging string) string {
-	return "pm install -r " + staging + "; s=$?; rm -f " + staging + "; exit $s"
+	return "pm install -r " + staging + "; s=$?; rm -f " + staging + " || echo " + cleanupFailedMarker + " >&2; exit $s"
+}
+
+func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	// Retain routing permission but never the spent stage or its policy.
+	base := manualRequest()
+	if Unattended(ctx) {
+		base = WithUnattended(context.Background())
+		if WirelessAllowed(ctx) {
+			base = AllowWireless(base)
+		}
+	}
+	return context.WithTimeout(base, 15*time.Second)
 }
 
 // removeStagingAPK removes a staged build that was not installed (the
 // install refused by its last check, or cancelled, or failed before it
 // ran). Removing it disturbs nobody, so it is its own change with no
 // owner check, under a context that the install's end does not cancel.
-func removeStagingAPK(ctx context.Context, id, staging string) {
-	rctx := manualRequest()
-	if Unattended(ctx) {
-		rctx = WithUnattended(context.Background())
-	}
-	rctx, cancel := context.WithTimeout(rctx, 15*time.Second)
+func removeStagingAPK(ctx context.Context, id, staging string) error {
+	rctx, cancel := cleanupContext(ctx)
 	defer cancel()
-	_ = Mutate(rctx, id, "install", func(context.Context) error { return nil }, func(pctx context.Context) (Staged, error) {
-		_, _, err := mutatingAdb(pctx, "staged APK removal", "-s", id, "shell", "rm", "-f", staging)
-		return Staged{}, err
+	return Mutate(rctx, id, "install", func(ctx context.Context) error {
+		if Operation(ctx) != "staged APK removal" {
+			return ErrOutsideStage
+		}
+		return ctx.Err()
+	}, func(pctx context.Context) (Staged, error) {
+		_, stderr, err := mutatingAdb(pctx, "staged APK removal", "-s", id, "shell", "rm", "-f", staging)
+		if err != nil {
+			return Staged{}, fmt.Errorf("cleanup of %s on %s failed: %w: %s", staging, id, err, truncate(string(stderr), 160))
+		}
+		return Staged{}, nil
 	})
 }
 
@@ -937,11 +959,14 @@ func removeStagingAPK(ctx context.Context, id, staging string) {
 // installed by the package manager.
 func (a *AndroidAdapter) submitInstall(ctx context.Context, id, staging string) error {
 	if err := ctx.Err(); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errNotSubmitted, err)
 	}
 	out, stderr, err := mutatingAdb(ctx, "install", "-s", id, "shell", pmInstallScript(staging))
-	if ctx.Err() != nil {
-		return fmt.Errorf("install cancelled: %w", ctx.Err())
+	if refusedBeforeSending(ctx, err) {
+		return err
+	}
+	if ctx.Err() != nil && err != nil {
+		return fmt.Errorf("install cancelled after submission, outcome unknown: %w", ctx.Err())
 	}
 	combined := string(stderr) + " " + string(out)
 	if isAndroidDeviceNotConnected(combined) {
@@ -952,7 +977,12 @@ func (a *AndroidAdapter) submitInstall(ctx context.Context, id, staging string) 
 	}
 	// pm install may exit 0 but include Failure in its output.
 	if strings.Contains(strings.ToUpper(string(out)), "FAILURE") {
-		return fmt.Errorf("pm install failed: %s", truncate(string(out), 300))
+		return fmt.Errorf("pm install failed: %s", truncate(combined, 300))
+	}
+	if strings.Contains(string(stderr), cleanupFailedMarker) {
+		if err := removeStagingAPK(ctx, id, staging); err != nil {
+			return fmt.Errorf("%w: %w", ErrInstalledCleanup, err)
+		}
 	}
 	return nil
 }
@@ -1012,6 +1042,12 @@ func (a *AndroidAdapter) AppPIDContext(ctx context.Context, id, bundleID string)
 		return 0, fmt.Errorf("adb not found in PATH: %w", err)
 	}
 	out, stderr, err := adbProbe(ctx, "-s", id, "shell", "pidof", bundleID)
+	if ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+	if err != nil && (errors.Is(err, adbserver.ErrIdentity) || errors.Is(err, errNotSubmitted) || errors.Is(err, ErrOutsideStage)) {
+		return 0, err
+	}
 	if isAndroidDeviceNotConnected(string(stderr)) {
 		return 0, fmt.Errorf("device not connected: %s", id)
 	}

@@ -213,6 +213,28 @@ printf '%s\n' "${suite_results[@]}" | jq -c -s '.'
 	}
 }
 
+func TestUnitEnvironmentIsolatesLiveWiFi(t *testing.T) {
+	dir := t.TempDir()
+	// Stand in for go itself so even a broken scrub cannot touch a phone.
+	if err := os.WriteFile(filepath.Join(dir, "go"), []byte("#!/bin/sh\nif env | grep -q '^SPYDER_LIVE_WIFI_'; then exit 19; fi\necho '{}'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, name := range []string{"SERIAL", "APK", "RECONNECT"} {
+		t.Setenv("SPYDER_LIVE_WIFI_"+name, "inherited")
+	}
+	runBash(t, moduleRoot(t), `
+set -euo pipefail
+suite_results=()
+. scripts/test-report-lib.sh
+classify_json() { echo '{"status":"pass"}'; }
+DEFAULT_TIMEOUT=""
+GO_TEST_FLAGS=""
+emit_go_unit
+echo "${suite_results[0]}" | jq -e '.status=="pass"'
+`)
+}
+
 func TestTestReportScriptUsesTheClassifiers(t *testing.T) {
 	root := moduleRoot(t)
 	script, err := os.ReadFile(filepath.Join(root, "scripts/test-report.sh"))

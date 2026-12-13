@@ -110,7 +110,7 @@ bin/ios: go.mod go.sum
 GOIOS_GUARD_PKGS := github.com/danielpaulus/go-ios/ios/installationproxy
 
 test:
-	CGO_ENABLED=1 go test ./... $(GOIOS_GUARD_PKGS)
+	CGO_ENABLED=1 env -u SPYDER_LIVE_WIFI_SERIAL -u SPYDER_LIVE_WIFI_APK -u SPYDER_LIVE_WIFI_RECONNECT go test ./... $(GOIOS_GUARD_PKGS)
 	@if [ "$(uname -s)" = Darwin ]; then $(MAKE) check-wire; fi
 	@$(MAKE) pigeon-relay-test
 
@@ -148,7 +148,7 @@ bullseye:
 	@CGO_ENABLED=1 go vet ./... && echo "✓ vet"
 	@CGO_ENABLED=1 go build -ldflags "-X main.version=dev $(STAMP_LDFLAGS)" -o bin/spyder . && echo "✓ build"
 	@go build -mod=mod -o bin/ios github.com/danielpaulus/go-ios && echo "✓ build ios"
-	@CGO_ENABLED=1 go test ./... $(GOIOS_GUARD_PKGS) && echo "✓ tests"
+	@CGO_ENABLED=1 env -u SPYDER_LIVE_WIFI_SERIAL -u SPYDER_LIVE_WIFI_APK -u SPYDER_LIVE_WIFI_RECONNECT go test ./... $(GOIOS_GUARD_PKGS) && echo "✓ tests"
 	@if [ "$(uname -s)" = Darwin ]; then $(MAKE) check-wire && echo "✓ check-wire"; fi
 	@$(MAKE) -s pigeon-relay-test >/dev/null && echo "✓ pigeon relay"
 	@dirty=$$(git status --porcelain | grep -vE 'bullseye\.yaml$$' || true); \
@@ -240,10 +240,10 @@ test-live-runs-archive:
 # Run in the lab pool, with a paired ASUS. The test starts its own daemon.
 .PHONY: test-wireless-standing
 test-wireless-standing: build
-	@test -n "$$SPYDER_LIVE_WIFI_SERIAL" -a -n "$$SPYDER_LIVE_WIFI_APK" || (echo 'Set SPYDER_LIVE_WIFI_SERIAL (a reserved lab phone) and SPYDER_LIVE_WIFI_APK'; exit 1)
-	go test -v -count=1 -timeout 10m -run '^TestWirelessStandingOrder_Live$$' ./internal/daemon
+	@test -n "$$SPYDER_LIVE_WIFI_SERIAL" || (echo 'Set SPYDER_LIVE_WIFI_SERIAL (reserved lab S24 or ASUS)'; exit 1)
+	go test -v -count=1 -timeout 10m -run '^TestWirelessStandingOrder_Live$$' ./internal/daemon -args -spyder-live-wifi
 
 .PHONY: test-wireless
 test-wireless: build
 	@test -n "$$SPYDER_LIVE_WIFI_SERIAL" || (echo 'Set SPYDER_LIVE_WIFI_SERIAL to the lab ASUS serial'; exit 1)
-	go test -v -count=1 -run '^TestWirelessAlias_Live$$' ./internal/daemon
+	go test -v -count=1 -run '^TestWirelessAlias_Live$$' ./internal/daemon -args -spyder-live-wifi

@@ -51,7 +51,7 @@ func (h *Handler) RunStanding(ctx context.Context) {
 	if h.standing != nil {
 		// Its probes and installs reach a phone over verified Wi-Fi
 		// when it has no USB attachment (🎯T322).
-		h.standing.Run(device.AllowWireless(ctx))
+		h.standing.Run(device.AllowWireless(device.WithUnattended(ctx)))
 	}
 }
 

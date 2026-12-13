@@ -331,13 +331,24 @@ func reject(ctx context.Context, adb, endpoint, why, detail string) {
 }
 
 func connect(ctx context.Context, adb string, inv *inventory.Store, found []service) {
+	advertised := map[string]bool{}
 	candidates := map[string]string{}
 	for _, s := range found {
 		if id := s.candidate(inv); id != "" {
+			advertised[id] = true
 			candidates[s.address] = id
 			candidates[s.instance+"."+connectService] = id
 		}
 	}
+	// A blocker describes this discovery round only. In particular the
+	// last device leaving the network produces an empty candidate set.
+	blockers.Range(func(key, _ any) bool {
+		id := key.(string)
+		if !advertised[id] {
+			clearBlocked(id)
+		}
+		return true
+	})
 	if len(candidates) == 0 {
 		return
 	}

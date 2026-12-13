@@ -27,12 +27,25 @@ case "$1" in
 esac
 `
 
-// LiveRequested reports whether a live test tier is enabled: any
-// SPYDER_LIVE_* variable, or a SPYDER_*_LIVE* switch. Live tiers need
-// the real adb.
+// LiveRequested reports whether a live tier needs real adb. Wi-Fi
+// journeys require a test flag, other tiers use SPYDER_LIVE_* switches.
 func LiveRequested() bool {
-	for _, kv := range os.Environ() {
+	return liveRequested(os.Environ(), os.Args)
+}
+
+func liveRequested(env, args []string) bool {
+	for _, arg := range args {
+		if arg == "-spyder-live-wifi" {
+			return true
+		}
+	}
+	for _, kv := range env {
 		name, _, _ := strings.Cut(kv, "=")
+		// Lab coordinates are never an opt-in. TestMain runs before
+		// flag.Parse, so only the explicit test binary flag counts.
+		if name == "SPYDER_LIVE_WIFI_SERIAL" || name == "SPYDER_LIVE_WIFI_APK" || name == "SPYDER_LIVE_WIFI_RECONNECT" {
+			continue
+		}
 		if strings.HasPrefix(name, "SPYDER_LIVE_") ||
 			(strings.HasPrefix(name, "SPYDER_") && strings.Contains(name, "_LIVE")) {
 			return true

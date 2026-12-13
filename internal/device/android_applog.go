@@ -26,21 +26,9 @@ var packageUID = regexp.MustCompile(`^package:(\S+) uid:(\d+)`)
 // nothing else does, whatever tag it logs under. At most max lines, the
 // latest.
 func AndroidAppLog(ctx context.Context, id, bundleID string, since time.Time, max int) ([]LogLine, error) {
-	if !validPackageName(bundleID) {
-		return nil, fmt.Errorf("invalid bundle id %q", bundleID)
-	}
-	out, stderr, err := adbProbe(ctx, "-s", id, "shell", "cmd", "package", "list", "packages", "-U", bundleID)
+	uid, err := androidAppUID(ctx, id, bundleID)
 	if err != nil {
-		return nil, fmt.Errorf("adb: %s", truncate(strings.TrimSpace(string(stderr)+" "+err.Error()), 160))
-	}
-	uid := ""
-	for line := range strings.SplitSeq(string(out), "\n") {
-		if m := packageUID.FindStringSubmatch(strings.TrimSpace(line)); m != nil && m[1] == bundleID {
-			uid = m[2]
-		}
-	}
-	if uid == "" {
-		return nil, fmt.Errorf("%s is not installed", bundleID)
+		return nil, err
 	}
 	start := fmt.Sprintf("%d.%03d", since.Unix(), since.Nanosecond()/int(time.Millisecond))
 	raw, stderr, err := adbProbe(ctx, "-s", id, "logcat", "-d", "-v", "epoch", "-T", start, "--uid="+uid)
@@ -49,7 +37,7 @@ func AndroidAppLog(ctx context.Context, id, bundleID string, since time.Time, ma
 		if strings.Contains(msg, "unrecognized option") || strings.Contains(msg, "unknown option") || strings.Contains(msg, "invalid option") {
 			return nil, ErrLogHistoryUnsupported
 		}
-		return nil, fmt.Errorf("adb logcat: %s", truncate(strings.TrimSpace(string(stderr)+" "+err.Error()), 160))
+		return nil, fmt.Errorf("adb logcat: %w: %s", err, truncate(string(stderr), 160))
 	}
 	dec := NewAndroidLogDecoder()
 	var lines []LogLine
@@ -72,4 +60,24 @@ func AndroidAppLog(ctx context.Context, id, bundleID string, since time.Time, ma
 		lines = lines[len(lines)-max:]
 	}
 	return lines, nil
+}
+
+func androidAppUID(ctx context.Context, id, bundleID string) (string, error) {
+	if !validPackageName(bundleID) {
+		return "", fmt.Errorf("invalid bundle id %q", bundleID)
+	}
+	out, stderr, err := adbProbe(ctx, "-s", id, "shell", "cmd", "package", "list", "packages", "-U", bundleID)
+	if err != nil {
+		return "", fmt.Errorf("adb: %w: %s", err, truncate(string(stderr), 160))
+	}
+	uid := ""
+	for line := range strings.SplitSeq(string(out), "\n") {
+		if m := packageUID.FindStringSubmatch(strings.TrimSpace(line)); m != nil && m[1] == bundleID {
+			uid = m[2]
+		}
+	}
+	if uid == "" {
+		return "", fmt.Errorf("%s is not installed", bundleID)
+	}
+	return uid, nil
 }

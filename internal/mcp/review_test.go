@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marcelocantos/spyder/internal/adbserver"
 	"github.com/marcelocantos/spyder/internal/androidobb"
 	"github.com/marcelocantos/spyder/internal/appchannel"
 	"github.com/marcelocantos/spyder/internal/device"
@@ -1322,15 +1323,14 @@ func TestRemovingAnOrderDuringChannelSetupDoesNotLaunch(t *testing.T) {
 	w.h.appChannel = appchannel.NewManager()
 	reached, let := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	oldReverse, oldRemove := reverseAppChannel, unreverseAppChannel
-	t.Cleanup(func() { reverseAppChannel, unreverseAppChannel = oldReverse, oldRemove })
-	reverseAppChannel = func(context.Context, string, int) error {
+	oldReverse := reverseAppChannel
+	t.Cleanup(func() { reverseAppChannel = oldReverse })
+	removed := make(chan struct{})
+	reverseAppChannel = func(context.Context, string, int) (func() error, error) {
 		once.Do(func() { close(reached) })
 		<-let
-		return nil
+		return func() error { close(removed); return nil }, nil
 	}
-	removed := make(chan struct{})
-	unreverseAppChannel = func(string, int) error { close(removed); return nil }
 	r := w.request()
 	r.When, r.Warn, r.Launch = standing.WhenUsable, nil, true
 	o, err := w.m.Add(r)
@@ -1713,14 +1713,13 @@ func TestLaunchPreparationRunsInsideTheStage(t *testing.T) {
 	recordCalls(ad, calls)
 	ad.set(awake, nil)
 	h.appChannel = appchannel.NewManager()
-	oldReverse, oldRemove := reverseAppChannel, unreverseAppChannel
-	t.Cleanup(func() { reverseAppChannel, unreverseAppChannel = oldReverse, oldRemove })
+	oldReverse := reverseAppChannel
+	t.Cleanup(func() { reverseAppChannel = oldReverse })
 	var staged, unattended, sawCall bool
-	reverseAppChannel = func(ctx context.Context, _ string, _ int) error {
+	reverseAppChannel = func(ctx context.Context, _ string, _ int) (func() error, error) {
 		sawCall, staged, unattended = true, device.InStage(ctx), device.Unattended(ctx)
-		return nil
+		return func() error { return nil }, nil
 	}
-	unreverseAppChannel = func(string, int) error { return nil }
 	a := pending.Action{ID: "pa-stage", Device: "Lab", DeviceID: "LABSERIAL", Platform: "android",
 		Script: pendingShorthand, Params: map[string]string{"launch": appName}}
 	if _, err := h.RunPendingAction(context.Background(), a); err != nil {
@@ -1816,12 +1815,52 @@ func TestUnattendedWirelessEndpointsRefused(t *testing.T) {
 	}
 }
 
+func stubReverseServer(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "lsof"), []byte("#!/bin/sh\necho 42\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestLaunchIdentityFailureDoesNotUnreverse(t *testing.T) {
+	h, _ := newInUseHandler(t)
+	h.appChannel = appchannel.NewManager()
+	defer h.appChannel.Close()
+	old := reverseAppChannel
+	defer func() { reverseAppChannel = old }()
+	reverseAppChannel = func(context.Context, string, int) (func() error, error) {
+		return func() error { t.Fatal("attempted removal after identity failure"); return nil }, nil
+	}
+	defer device.SetAndroidAdbForTest(func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		return nil, nil, adbserver.ErrIdentity
+	})()
+	err := h.launchOn(device.WithUnattended(t.Context()), &launchArgs{Adapter: device.NewAndroidAdapter(), Platform: "android", ID: "LABSERIAL", BundleID: appName, Final: func(context.Context) error { return nil }})
+	if !errors.Is(err, adbserver.ErrIdentity) || len(h.reverses) > 0 || len(h.appChannel.KeyedListeners()) > 0 {
+		t.Fatalf("identity loss left a listener or a restore: %v", err)
+	}
+}
+
 func TestLaunchRefusalUnwindsOnlyNewReverse(t *testing.T) {
+	stubReverseServer(t)
 	h, _ := newInUseHandler(t)
 	h.appChannel = appchannel.NewManager()
 	defer h.appChannel.Close()
 	var writes []string
-	restore := device.SetAndroidAdbForTest(func(_ context.Context, args ...string) ([]byte, []byte, error) {
+	var spec string
+	restore := device.SetAndroidAdbForTest(func(ctx context.Context, args ...string) ([]byte, []byte, error) {
+		switch {
+		case args[0] == "devices":
+			return []byte("LABSERIAL device transport_id:1\n"), nil, nil
+		case args[2] == "reverse" && args[3] == "--no-rebind":
+			spec = args[4]
+		case args[2] == "reverse" && args[3] == "--list":
+			return []byte("UsbFfs " + spec + " " + spec + "\n"), nil, nil
+		case args[2] == "reverse" && args[3] == "--remove":
+			if !device.Unattended(ctx) || !device.InStage(ctx) {
+				t.Fatal("manual cleanup")
+			}
+		}
 		if strings.Contains(strings.Join(args, " "), "resolve-activity") {
 			return []byte("com.example.app/.Main"), nil, nil
 		}
@@ -1879,6 +1918,7 @@ func TestDeferredExpansionStaysIncomplete(t *testing.T) {
 }
 
 func TestReusedChannelRepairsOnlyMissingReverse(t *testing.T) {
+	stubReverseServer(t)
 	for _, mode := range []string{"missing", "present", "conflict", "refused"} {
 		t.Run(mode, func(t *testing.T) {
 			h, _ := newInUseHandler(t)
@@ -1891,9 +1931,15 @@ func TestReusedChannelRepairsOnlyMissingReverse(t *testing.T) {
 			spec := fmt.Sprintf("tcp:%d", l.Port)
 			var writes, guards []string
 			restore := device.SetAndroidAdbForTest(func(_ context.Context, a ...string) ([]byte, []byte, error) {
+				if a[0] == "devices" {
+					return []byte("LABSERIAL device transport_id:1\n"), nil, nil
+				}
 				op := strings.Join(a[2:], " ")
 				switch {
 				case op == "reverse --list":
+					if len(writes) > 0 {
+						return []byte("UsbFfs " + spec + " " + spec + "\n"), nil, nil
+					}
 					switch mode {
 					case "present":
 						return []byte("UsbFfs " + spec + " " + spec + "\n"), nil, nil

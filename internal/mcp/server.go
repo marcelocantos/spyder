@@ -221,7 +221,7 @@ type Handler struct {
 	// reverses are the adb reverse mappings spyder made for app
 	// channels, restored after an adb server restart (🎯T194.5).
 	reverseMu sync.Mutex
-	reverses  map[adbReverse]bool
+	reverses  map[adbReverse]*reverseLease
 
 	// verifyHub is the daemon-wide verification DAG scheduler (🎯T138).
 	// verifyStateDir persists retained runs across restarts (🎯T149.1);
@@ -520,7 +520,11 @@ func (h *Handler) installOn(ctx context.Context, a *installArgs) ([]string, erro
 	installed := []string{filepath.Base(path)}
 	var obbErr error
 	if err := device.InstallGuarded(abort, ctx, adapter, id, path, a.Final); err != nil {
-		return nil, err
+		if !errors.Is(err, device.ErrInstalledCleanup) {
+			return nil, err
+		}
+		slog.Warn("staged APK left on device", "device", id, "error", err)
+		installed = append(installed, "(warning: "+err.Error()+")")
 	}
 	if len(obbs) > 0 {
 		if device.Unattended(abort) {

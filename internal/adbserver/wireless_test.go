@@ -5,6 +5,9 @@ package adbserver
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -172,5 +175,123 @@ func TestWirelessProbeIsolationAndCache(t *testing.T) {
 	write("key", "different device on reused number")
 	if got := strings.Join(Select(t.Context(), "PHONE"), " "); got != "-s PHONE" {
 		t.Fatal("reused identity after server exit")
+	}
+}
+
+func TestWirelessBlockerFollowsAdvertisement(t *testing.T) {
+	wirelessFixture(t)
+	inv := inventory.New()
+	t.Cleanup(func() { clearBlocked("PHONE") })
+	connect(t.Context(), "adb", inv, []service{{"adb-PHONE-xyz", "192.168.1.9:12345"}})
+	if WirelessBlocker("PHONE") == "" {
+		t.Fatal("unproven attachment had no diagnosis")
+	}
+	connect(t.Context(), "adb", inv, nil)
+	if got := WirelessBlocker("PHONE"); got != "" {
+		t.Fatalf("disconnected phone still reports %q", got)
+	}
+	blockers.Store("PHONE", wirelessBlock{"stale", time.Now().Add(-time.Second)})
+	if got := WirelessBlocker("PHONE"); got != "" {
+		t.Fatalf("stalled discovery still reports %q", got)
+	}
+}
+
+// The server has selected a transport but not yet accepted the reverse.
+// Recycle the id during this window. There must be no second connection,
+// and the server may see no write at all if the new proof fails.
+func TestWirelessReverseSocketSpansProof(t *testing.T) {
+	for _, mode := range []string{"ok", "recycle", "server exits", "conflict", "list", "remove"} {
+		t.Run(mode, func(t *testing.T) {
+			write := wirelessFixture(t)
+			write("devices", "192.168.1.2:1234 device transport_id:3\n")
+			r := UnattendedRoute(t.Context(), "PHONE")
+			if !r.Wireless {
+				t.Fatal("no wireless route")
+			}
+			ln, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			t.Setenv("ADB_SERVER_SOCKET", "tcp:"+ln.Addr().String())
+			args := []string{"--no-rebind", "tcp:4567", "tcp:4567"}
+			service := "reverse:forward:norebind:tcp:4567;tcp:4567"
+			reply := "OKAYOKAY"
+			const mapping = "UsbFfs tcp:4567 tcp:4567\n"
+			switch mode {
+			case "remove":
+				args = []string{"--remove", "tcp:4567"}
+				service = "reverse:killforward:tcp:4567"
+			case "list":
+				args = []string{"--list"}
+				service = "reverse:list-forward"
+				reply = fmt.Sprintf("OKAY%04x%s", len(mapping), mapping)
+			case "conflict":
+				reply = "OKAYFAIL0004busy"
+			}
+			type result struct {
+				out []byte
+				err error
+			}
+			done := make(chan result, 1)
+			go func() { out, err := r.Reverse(t.Context(), args); done <- result{out, err} }()
+			if err := ln.(*net.TCPListener).SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			c, err := ln.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			if err := c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			expect := func(req string) {
+				t.Helper()
+				buf := make([]byte, 4+len(req))
+				if _, err := io.ReadFull(c, buf); err != nil || string(buf) != fmt.Sprintf("%04x%s", len(req), req) {
+					t.Fatalf("request %q: %v", buf, err)
+				}
+			}
+			expect("host:transport-id:3")
+			if mode == "recycle" {
+				write("key", "another device")
+			}
+			if _, err := io.WriteString(c, "OKAY"); err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "server exits":
+				_ = c.Close()
+			case "recycle":
+				if n, err := c.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+					t.Fatalf("write after failed proof: n=%d, %v", n, err)
+				}
+			default:
+				expect(service)
+				if _, err := io.WriteString(c, reply); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := <-done
+			switch mode {
+			case "recycle":
+				if !errors.Is(got.err, ErrIdentity) {
+					t.Fatal(got.err)
+				}
+			case "server exits":
+				if got.err == nil {
+					t.Fatal("reverse survived a server restart")
+				}
+			case "conflict":
+				if got.err == nil || !strings.Contains(got.err.Error(), "busy") {
+					t.Fatal(got.err)
+				}
+			default:
+				if got.err != nil || mode == "list" && string(got.out) != mapping {
+					t.Fatalf("got %q, %v", got.out, got.err)
+				}
+			}
+		})
 	}
 }

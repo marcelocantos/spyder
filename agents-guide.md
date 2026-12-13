@@ -174,10 +174,12 @@ The marker protects against a network peer that merely claims a serial.
 A host with adb shell access to the phone can copy the marker and answer
 the same challenges. Only authorize trusted debugging hosts.
 
-Standing orders and pending actions still require USB on Android. adb
-can recycle transport numbers across server restarts between the last
-activity check and the write. Spyder never substitutes a Wi-Fi transport
-for an unattended submission.
+Standing orders and pending actions also use verified Wi-Fi when USB is
+absent. Each device shell command verifies the enrolled identity before
+running. App-channel reverses use a single adb server connection across
+the identity check and the request. An unverified attachment leaves the
+order waiting with a reason. When the device stops advertising, the order
+returns to `not connected`. The power policy and idle halt still need USB.
 
 ### Desktop targets (🎯T85)
 
