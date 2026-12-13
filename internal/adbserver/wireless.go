@@ -291,12 +291,33 @@ func discover(ctx context.Context, adb string) []service {
 	return found
 }
 
-func reject(ctx context.Context, adb, endpoint string) {
+// Rejection reasons. Only an identity failure is cured by USB enrolment;
+// saying "reconnect USB" for an unreachable endpoint sends the owner to
+// plug in a phone that is already enrolled.
+const (
+	rejectUnproven    = "rejected wireless attachment: it did not prove the enrolled identity; reconnect USB to enroll"
+	rejectNoRoute     = "rejected wireless attachment: the adb server has no route to the device although it advertises on this LAN; on macOS the process that started the adb server probably lacks Local Network permission"
+	rejectConnectFail = "rejected wireless attachment: adb connect failed"
+)
+
+// connectFailure names why adb connect did not attach, from its output
+// (adb connect can exit zero on failure).
+func connectFailure(out string) string {
+	if strings.Contains(out, "No route to host") {
+		return rejectNoRoute
+	}
+	if strings.Contains(out, "failed to connect") || strings.Contains(out, "failed to authenticate") {
+		return rejectConnectFail
+	}
+	return rejectUnproven
+}
+
+func reject(ctx context.Context, adb, endpoint, why, detail string) {
 	if ctx.Err() != nil {
 		return
 	}
 	_, err := run(ctx, adb, "disconnect", endpoint)
-	slog.Warn("adb: rejected wireless attachment; reconnect USB to enroll", "endpoint", endpoint, "disconnect_error", err)
+	slog.Warn("adb: "+why, "endpoint", endpoint, "adb_output", detail, "disconnect_error", err)
 }
 
 func connect(ctx context.Context, adb string, inv *inventory.Store, found []service) {
@@ -326,7 +347,7 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 		id := t.serial(ctx, adb, inv)
 		if expected != "" && id != expected {
 			if t.frame == nil || t.frame == attachments.Load() {
-				reject(ctx, adb, t.Name)
+				reject(ctx, adb, t.Name, rejectUnproven, "")
 				seen[t.Name] = true
 			}
 			continue
@@ -347,7 +368,7 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 		}
 		// adb connect can exit zero on failure. Re-read the transport
 		// number and authenticate this attachment, not just its address.
-		_, err := run(ctx, adb, "connect", s.address)
+		out, err := run(ctx, adb, "connect", s.address)
 		if err == nil {
 			// Connecting can itself race the track-devices frame. Do
 			// not reuse an earlier proof or publish into a stale cache.
@@ -360,7 +381,7 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 			}
 		}
 		if !connected[id] {
-			reject(ctx, adb, s.address)
+			reject(ctx, adb, s.address, connectFailure(out), out)
 			continue
 		}
 		slog.Info("adb: wireless device connected", "device", id, "endpoint", s.address)
