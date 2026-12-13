@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -239,9 +240,19 @@ func (h *Handler) standingBusy(d standing.DeviceRef, bundleID string) string {
 // handed over. install_app records it in the build ledger.
 func (h *Handler) installStanding(ctx context.Context, o standing.Order, d standing.DeviceRef, b standing.Build) (string, error) {
 	params := map[string]string{"install": b.Path}
-	if o.Launch {
+	// Asked before the install, while the app is still in front: after it
+	// the app is gone and nothing says whether the owner was in it.
+	relaunch := o.Relaunch && h.wasInFront(ctx, d.Alias, o.BundleID)
+	if o.Launch || relaunch {
 		params["launch"] = o.BundleID
 		params[launchGuardParam] = "1"
+		if relaunch {
+			params[launchGuardParam] = launchGuardRelaunch
+		}
+	}
+	if o.Warn != nil {
+		params[warnActionParam] = o.Warn.Action
+		params[warnSecondsParam] = strconv.FormatFloat(o.Warn.Seconds, 'f', -1, 64)
 	}
 	return h.RunPendingAction(ctx, pending.Action{
 		ID: "order-" + o.ID, Device: d.Alias, DeviceID: d.ID, Platform: d.Platform,
@@ -356,7 +367,7 @@ func (h *Handler) handleOrderAdd(args map[string]any) (*mcpgo.CallToolResult, er
 	req := standing.Request{
 		Name: optString(args, "name"), BundleID: bundle, Devices: refs,
 		Source: standing.Source{Glob: optString(args, "glob"), Command: optString(args, "command")},
-		Launch: optBoolArg(args, "launch", true), When: optString(args, "when"), T3Thread: optString(args, "t3_thread"), WebhookURL: optString(args, "webhook_url"),
+		Launch: optBoolArg(args, "launch", true), Relaunch: optBoolArg(args, "relaunch", false), Warn: warnArg(args), When: optString(args, "when"), T3Thread: optString(args, "t3_thread"), WebhookURL: optString(args, "webhook_url"),
 	}
 	o, err := h.standing.Add(req)
 	if err != nil {
@@ -375,6 +386,25 @@ func (h *Handler) handleOrderAdd(args map[string]any) (*mcpgo.CallToolResult, er
 		}
 	}
 	return toolJSON(o)
+}
+
+// warnArg reads an order's pre-install warning: the action to broadcast
+// and, optionally, how long to wait afterwards.
+func warnArg(args map[string]any) *standing.Warn {
+	action := optString(args, "warn_action")
+	if action == "" {
+		return nil
+	}
+	w := &standing.Warn{Action: action}
+	switch v := args["warn_seconds"].(type) {
+	case float64:
+		w.Seconds = v
+	case int:
+		w.Seconds = float64(v)
+	case string:
+		w.Seconds, _ = strconv.ParseFloat(v, 64)
+	}
+	return w
 }
 
 func (h *Handler) handleOrders(_ map[string]any) (*mcpgo.CallToolResult, error) {
@@ -407,13 +437,16 @@ func standingDefinitions() []mcpgo.Tool {
 			mcpgo.WithArray("devices", mcpgo.Required(), mcpgo.Description("Inventory aliases of the devices to keep updated; the complete list"), mcpgo.Items(map[string]any{"type": "string"})),
 			mcpgo.WithString("glob", mcpgo.Description("Absolute pattern for the build (.apk or .app); `*` matches within one path segment. The newest match by build time wins")),
 			mcpgo.WithString("command", mcpgo.Description("Instead of glob: an absolute executable and arguments (no shell) whose last output line is the build's path")),
-			mcpgo.WithString("when", mcpgo.Description("idle (default): install only while the owner is away from the device (no one else holds a lease, the screen is off or locked or untouched for 2 minutes, the app is not open on screen); usable: install as soon as the device is usable")),
+			mcpgo.WithString("when", mcpgo.Description("idle (default): install only while the owner is away from the device (no one else holds a lease, the screen is off or locked or untouched for 2 minutes, the app is not open on screen); usable: install as soon as the device is usable, even with the app open in front of the owner (combine with relaunch and warn_action); on Android a locked screen is no obstacle to either mode, on iOS the device must be unlocked")),
 			mcpgo.WithBoolean("launch", mcpgo.Description("Open the app after installing (default true) — but only when the screen is on, unlocked and not showing another app; never over what the owner is doing, and never on iOS, which cannot say what is in front")),
 			mcpgo.WithBoolean("adopt", mcpgo.Description("Say the listed devices already hold the build the source finds now: record it as installed without touching them. For iOS, which cannot tell spyder what it holds; use it only when you know")),
+			mcpgo.WithBoolean("relaunch", mcpgo.Description("After an install that replaced the app while it was in front (screen on and unlocked), open it again so the owner lands back in it on the new build. Pair with when=usable for a forced upgrade that restarts the app under the owner's hands. On iOS, which cannot say what is in front, an unlocked device counts as having it in front. Default false")),
+			mcpgo.WithString("warn_action", mcpgo.Description("Before installing over a running app, broadcast this dotted action name to the app's own package (am broadcast -a <action> -p <bundle_id>) so it can save state or play a sound, then wait warn_seconds. Android only: iOS has no way to signal an app before an install, so the install goes ahead without a warning. Skipped when the app is not running")),
+			mcpgo.WithNumber("warn_seconds", mcpgo.Description("How long to wait after the warning before installing (default 1.5, at most 10)")),
 			mcpgo.WithString("name", mcpgo.Description("Short label used in reports")),
 			mcpgo.WithString("t3_thread", mcpgo.Description("T3 thread id to report installs and failures to")),
 			mcpgo.WithString("webhook_url", mcpgo.Description("Webhook to POST outcomes to (HTTPS, or loopback HTTP); never listed back"))),
-		mcpgo.NewTool("orders", mcpgo.WithDescription("List standing orders with, per device, what the last check found: waiting for the device, blocked (why), up to date, deferred to a pending action, installing, installed, failed (with the error) or no build found; plus the build considered, installs so far and whether the report was delivered.")),
+		mcpgo.NewTool("orders", mcpgo.WithDescription("List standing orders with, per device, what the last check found: waiting for the device, blocked (why), up to date, deferred to a pending action, installing, installed, failed (with the error) or no build found; plus when it was last checked (checked_at advances on every check, about every 30 s, so a stale time means a stuck order), the build considered, installs so far and whether the report was delivered.")),
 		mcpgo.NewTool("order_remove", mcpgo.WithDescription("Remove a standing order. What it already installed stays installed."),
 			mcpgo.WithString("id", mcpgo.Required(), mcpgo.Description("Standing order id"))),
 	}

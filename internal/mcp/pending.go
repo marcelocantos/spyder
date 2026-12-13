@@ -14,15 +14,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/pending"
 	"github.com/marcelocantos/spyder/internal/reservations"
+	"github.com/marcelocantos/spyder/internal/standing"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -43,8 +47,17 @@ if params.get("launch"):
 `
 
 // launchGuardParam, when set in an action's params, makes its launch_app
-// open the app only if nobody is at the device.
-const launchGuardParam = "launch_guard"
+// open the app only if nobody is at the device. The value
+// launchGuardRelaunch relaxes that for an app coming back after it was
+// replaced in front of someone.
+const (
+	launchGuardParam    = "launch_guard"
+	launchGuardRelaunch = "relaunch"
+	// warnActionParam and warnSecondsParam, when set, make the action warn
+	// the app it is about to replace before it runs its script.
+	warnActionParam  = "warn_action"
+	warnSecondsParam = "warn_seconds"
+)
 
 // PendingIdle is pending.Args.Idle: an action with when=idle waits for
 // the owner to be away from the device.
@@ -118,6 +131,7 @@ func (h *Handler) RunPendingAction(ctx context.Context, a pending.Action) (strin
 			}
 		}
 	}()
+	warnOut := h.warnApp(ctx, a)
 	runCtx, cancel := context.WithTimeout(ctx, maxExecDuration)
 	defer cancel()
 	verbs := h.scopeVerbs(h.scriptVerbs(runCtx), a, owner)
@@ -129,7 +143,51 @@ func (h *Handler) RunPendingAction(ctx context.Context, a pending.Action) (strin
 	if res.IsError {
 		return "", errors.New(out)
 	}
+	if warnOut != "" {
+		out = warnOut + "\n" + out
+	}
 	return out, nil
+}
+
+// warnApp sends the action's warning to the app it is about to replace
+// and waits the time the action allows for the app to act on it (🎯T315).
+// It runs under the device's reservation, immediately before the script,
+// and never fails the action: a warning that cannot be delivered is
+// reported in the output and the install goes ahead.
+func (h *Handler) warnApp(ctx context.Context, a pending.Action) string {
+	action, bundle := a.Params[warnActionParam], a.Params["launch"]
+	if action == "" {
+		return ""
+	}
+	if id, err := readBuildIdentity(a.Params["install"]); err == nil {
+		bundle = id.BundleID
+	}
+	if bundle == "" {
+		return ""
+	}
+	if a.Platform != "android" {
+		return "warning " + action + " not sent: " + a.Platform + " has no way to signal an app before an install"
+	}
+	secs, err := strconv.ParseFloat(a.Params[warnSecondsParam], 64)
+	if err != nil || secs < 0 {
+		secs = standing.DefaultWarnSeconds
+	}
+	wctx, cancel := context.WithTimeout(ctx, standingProbeTimeout)
+	defer cancel()
+	sent, out, err := device.AndroidWarnApp(wctx, a.DeviceID, bundle, action)
+	switch {
+	case err != nil:
+		slog.Warn("pending action: warning the app failed", "action", a.ID, "error", err)
+		return "warning " + action + " not sent: " + err.Error()
+	case !sent:
+		return "warning " + action + " not sent: " + bundle + " is " + out
+	}
+	slog.Info("pending action: warned the app; waiting before the install", "action", a.ID, "app", bundle, "broadcast", action, "wait", secs)
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Duration(secs * float64(time.Second))):
+	}
+	return fmt.Sprintf("warned %s with %s and waited %gs before the install", bundle, action, secs)
 }
 
 // deviceVerbs are the verbs whose schema requires a device. Only these
@@ -160,7 +218,7 @@ func (h *Handler) scopeVerbs(verbs map[string]toolFunc, a pending.Action, owner 
 			if name == "launch_app" && a.Params[launchGuardParam] != "" {
 				// An install opens the app only when that takes nothing from
 				// the person at the device (🎯T315).
-				if why := h.launchBlocker(context.Background(), a.Device, optString(callArgs, "bundle_id")); why != "" {
+				if why := h.launchBlocker(context.Background(), a.Device, optString(callArgs, "bundle_id"), a.Params[launchGuardParam] == launchGuardRelaunch); why != "" {
 					return toolText("not launched: " + why)
 				}
 			}

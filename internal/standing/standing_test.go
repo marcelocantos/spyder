@@ -413,3 +413,101 @@ func TestWhenUsableInstallsUnderTheOwnersHands(t *testing.T) {
 	}
 	eventually(t, "install", func() bool { return w.count() == 1 })
 }
+
+// A deferred order must keep being checked, and say so: checked_at is how
+// anyone sees an order that has stopped being re-evaluated.
+func TestDeferredOrderIsRecheckedAndSaysWhen(t *testing.T) {
+	w := newWorld()
+	w.set(func() {
+		w.connected["FOLD"], w.usable["FOLD"], w.inUse = true, true, "com.example.app is open on the screen"
+	})
+	m, _ := start(t, w)
+	if _, err := m.Add(order(fold)); err != nil {
+		t.Fatal(err)
+	}
+	checked := func() time.Time {
+		if st := m.List()[0].Status["Fold"]; st.State == StateDeferred && st.CheckedAt != nil {
+			return *st.CheckedAt
+		}
+		return time.Time{}
+	}
+	var first time.Time
+	eventually(t, "a first deferred check", func() bool { first = checked(); return !first.IsZero() })
+	eventually(t, "checked_at to advance with nothing else changing", func() bool { return checked().After(first) })
+	if w.count() != 0 {
+		t.Fatal("installed under the owner's hands")
+	}
+	// The owner switches away: no event reaches the manager, only the
+	// poll, and the install follows.
+	w.set(func() { w.inUse = "" })
+	eventually(t, "install after the owner leaves, with no other trigger", func() bool { return w.count() == 1 })
+}
+
+// A lease ending, or any other event the daemon knows of, makes the
+// manager check at once instead of at the end of its interval.
+func TestRecheckWakesADeferredOrderAtOnce(t *testing.T) {
+	w := newWorld()
+	w.set(func() { w.connected["FOLD"], w.usable["FOLD"], w.inUse = true, true, "leased by someone" })
+	args := w.args(filepath.Join(t.TempDir(), "orders.json"))
+	args.Interval = time.Hour
+	m, err := Open(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { m.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	if _, err := m.Add(order(fold)); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "deferral", func() bool { return m.List()[0].Status["Fold"].State == StateDeferred })
+	w.set(func() { w.inUse = "" })
+	m.Recheck()
+	eventually(t, "install after a recheck, an hour before the next poll", func() bool { return w.count() == 1 })
+}
+
+func TestStatusFailureStillAdvancesCheckedAt(t *testing.T) {
+	w := newWorld()
+	w.set(func() { w.connected["FOLD"], w.usable["FOLD"], w.failNext = true, true, true })
+	m, _ := start(t, w)
+	if _, err := m.Add(order(fold)); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "failure", func() bool { return m.List()[0].Status["Fold"].State == StateFailed })
+	at := *m.List()[0].Status["Fold"].CheckedAt
+	eventually(t, "checked_at to advance while the failure stands", func() bool {
+		st := m.List()[0].Status["Fold"]
+		return st.State == StateFailed && st.CheckedAt.After(at)
+	})
+}
+
+func TestWarnAndRelaunchAreValidatedAndPersisted(t *testing.T) {
+	w := newWorld()
+	m, _ := start(t, w)
+	r := order(fold)
+	r.Warn = &Warn{Action: "not an action"}
+	if _, err := m.Add(r); err == nil {
+		t.Fatal("accepted a malformed warn action")
+	}
+	r.Warn = &Warn{Action: "com.example.app.ACTION_UPDATE_IMMINENT", Seconds: 60}
+	if _, err := m.Add(r); err == nil {
+		t.Fatal("accepted a warn wait of a minute")
+	}
+	r.Warn = &Warn{Action: "com.example.app.ACTION_UPDATE_IMMINENT"}
+	r.Relaunch, r.When = true, WhenUsable
+	o, err := m.Add(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Warn == nil || o.Warn.Seconds != DefaultWarnSeconds || !o.Relaunch {
+		t.Fatalf("order = %+v", o)
+	}
+	m2, err := Open(w.args(m.args.Path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m2.List()[0]; got.Warn == nil || got.Warn.Action != r.Warn.Action || !got.Relaunch {
+		t.Fatalf("reloaded order = %+v", got)
+	}
+}

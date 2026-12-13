@@ -520,7 +520,7 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 	standingArgs := handler.StandingArgs()
 	standingArgs.Path = filepath.Join(paths.Base(), "orders.json")
 	standingArgs.Wait = notify.WaitDevice
-	standingArgs.Ready = device.Usable
+	standingArgs.Ready = device.Reachable
 	if orders, err := standing.Open(&standingArgs); err != nil {
 		slog.Error("standing orders unavailable", "error", err)
 	} else {

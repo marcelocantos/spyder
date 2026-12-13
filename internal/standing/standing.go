@@ -27,6 +27,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -83,6 +84,23 @@ type DeviceRef struct {
 	ID       string `json:"id"`
 }
 
+// Warn names the warning an install sends a running app before it
+// replaces it. On Android it is an explicit broadcast of Action to the
+// app's own package; spyder then waits Seconds for the app to act on it.
+type Warn struct {
+	Action  string  `json:"action"`
+	Seconds float64 `json:"seconds,omitempty"`
+}
+
+const (
+	// DefaultWarnSeconds is how long an install waits after the warning.
+	DefaultWarnSeconds = 1.5
+	// MaxWarnSeconds bounds the wait a per-order setting may ask for.
+	MaxWarnSeconds = 10
+)
+
+var warnAction = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$`)
+
 // Source says how to find the latest build. Exactly one field is set.
 type Source struct {
 	// Glob is an absolute pattern. The newest match by build time wins.
@@ -114,6 +132,12 @@ type Order struct {
 	Devices  []DeviceRef `json:"devices"`
 	Source   Source      `json:"source"`
 	Launch   bool        `json:"launch"`
+	// Relaunch opens the app again after an install that replaced it
+	// while it was in front, so the owner lands back in it on the new
+	// build.
+	Relaunch bool `json:"relaunch,omitempty"`
+	// Warn, when set, tells a running app it is about to be replaced.
+	Warn *Warn `json:"warn,omitempty"`
 	// When is WhenIdle (the default) or WhenUsable.
 	When       string            `json:"when"`
 	T3Thread   string            `json:"t3_thread,omitempty"`
@@ -134,6 +158,8 @@ type Request struct {
 	Devices    []DeviceRef
 	Source     Source
 	Launch     bool
+	Relaunch   bool
+	Warn       *Warn
 	When       string
 	T3Thread   string
 	WebhookURL string
@@ -288,6 +314,19 @@ func (m *Manager) Add(req Request) (Order, error) {
 	default:
 		return Order{}, fmt.Errorf("when must be %s or %s", WhenIdle, WhenUsable)
 	}
+	if req.Warn != nil {
+		w := *req.Warn
+		if w.Action == "" || !warnAction.MatchString(w.Action) {
+			return Order{}, errors.New("warn.action must be a dotted action name such as com.example.app.ACTION_UPDATE_IMMINENT")
+		}
+		if w.Seconds < 0 || w.Seconds > MaxWarnSeconds {
+			return Order{}, fmt.Errorf("warn.seconds must be between 0 and %d", MaxWarnSeconds)
+		}
+		if w.Seconds == 0 {
+			w.Seconds = DefaultWarnSeconds
+		}
+		req.Warn = &w
+	}
 	if req.T3Thread == "" && req.WebhookURL == "" {
 		return Order{}, errors.New("give t3_thread or webhook_url, so a failed install reaches someone")
 	}
@@ -299,7 +338,7 @@ func (m *Manager) Add(req Request) (Order, error) {
 	now := time.Now()
 	r := record{Order: Order{
 		ID: "so-" + strings.ToLower(rand.Text()[:8]), Name: req.Name, BundleID: req.BundleID, Devices: slices.Clone(req.Devices),
-		Source: req.Source, Launch: req.Launch, When: req.When, T3Thread: req.T3Thread, HasWebhook: req.WebhookURL != "", CreatedAt: now,
+		Source: req.Source, Launch: req.Launch, Relaunch: req.Relaunch, Warn: req.Warn, When: req.When, T3Thread: req.T3Thread, HasWebhook: req.WebhookURL != "", CreatedAt: now,
 		Status: map[string]Status{},
 	}, WebhookURL: req.WebhookURL}
 	m.mu.Lock()
@@ -405,6 +444,11 @@ func (m *Manager) Run(ctx context.Context) {
 		}
 	}
 }
+
+// Recheck makes every device loop check its orders now, instead of at
+// the end of its interval. The daemon calls it when something that can
+// satisfy a deferred order happens: a lease on a device ends.
+func (m *Manager) Recheck() { m.poke() }
 
 func (m *Manager) poke() {
 	m.mu.Lock()
@@ -573,6 +617,7 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 	f, failedBefore := m.failed[key]
 	m.mu.Unlock()
 	if failedBefore && f.fingerprint == build.Fingerprint && (f.epoch == epoch || time.Since(f.at) < retryGap) {
+		m.markChecked(o.ID, d)
 		return // the status already says what failed; retried on the next connect
 	}
 	inst, err := m.args.Probe(ctx, d, o.BundleID)
@@ -683,9 +728,10 @@ func (m *Manager) setDevice(d DeviceRef, state, detail string) {
 	}
 }
 
-// setStatus records the outcome of a check. A check that changes
-// nothing visible does not rewrite the store, and what an earlier
-// install or failure said survives a later "up to date".
+// setStatus records the outcome of a check. Every check advances
+// checked_at; one that changes nothing else does not rewrite the store,
+// and what an earlier install or failure said survives a later "up to
+// date".
 func (m *Manager) setStatus(id string, d DeviceRef, st Status) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -709,20 +755,38 @@ func (m *Manager) setStatus(id string, d DeviceRef, st Status) {
 	}
 	// A failure stays visible until something else happens to the build.
 	if (st.State == StateWaiting || st.State == StateBlocked) && old.State == StateFailed {
+		now := time.Now()
+		old.CheckedAt = &now
+		r.Status[d.Alias] = old
 		return
 	}
 	if st.State != StateFailed && st.State != StateInstalled {
 		st.Reported, st.ReportError = old.Reported, old.ReportError
 	}
 	event := st.State == StateInstalled || st.State == StateFailed || st.State == StateInstall
-	if !event && old.State == st.State && old.Detail == st.Detail && old.Build == st.Build && old.Error == st.Error {
-		return
-	}
 	now := time.Now()
 	st.CheckedAt = &now
 	r.Status[d.Alias] = st
 	m.records[id] = r
+	// checked_at advances on every check, so a stuck order shows as a
+	// stale time; only a visible change rewrites the store.
+	if !event && old.State == st.State && old.Detail == st.Detail && old.Build == st.Build && old.Error == st.Error {
+		return
+	}
 	_ = m.saveLocked()
+}
+
+// markChecked advances checked_at for a check that left the status as it was.
+func (m *Manager) markChecked(id string, d DeviceRef) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if r, ok := m.records[id]; ok {
+		if st, ok := r.Status[d.Alias]; ok {
+			now := time.Now()
+			st.CheckedAt = &now
+			r.Status[d.Alias] = st
+		}
+	}
 }
 
 func truncate(s string) string {

@@ -122,7 +122,11 @@ func (h *Handler) installBlocker(ctx context.Context, alias, platform, id string
 // does nothing useful while the device is locked, so it happens only when
 // the screen is on, unlocked and not showing another app. On a platform
 // that cannot say what is in front (iOS) it never opens one.
-func (h *Handler) launchBlocker(ctx context.Context, alias, bundle string) string {
+//
+// A relaunch is the app coming back after an install replaced it in front
+// of someone: it needs the screen on and unlocked and no other app known
+// to be in front, but not the foreground knowledge iOS lacks.
+func (h *Handler) launchBlocker(ctx context.Context, alias, bundle string, relaunch bool) string {
 	h.mu.Lock()
 	adapter, _, resolved, err := h.resolveAdapter(alias)
 	h.mu.Unlock()
@@ -135,10 +139,33 @@ func (h *Handler) launchBlocker(ctx context.Context, alias, bundle string) strin
 		return "cannot tell what is on the screen: " + err.Error()
 	case !act.InUse():
 		return "the device is locked or its screen is off; open the app when you pick it up"
-	case !act.ForegroundKnown:
+	case !act.ForegroundKnown && !relaunch:
 		return "cannot tell what is on the screen"
 	case act.Foreground != "" && act.Foreground != bundle:
 		return "the owner is in " + act.Foreground
 	}
 	return ""
+}
+
+// wasInFront says whether the app is, as far as the device says, in front
+// of someone right now: the screen is on and unlocked and the app is the
+// foreground app. Where the platform cannot name the foreground app (iOS)
+// an unlocked device counts as having it in front, since a relaunch there
+// costs a restart the owner has accepted and a missed one strands them on
+// the home screen.
+func (h *Handler) wasInFront(ctx context.Context, alias, bundle string) bool {
+	h.mu.Lock()
+	adapter, _, resolved, err := h.resolveAdapter(alias)
+	h.mu.Unlock()
+	if err != nil {
+		return false
+	}
+	act, err := h.activityOf(ctx, adapter, resolved)
+	switch {
+	case err != nil, !act.InUse():
+		return false
+	case act.ForegroundKnown:
+		return act.Foreground == bundle
+	}
+	return true
 }

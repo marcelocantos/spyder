@@ -71,10 +71,28 @@ to queue an action per build, and the owner never has to plug in twice.
 When it installs: --when idle (the default) waits for the owner to be
 away. Nobody but spyder holds a lease on the device; the screen is off or
 locked, or on with no touch for 2 minutes; and the app is not open on
-screen. --when usable installs as soon as the device is usable. After an
-install the app is opened only if the screen is on, unlocked and not
-showing another app (never on iOS, which cannot say what is in front).
-The same --when idle works on 'pending add'.
+screen. --when usable installs as soon as the device is usable, even with
+the app open in front of the owner. After an install the app is opened
+only if the screen is on, unlocked and not showing another app (never on
+iOS, which cannot say what is in front). The same --when idle works on
+'pending add'. On Android a locked screen never blocks an order (adb
+installs behind the lock screen, and a locked phone is an owner who is
+away); an iOS device must be unlocked.
+
+A deferred order is re-checked every 30 s while the device is connected,
+and at once when a lease on it ends. 'order list' shows checked_at per
+device; it advances on every check, so a stale time means something is
+stuck.
+
+Forced upgrades (the owner does not mind the app restarting):
+  --when usable --relaunch true   after an install that replaced the app
+      while it was in front, open it again so the owner lands back in it.
+      (iOS cannot say what is in front: an unlocked device counts as in front.)
+  --warn-action com.example.app.ACTION_UPDATE_IMMINENT [--warn-seconds 1.5]
+      before installing over a running app, broadcast that action to the
+      app's own package (am broadcast -a ACTION -p BUNDLE) and wait, so the
+      app can save state or beep first. Android only; iOS has no way to
+      signal an app before an install, so nothing is sent there.
 
 Devices are named explicitly, once each: an order never matches devices by
 platform or pattern, and a device not on the list is never touched. One

@@ -33,6 +33,10 @@ func (h *Handler) SetNotifications(m *notify.Manager) {
 	if h.reservations != nil {
 		h.reservations.SetOnChange(func(kind string, r reservations.Reservation) {
 			h.publishNotification(notify.Event{Event: "reservation." + kind, Device: r.Device, Data: map[string]string{"owner": r.Owner}})
+			// A lease ending can satisfy a deferred standing order now.
+			if h.standing != nil && (kind == "released" || kind == "expired") {
+				go h.standing.Recheck()
+			}
 		})
 	}
 	if h.health != nil {

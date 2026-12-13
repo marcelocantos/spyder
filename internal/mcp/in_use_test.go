@@ -204,8 +204,38 @@ func TestLaunchBlocker(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			h, ad := newInUseHandler(t)
 			ad.set(c.act, c.err)
-			if got := h.launchBlocker(context.Background(), "Fold", appName); (got != "") != c.block {
+			if got := h.launchBlocker(context.Background(), "Fold", appName, false); (got != "") != c.block {
 				t.Fatalf("launchBlocker = %q, want block=%v", got, c.block)
+			}
+		})
+	}
+}
+
+// A relaunch is the app coming back after it was replaced in front of
+// someone: it needs the screen on and unlocked and no other app in
+// front, but does not need the foreground app to be knowable.
+func TestRelaunchBlockerAndWasInFront(t *testing.T) {
+	ios := device.Activity{ScreenOn: true, Unlocked: true}
+	for _, c := range []struct {
+		name       string
+		act        device.Activity
+		block      bool
+		wasInFront bool
+	}{
+		{"app in front", withForeground(awake, appName), false, true},
+		{"launcher after the install killed the app", awake, false, false},
+		{"another app in front", withForeground(awake, "com.other"), true, false},
+		{"locked", asleep, true, false},
+		{"foreground unknown (iOS), unlocked", ios, false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, ad := newInUseHandler(t)
+			ad.set(c.act, nil)
+			if got := h.launchBlocker(context.Background(), "Fold", appName, true); (got != "") != c.block {
+				t.Fatalf("relaunch blocker = %q, want block=%v", got, c.block)
+			}
+			if got := h.wasInFront(context.Background(), "Fold", appName); got != c.wasInFront {
+				t.Fatalf("wasInFront = %v, want %v", got, c.wasInFront)
 			}
 		})
 	}
