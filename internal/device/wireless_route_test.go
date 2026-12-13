@@ -403,3 +403,46 @@ func TestWirelessCleanupAfterSuccessfulInstallIsNotInstallFailure(t *testing.T) 
 		t.Fatalf("lost installation outcome: %v", err)
 	}
 }
+
+func TestWirelessInstalledAPKProof(t *testing.T) {
+	l := newWirelessLab(t)
+	l.enroll()
+	ctx := wirelessCtx(t)
+	const pkg = "com.example.app"
+	l.write("pm", `#!/bin/sh
+case "$1" in
+    list) echo "package:com.example.app";;
+    path) cat "$LAB/dev/$DEV/paths";;
+esac
+`, 0700)
+	l.write("dumpsys", `#!/bin/sh
+echo 'Package [other.app]'
+echo '    versionCode=99'
+echo 'Package [com.example.app]'
+echo '    versionCode=7'
+echo '    versionName=release candidate'
+`, 0700)
+	l.write("dev/PHONE/base.apk", "abc", 0600)
+	base := "package:" + filepath.Join(l.dir, "dev/PHONE/base.apk") + "\n"
+	l.write("dev/PHONE/paths", base, 0600)
+	st, err := AndroidAPKState(ctx, "PHONE", pkg)
+	if err != nil || st.VersionCode != "7" || st.VersionName != "release candidate" || st.APKSHA256 != "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" {
+		t.Fatalf("guarded APK read: %+v %v", st, err)
+	}
+	l.write("dev/PHONE/paths", base+"package:/split.apk\n", 0600)
+	if st, err := AndroidAPKState(ctx, "PHONE", pkg); err != nil || !st.Present || st.APKSHA256 != "" {
+		t.Fatalf("split: %+v %v", st, err)
+	}
+	for _, line := range strings.Split(l.read("adb.log"), "\n") {
+		if strings.Contains(line, "pm path") && (!strings.HasPrefix(line, "-t 7 shell ") || !strings.Contains(line, adbserver.IdentityMismatch)) {
+			t.Fatalf("unguarded read: %s", line)
+		}
+	}
+	if allowedProbe([]string{"shell", androidAPKScript(pkg) + "; echo extra"}) {
+		t.Fatal("accepted an extended script")
+	}
+	l.write("t7", "OTHER", 0600)
+	if _, err := AndroidAPKState(ctx, "PHONE", pkg); err == nil {
+		t.Fatal("accepted a recycled transport")
+	}
+}

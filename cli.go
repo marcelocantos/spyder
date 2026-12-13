@@ -67,6 +67,7 @@ func init() {
 		{"dev-policy", "spyder dev-policy <show|set FILE|clear> [--bundle-id ID] [--as OWNER]", runDevPolicy},
 		{"launch-app", "spyder launch-app <device> <bundle-id> [--as OWNER]", runLaunchApp},
 		{"terminate-app", "spyder terminate-app <device> <bundle-id> [--as OWNER]", runTerminateApp},
+		{"installed-version", "spyder installed-version <device> <bundle-id> [--json]", runInstalledVersion},
 		{"is-running", "spyder is-running <device> <bundle-id> [--json]", runIsRunning},
 		{"install", "spyder install (<device>|--all-physical) <path> [part...] [--as OWNER]  (an APK takes its OBB files along)", runInstall},
 		{"uninstall", "spyder uninstall <device> <bundle-id> [--as OWNER]", runUninstall},
@@ -919,6 +920,13 @@ func runLaunchApp(args []string) {
 		a["owner"] = deriveOwner("")
 	}
 	dispatchAndExit(ctx, "launch_app", a, false, !verbose(pf))
+}
+
+func runInstalledVersion(args []string) {
+	pf, ctx, cancel := setupCommand("installed-version", args, nil, []string{"--json"}, clitimeout.DefaultRead)
+	defer cancel()
+	requirePositional("installed-version", pf, 2)
+	dispatchAndExit(ctx, "installed_version", map[string]any{"device": pf.positional[0], "bundle_id": pf.positional[1]}, true, false)
 }
 
 func runIsRunning(args []string) {

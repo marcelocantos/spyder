@@ -1419,3 +1419,78 @@ func TestWaitingDeviceSaysWhyWiFiCannotBeUsed(t *testing.T) {
 	w.set(func() { w.connected["FOLD"], w.usable["FOLD"] = true, true })
 	eventually(t, "install once connected", func() bool { return w.count() == 1 })
 }
+
+func TestFailureHoldAllowsProofButNeverAnInstall(t *testing.T) {
+	for _, kind := range []string{"unknown", "exact", "newer", "removed", "cancelled", "save failed"} {
+		t.Run(kind, func(t *testing.T) {
+			w := newWorld()
+			w.failNext = true
+			args := w.args(filepath.Join(t.TempDir(), "orders.json"))
+			commits := 0
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var m *Manager
+			args.Match = func(_ context.Context, d DeviceRef, b Build, st *Installed) (func() error, error) {
+				switch kind {
+				case "unknown":
+					return nil, nil
+				case "removed":
+					if _, err := m.Remove(m.List()[0].ID); err != nil {
+						t.Fatal(err)
+					}
+				case "cancelled":
+					cancel()
+				}
+				return func() error {
+					if kind == "save failed" {
+						return errors.New("disk full")
+					}
+					commits++
+					return nil
+				}, nil
+			}
+			var err error
+			m, err = Open(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			o, err := m.Add(order(fold))
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.checkOrder(ctx, o, fold, 1)
+			if m.List()[0].Status[fold.Alias].State != StateFailed {
+				t.Fatal("expected install failure")
+			}
+			version := "1"
+			if kind == "newer" {
+				version = "2"
+			}
+			w.installed[fold.ID] = Installed{Present: true, VersionCode: version, UpdatedAt: t0.Add(time.Minute)}
+			w.sounding = "dictation"
+			m.checkOrder(ctx, o, fold, 1)
+			if len(w.reports) != 1 || len(w.installs) != 0 || (commits == 1) != (kind == "exact") {
+				t.Fatalf("reports=%v installs=%v commits=%d", w.reports, w.installs, commits)
+			}
+			reopened, err := Open(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind == "removed" {
+				if len(reopened.List()) != 0 {
+					t.Fatal("removed order came back")
+				}
+				return
+			}
+			st := reopened.List()[0].Status[fold.Alias]
+			_, failed := reopened.records[o.ID].Failures[fold.ID]
+			if kind == "exact" || kind == "newer" {
+				if failed || st.State != StateUpToDate || st.Installs != 0 || st.InstalledAt != nil || st.Observed == nil || st.Observed.VersionCode != version {
+					t.Fatalf("still failed=%v status=%+v", failed, st)
+				}
+			} else if !failed || st.State != StateFailed {
+				t.Fatalf("unproved recovery: %+v", st)
+			}
+		})
+	}
+}

@@ -2525,6 +2525,7 @@ spyder devices --platform ios --json
 spyder screenshot iPad --output /tmp/ipad.png
 spyder reserve iPad --ttl 600 --note "UI sweep"
 spyder list-apps iPad --json
+spyder installed-version Fold com.example.app  # live version, APK SHA-256 when available, separate install record
 spyder is-running iPad com.example.app   # exit 0 / 20 / 22
 spyder release iPad
 spyder runs list

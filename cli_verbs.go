@@ -359,6 +359,8 @@ func runHelp(args []string) {
 // flag, beyond its own flags and positionals (passthrough below).
 // TestCLIVerbMapMatchesSource checks this table against the code.
 var cliVerbOf = map[string]string{
+	"installed-version": "installed_version",
+
 	"app-perf-get":    "app_perf_get",
 	"baseline":        "baseline_update",
 	"battery-history": "battery_history",

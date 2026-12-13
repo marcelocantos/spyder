@@ -15,12 +15,16 @@ import (
 type PackageState struct {
 	Present     bool
 	VersionCode string
+	VersionName string
+	APKSHA256   string // only for one intact APK, never a split install
 	// UpdatedAt is when the device last installed or updated the app.
 	UpdatedAt time.Time
 }
 
 var (
 	packageVersionCode = regexp.MustCompile(`(?m)^\s*versionCode=(\d+)`)
+	packageVersionName = regexp.MustCompile(`(?m)^\s*versionName=([^\r\n]+)`)
+	packageDigest      = regexp.MustCompile(`(?m)^apk=([0-9a-f]{64})  -\r?$`)
 	packageUpdated     = regexp.MustCompile(`(?m)^\s*lastUpdateTime=(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)`)
 	packageDeviceTZ    = regexp.MustCompile(`(?m)^tz=([+-]\d{4})$`)
 )
@@ -30,14 +34,34 @@ var (
 // it. The device prints that time in its own zone, so the zone is read
 // with it.
 func AndroidPackageState(ctx context.Context, id, bundleID string) (PackageState, error) {
-	if strings.ContainsAny(bundleID, " '\"`$;&|\\\n") || bundleID == "" {
+	return androidPackageState(ctx, id, bundleID, false)
+}
+
+// AndroidAPKState also hashes the one installed APK, if readable. Hashing
+// can be expensive, so ordinary order checks use AndroidPackageState.
+func AndroidAPKState(ctx context.Context, id, bundleID string) (PackageState, error) {
+	return androidPackageState(ctx, id, bundleID, true)
+}
+
+func androidPackageState(ctx context.Context, id, bundleID string, digest bool) (PackageState, error) {
+	if !validPackageName(bundleID) {
 		return PackageState{}, fmt.Errorf("invalid bundle id %q", bundleID)
 	}
-	out, stderr, err := adbProbe(ctx, "-s", id, "shell", androidPackageScript(bundleID))
+	script := androidPackageScript(bundleID)
+	if digest {
+		script = androidAPKScript(bundleID)
+	}
+	out, stderr, err := adbProbe(ctx, "-s", id, "shell", script)
 	if err != nil {
 		return PackageState{}, fmt.Errorf("adb: %w: %s", err, truncate(string(stderr), 160))
 	}
-	return parseAndroidPackageState(string(out), bundleID)
+	st, err := parseAndroidPackageState(string(out), bundleID)
+	if err == nil && digest && st.Present {
+		if m := packageDigest.FindAllStringSubmatch(string(out), -1); len(m) == 1 {
+			st.APKSHA256 = m[0][1]
+		}
+	}
+	return st, err
 }
 
 // androidPackageScript asks the package manager whether the package is
@@ -48,8 +72,18 @@ func AndroidPackageState(ctx context.Context, id, bundleID string) (PackageState
 func androidPackageScript(bundleID string) string {
 	return `echo "tz=$(date +%z)"; ` +
 		`if list=$(pm list packages ` + bundleID + ` 2>/dev/null); then echo "pm=ok"; echo "$list"; else echo "pm=fail"; fi; ` +
-		`dumpsys package ` + bundleID + ` | grep -E "^ *(Package \[|versionCode=|lastUpdateTime=)"; ` +
+		`dumpsys package ` + bundleID + ` | grep -E "^ *(Package \[|versionCode=|versionName=|lastUpdateTime=)"; ` +
 		`echo "probe=done"`
+}
+
+// Bracket both metadata and hash with the package manager's path. A
+// replacement during the read invalidates the observation. A split
+// install has several lines and cannot be proved by hashing base.apk.
+func androidAPKScript(pkg string) string {
+	return `before=$(pm path ` + pkg + ` 2>/dev/null); ` + androidPackageScript(pkg) +
+		`; sum=""; case "$before" in package:/*.apk) if [ "$(echo "$before" | wc -l)" -eq 1 ]; then ` +
+		`sum=$(sha256sum < "${before#package:}" 2>/dev/null) || sum=""; fi;; esac; ` +
+		`[ "$before" = "$(pm path ` + pkg + ` 2>/dev/null)" ] || exit 1; echo "apk=$sum"`
 }
 
 // parseAndroidPackageState reads androidPackageScript's output. It says
@@ -68,10 +102,16 @@ func parseAndroidPackageState(out, bundleID string) (PackageState, error) {
 	if !lines["package:"+bundleID] {
 		return PackageState{}, nil
 	}
-	if !strings.Contains(out, "Package ["+bundleID+"]") {
+	tz := packageDeviceTZ.FindStringSubmatch(out)
+	_, out, found := strings.Cut(out, "Package ["+bundleID+"]")
+	if !found {
 		return PackageState{}, fmt.Errorf("%s is installed but the device did not describe it", bundleID)
 	}
+	out, _, _ = strings.Cut(out, "Package [")
 	st := PackageState{Present: true}
+	if m := packageVersionName.FindStringSubmatch(out); m != nil {
+		st.VersionName = strings.TrimSpace(m[1])
+	}
 	if m := packageVersionCode.FindStringSubmatch(out); m != nil {
 		st.VersionCode = m[1]
 	}
@@ -80,7 +120,7 @@ func parseAndroidPackageState(out, bundleID string) (PackageState, error) {
 	}
 	if m := packageUpdated.FindStringSubmatch(out); m != nil {
 		zone := time.UTC
-		if z := packageDeviceTZ.FindStringSubmatch(out); z != nil {
+		if z := tz; z != nil {
 			if t, err := time.Parse("-0700", z[1]); err == nil {
 				_, off := t.Zone()
 				zone = time.FixedZone(z[1], off)
