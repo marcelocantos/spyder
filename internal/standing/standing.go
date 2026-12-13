@@ -289,6 +289,10 @@ type Args struct {
 	// Busy returns a reason when something else is about to install the
 	// app on the device (an active pending action), or "".
 	Busy func(d DeviceRef, bundleID string) string
+	// Sounding reports an owner app recording or playing on the device,
+	// or "". Every order waits on it, when=usable included: replacing such
+	// an app cuts off what the owner is saying or hearing. nil means none.
+	Sounding func(ctx context.Context, d DeviceRef, bundleID string) string
 	// Idle reports whether the owner is away from the device, and if not,
 	// why. Orders with when=idle wait on it; nil means always away.
 	Idle func(ctx context.Context, d DeviceRef, bundleID string) (ok bool, reason string, err error)
@@ -878,6 +882,11 @@ func (m *Manager) assess(ctx context.Context, o Order, d DeviceRef, build Build)
 	install, why := Decide(build, inst, lp)
 	if !install {
 		return "", &Skip{State: StateUpToDate, Reason: why}
+	}
+	if m.args.Sounding != nil {
+		if sound := m.args.Sounding(ctx, d, o.BundleID); sound != "" {
+			return "", Deferred("waiting until the owner stops talking or listening (" + sound + "); " + why)
+		}
 	}
 	if o.When != WhenUsable && m.args.Idle != nil {
 		ok, reason, err := m.args.Idle(ctx, d, o.BundleID)

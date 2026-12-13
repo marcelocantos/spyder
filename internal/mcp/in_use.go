@@ -82,6 +82,49 @@ func (h *Handler) appInUse(ctx context.Context, adapter device.Adapter, id, bund
 	return ""
 }
 
+// audioBlocker says which owner app is recording or playing on the
+// device, or "": the order's own apps (bundles) and every app a standing
+// order keeps on that device, which is how spyder knows the owner's apps.
+// Replacing one cuts off a dictation or a reply being heard, and the owner
+// may be doing that with the screen off (an install killed a dictation on
+// the Fold, 2026-12-13). A device that cannot say (iOS) is not held; one
+// whose answer fails holds the install, which the next check retries.
+func (h *Handler) audioBlocker(ctx context.Context, t deviceTarget, bundles []string) string {
+	adapter, err := h.adapterFor(t)
+	if err != nil {
+		return ""
+	}
+	p, ok := adapter.(device.AudioProber)
+	if !ok {
+		return ""
+	}
+	owner := map[string]bool{}
+	for _, b := range bundles {
+		owner[b] = true
+	}
+	if h.standing != nil {
+		for _, o := range h.standing.List() {
+			for _, d := range o.Devices {
+				if d.ID == t.ID {
+					owner[o.BundleID] = true
+				}
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, activityTimeout)
+	defer cancel()
+	uses, err := p.AudioInUse(ctx, t.ID)
+	if err != nil {
+		return "cannot tell whether an owner app is recording or playing: " + err.Error()
+	}
+	for _, u := range uses {
+		if owner[u.Package] {
+			return u.Package + " is " + u.Kind + " audio (the owner may be talking or listening)"
+		}
+	}
+	return ""
+}
+
 // deviceTarget is the hardware an action is pinned to: the platform and
 // the id its adapter takes. Alias is how people name it and is used only
 // in messages; nothing is ever resolved from it once a target exists.
@@ -130,6 +173,10 @@ func (h *Handler) installBlocker(ctx context.Context, t deviceTarget, bundles []
 	adapter, err := h.adapterFor(t)
 	if err != nil {
 		return "", err
+	}
+	// Before the screen: a dictation goes on with the screen off.
+	if why := h.audioBlocker(ctx, t, bundles); why != "" {
+		return why, nil
 	}
 	act, err := h.activityOf(ctx, adapter, t.ID)
 	if err != nil {

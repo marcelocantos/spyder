@@ -80,6 +80,7 @@ type world struct {
 	installs  []string // device ids, one per install
 	failNext  bool
 	inUse     string // why the owner is not away; "" when away
+	sounding  string // an owner app recording or playing; "" when none
 	reports   []Report
 	probes    map[string]int
 	// atGate runs inside Install, where the real one holds the device's
@@ -152,6 +153,11 @@ func (w *world) args(path string) *Args {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			return w.inUse == "", w.inUse, nil
+		},
+		Sounding: func(context.Context, DeviceRef, string) string {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			return w.sounding
 		},
 		Install: func(ctx context.Context, _ Order, d DeviceRef, b Build, confirm Confirm) (string, error) {
 			w.mu.Lock()
@@ -454,6 +460,37 @@ func TestWhenUsableInstallsUnderTheOwnersHands(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "install", func() bool { return w.count() == 1 })
+}
+
+// An owner app recording (a dictation, screen off) or playing (a reply
+// being heard) holds every install, when=usable included, and the install
+// goes ahead once it stops (an install killed a dictation, 2026-12-13).
+func TestNoInstallWhileAnOwnerAppIsRecording(t *testing.T) {
+	for _, when := range []string{WhenIdle, WhenUsable} {
+		t.Run(when, func(t *testing.T) {
+			w := newWorld()
+			// The screen is off: by the screen alone the owner is away.
+			w.set(func() {
+				w.connected["FOLD"], w.usable["FOLD"] = true, true
+				w.sounding = "com.canticode.jevons is recording audio"
+			})
+			m, _ := start(t, w)
+			r := order(fold)
+			r.When = when
+			if _, err := m.Add(r); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(120 * time.Millisecond)
+			if w.count() != 0 {
+				t.Fatal("installed over a dictation")
+			}
+			if st := m.List()[0].Status["Fold"]; st.State != StateDeferred || !strings.Contains(st.Detail, "recording") {
+				t.Fatalf("status = %+v", st)
+			}
+			w.set(func() { w.sounding = "" }) // the dictation ends
+			eventually(t, "install once it stops", func() bool { return w.count() == 1 })
+		})
+	}
 }
 
 // A deferred order must keep being checked, and say so: checked_at is how

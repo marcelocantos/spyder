@@ -1,0 +1,199 @@
+# Stream activity
+## PlaybackActivityMonitor
+  playback listeners:
+ PlayMonitorClient:S uid:1000 pid:1718
+ PlayMonitorClient:S uid:1000 pid:1718
+ PlayMonitorClient:S uid:1000 pid:1718
+ PlayMonitorClient:S uid:10061 pid:3089
+ PlayMonitorClient:S uid:1002 pid:3160
+ PlayMonitorClient:S uid:1000 pid:5592
+ PlayMonitorClient:S uid:10282 pid:28328
+
+
+
+  players:
+  AudioPlaybackConfiguration piid:151 deviceIds:[] type:android.media.SoundPool u/pid:1000/1718 state:idle attr:AudioAttributes: usage=USAGE_VOICE_COMMUNICATION content=CONTENT_TYPE_SPEECH flags=0x800(FLAG_MUTE_HAPTIC)  tags=stv_call_connection bundle=null sessionId:0 mutedState:none  FormatInfo{isSpatialized=false, channelMask=0x0, sampleRate=0}
+  AudioPlaybackConfiguration piid:159 deviceIds:[] type:android.media.SoundPool u/pid:1000/1718 state:idle attr:AudioAttributes: usage=USAGE_ASSISTANCE_SONIFICATION content=CONTENT_TYPE_SONIFICATION flags=0x800(FLAG_MUTE_HAPTIC)  tags= bundle=null sessionId:0 mutedState:none  FormatInfo{isSpatialized=false, channelMask=0x0, sampleRate=0}
+  AudioPlaybackConfiguration piid:167 deviceIds:[] type:android.media.SoundPool u/pid:1000/1718 state:idle attr:AudioAttributes: usage=USAGE_ASSISTANCE_SONIFICATION content=CONTENT_TYPE_SONIFICATION flags=0x801(FLAG_AUDIBILITY_ENFORCED+FLAG_MUTE_HAPTIC)  tags=VIRTUAL_VIB_SOUND bundle=null sessionId:0 mutedState:none  FormatInfo{isSpatialized=false, channelMask=0x0, sampleRate=0}
+  AudioPlaybackConfiguration piid:175 deviceIds:[] type:android.media.SoundPool u/pid:10061/3089 state:idle attr:AudioAttributes: usage=USAGE_ASSISTANCE_SONIFICATION content=CONTENT_TYPE_SONIFICATION flags=0x800(FLAG_MUTE_HAPTIC)  tags= bundle=null sessionId:0 mutedState:none  FormatInfo{isSpatialized=false, channelMask=0x0, sampleRate=0}
+  AudioPlaybackConfiguration piid:183 deviceIds:[] type:android.media.SoundPool u/pid:10061/3089 state:idle attr:AudioAttributes: usage=USAGE_ASSISTANCE_SONIFICATION content=CONTENT_TYPE_SONIFICATION flags=0x800(FLAG_MUTE_HAPTIC)  tags= bundle=null sessionId:0 mutedState:none  FormatInfo{isSpatialized=false, channelMask=0x0, sampleRate=0}
+  AudioPlaybackConfiguration piid:191 deviceIds:[] type:android.media.SoundPool u/pid:1002/3160 state:idle attr:AudioAttributes: usage=USAGE_VOICE_COMMUNICATION content=CONTENT_TYPE_SPEECH flags=0x800(FLAG_MUTE_HAPTIC)  tags= bundle=null sessionId:0 mutedState:none  FormatInfo{isSpatialized=false, channelMask=0x0, sampleRate=0}
+  AudioPlaybackConfiguration piid:223 deviceIds:[] type:android.media.SoundPool u/pid:10224/6284 state:idle attr:AudioAttributes: usage=USAGE_ASSISTANCE_SONIFICATION content=CONTENT_TYPE_SONIFICATION flags=0x800(FLAG_MUTE_HAPTIC)  tags=stv_keyboard bundle=null sessionId:0 mutedState:none  FormatInfo{isSpatialized=false, channelMask=0x0, sampleRate=0}
+  AudioPlaybackConfiguration piid:231 deviceIds:[] type:android.media.SoundPool u/pid:10224/6284 state:idle attr:AudioAttributes: usage=USAGE_ASSISTANCE_ACCESSIBILITY content=CONTENT_TYPE_SONIFICATION flags=0x800(FLAG_MUTE_HAPTIC)  tags=stv_keyboard bundle=null sessionId:0 mutedState:none  FormatInfo{isSpatialized=false, channelMask=0x0, sampleRate=0}
+  AudioPlaybackConfiguration piid:2383 deviceIds:[] type:android.media.SoundPool u/pid:10282/28328 state:idle attr:AudioAttributes: usage=USAGE_NOTIFICATION_EVENT content=CONTENT_TYPE_SONIFICATION flags=0x800(FLAG_MUTE_HAPTIC)  tags= bundle=null sessionId:0 mutedState:none  FormatInfo{isSpatialized=false, channelMask=0x0, sampleRate=0}
+
+  ducked players piids:
+
+  faded out players piids:
+
+  muted player piids due to call/ring:
+
+  banned uids:
+
+
+  muted players (piids) awaiting device connection:
+
+
+
+### Playback activity
+12-13 14:43:32:532 new player piid:2703 uid/pid:10394/6788 package:com.minicades.stockcars type:AAudio attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_UNKNOWN source=DEFAULT flags=0x0 tags= bundle=null session:3073
+12-13 14:43:32:532 port updated portId:[474] mapped to player piid:2703
+12-13 14:43:32:537 player piid:2703 event:muted updated source:none 
+12-13 14:43:32:538 player piid:2703 event:device updated deviceIds:[3]
+12-13 14:43:32:538 player piid:2703 format update:FormatInfo{isSpatialized=false, channelMask=0x3, sampleRate=24000}
+12-13 14:43:32:538 player piid:2703 event:started
+12-13 14:48:14:005 releasing player piid:2703, uid:0
+12-13 14:48:17:237 new player piid:2711 uid/pid:10394/15613 package:com.minicades.stockcars type:AAudio attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_UNKNOWN source=DEFAULT flags=0x0 tags= bundle=null session:3081
+12-13 14:48:17:237 port updated portId:[475] mapped to player piid:2711
+12-13 14:48:17:243 player piid:2711 event:muted updated source:none 
+12-13 14:48:17:244 player piid:2711 event:device updated deviceIds:[3]
+12-13 14:48:17:244 player piid:2711 format update:FormatInfo{isSpatialized=false, channelMask=0x3, sampleRate=24000}
+12-13 14:48:17:245 player piid:2711 event:started
+12-13 14:48:40:948 player piid:2711 event:stopped
+12-13 14:48:43:603 player piid:2711 event:muted updated source:none 
+12-13 14:48:43:603 player piid:2711 format update:FormatInfo{isSpatialized=false, channelMask=0x3, sampleRate=24000}
+12-13 14:48:43:603 player piid:2711 event:device updated deviceIds:[3]
+12-13 14:48:43:603 player piid:2711 event:started
+12-13 14:48:48:347 new player piid:2719 uid/pid:10394/15613 package:com.minicades.stockcars type:AAudio attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_UNKNOWN source=DEFAULT flags=0x0 tags= bundle=null session:-1
+12-13 14:48:48:350 port updated portId:[476] mapped to player piid:2719
+12-13 14:48:48:360 player piid:2719 event:muted updated source:none 
+12-13 14:48:48:361 player piid:2719 format update:FormatInfo{isSpatialized=false, channelMask=0x3, sampleRate=44100}
+12-13 14:48:48:365 player piid:2719 event:device updated deviceIds:[3]
+12-13 14:48:48:366 player piid:2719 event:started
+12-13 14:48:48:781 player piid:2719 event:stopped
+12-13 14:48:51:659 player piid:2719 event:muted updated source:none 
+12-13 14:48:51:664 player piid:2719 event:device updated deviceIds:[3]
+12-13 14:48:51:664 player piid:2719 event:started
+12-13 14:48:51:668 player piid:2719 format update:FormatInfo{isSpatialized=false, channelMask=0x3, sampleRate=44100}
+12-13 14:48:51:850 player piid:2719 event:stopped
+12-13 14:48:56:858 releasing player piid:2719, uid:10394
+12-13 14:50:29:263 player piid:2711 event:stopped
+12-13 14:50:31:691 player piid:2711 event:muted updated source:none 
+12-13 14:50:31:691 player piid:2711 format update:FormatInfo{isSpatialized=false, channelMask=0x3, sampleRate=24000}
+12-13 14:50:31:692 player piid:2711 event:device updated deviceIds:[3]
+12-13 14:50:31:692 player piid:2711 event:started
+12-13 14:52:07:231 player piid:2711 event:stopped
+12-13 14:52:09:617 player piid:2711 event:muted updated source:none 
+12-13 14:52:09:617 player piid:2711 format update:FormatInfo{isSpatialized=false, channelMask=0x3, sampleRate=24000}
+12-13 14:52:09:618 player piid:2711 event:device updated deviceIds:[3]
+12-13 14:52:09:618 player piid:2711 event:started
+12-13 14:53:38:075 releasing player piid:2711, uid:0
+12-13 14:53:41:640 new player piid:2727 uid/pid:10394/24947 package:com.minicades.stockcars type:AAudio attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_UNKNOWN source=DEFAULT flags=0x0 tags= bundle=null session:3097
+12-13 14:53:41:641 port updated portId:[477] mapped to player piid:2727
+12-13 14:53:41:646 player piid:2727 event:muted updated source:none 
+12-13 14:53:41:648 player piid:2727 event:device updated deviceIds:[3]
+12-13 14:53:41:648 player piid:2727 event:started
+12-13 14:53:41:649 player piid:2727 format update:FormatInfo{isSpatialized=false, channelMask=0x3, sampleRate=24000}
+12-13 14:54:01:475 releasing player piid:2727, uid:0
+12-13 14:54:03:396 new player piid:2735 uid/pid:10394/25830 package:com.minicades.stockcars type:AAudio attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_UNKNOWN source=DEFAULT flags=0x0 tags= bundle=null session:3105
+12-13 14:54:03:397 port updated portId:[478] mapped to player piid:2735
+12-13 14:54:03:402 player piid:2735 event:muted updated source:none 
+12-13 14:54:03:402 player piid:2735 format update:FormatInfo{isSpatialized=false, channelMask=0x3, sampleRate=24000}
+12-13 14:54:03:403 player piid:2735 event:device updated deviceIds:[3]
+12-13 14:54:03:403 player piid:2735 event:started
+12-13 14:54:21:817 releasing player piid:2735, uid:0
+12-13 14:54:40:229 new player piid:2743 uid/pid:10066/26846 package:com.squz.yourworld type:AAudio attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_UNKNOWN source=DEFAULT flags=0x0 tags= bundle=null session:-1
+12-13 14:54:40:272 player piid:2743 event:device updated deviceIds:[3]
+12-13 14:54:40:273 player piid:2743 event:started
+12-13 14:54:40:273 port updated portId:[481] mapped to player piid:2743
+12-13 14:55:08:041 releasing player piid:2743, uid:0
+12-13 15:15:31:562 new player piid:2751 uid/pid:10061/3089 package:com.android.systemui type:android.media.MediaPlayer attr:AudioAttributes: usage=USAGE_UNKNOWN content=CONTENT_TYPE_UNKNOWN flags=0x800(FLAG_MUTE_HAPTIC)  tags= bundle=null session:3129
+12-13 15:15:31:563 player piid:2751 new AudioAttributes:AudioAttributes: usage=USAGE_NOTIFICATION content=CONTENT_TYPE_SONIFICATION flags=0x800(FLAG_MUTE_HAPTIC)  tags= bundle=null
+12-13 15:15:32:193 player piid:2751 event:started
+12-13 15:15:32:249 port updated portId:[483] mapped to player piid:2751
+12-13 15:15:32:257 player piid:2751 event:muted updated source:none 
+12-13 15:15:32:258 player piid:2751 format update:FormatInfo{isSpatialized=false, channelMask=0x20000003, sampleRate=48000}
+12-13 15:15:32:267 player piid:2751 event:device updated deviceIds:[3]
+12-13 15:15:34:032 player piid:2751 event:stopped
+12-13 15:15:34:034 releasing player piid:2751, uid:10061
+12-13 16:46:01:314 new player piid:2759 uid/pid:10061/3089 package:com.samsung.android.app.aodservice type:android.media.MediaPlayer attr:AudioAttributes: usage=USAGE_UNKNOWN content=CONTENT_TYPE_UNKNOWN flags=0x800(FLAG_MUTE_HAPTIC)  tags= bundle=null session:3177
+12-13 16:46:01:316 player piid:2759 new AudioAttributes:AudioAttributes: usage=USAGE_NOTIFICATION content=CONTENT_TYPE_SONIFICATION flags=0x800(FLAG_MUTE_HAPTIC)  tags= bundle=null
+12-13 16:46:01:941 player piid:2759 event:started
+12-13 16:46:02:188 port updated portId:[484] mapped to player piid:2759
+12-13 16:46:02:218 player piid:2759 event:muted updated source:none 
+12-13 16:46:02:222 player piid:2759 format update:FormatInfo{isSpatialized=false, channelMask=0x20000003, sampleRate=48000}
+12-13 16:46:02:231 player piid:2759 event:device updated deviceIds:[3]
+12-13 16:46:04:066 player piid:2759 event:stopped
+12-13 16:46:04:081 releasing player piid:2759, uid:10061
+12-13 17:08:25:473 player piid:175 event:started
+12-13 18:00:01:138 new player piid:2767 uid/pid:10061/3089 package:com.samsung.android.app.aodservice type:android.media.MediaPlayer attr:AudioAttributes: usage=USAGE_UNKNOWN content=CONTENT_TYPE_UNKNOWN flags=0x800(FLAG_MUTE_HAPTIC)  tags= bundle=null session:3209
+12-13 18:00:01:138 player piid:2767 new AudioAttributes:AudioAttributes: usage=USAGE_NOTIFICATION content=CONTENT_TYPE_SONIFICATION flags=0x800(FLAG_MUTE_HAPTIC)  tags= bundle=null
+12-13 18:00:01:697 player piid:2767 event:started
+12-13 18:00:01:746 port updated portId:[485] mapped to player piid:2767
+12-13 18:00:01:752 player piid:2767 event:muted updated source:none 
+12-13 18:00:01:752 player piid:2767 format update:FormatInfo{isSpatialized=false, channelMask=0x20000003, sampleRate=48000}
+12-13 18:00:01:762 player piid:2767 event:device updated deviceIds:[3]
+12-13 18:00:04:196 player piid:2767 event:stopped
+12-13 18:00:04:211 releasing player piid:2767, uid:10061
+12-13 18:06:08:304 player piid:175 event:started
+12-13 18:06:08:441 player piid:175 event:started
+12-13 18:12:58:570 new player piid:2775 uid/pid:10061/3089 package:com.samsung.android.app.aodservice type:android.media.MediaPlayer attr:AudioAttributes: usage=USAGE_UNKNOWN content=CONTENT_TYPE_UNKNOWN flags=0x800(FLAG_MUTE_HAPTIC)  tags= bundle=null session:3273
+12-13 18:12:58:570 player piid:2775 new AudioAttributes:AudioAttributes: usage=USAGE_NOTIFICATION content=CONTENT_TYPE_SONIFICATION flags=0x800(FLAG_MUTE_HAPTIC)  tags= bundle=null
+12-13 18:12:59:119 player piid:2775 event:started
+12-13 18:12:59:178 port updated portId:[488] mapped to player piid:2775
+12-13 18:12:59:183 player piid:2775 event:muted updated source:none 
+12-13 18:12:59:184 player piid:2775 format update:FormatInfo{isSpatialized=false, channelMask=0x20000003, sampleRate=48000}
+12-13 18:12:59:187 player piid:2775 event:device updated deviceIds:[3]
+12-13 18:13:00:983 player piid:2775 event:stopped
+12-13 18:13:01:001 releasing player piid:2775, uid:10061
+
+
+  allowed capture policies:
+## RecordActivityMonitor
+
+
+### Recording Activity
+12-13 10:03:14:624 rec release riid:1815 uid:10398 session:2089 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:04:40:094 rec update riid:1831 uid:10398 session:2121 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:04:53:128 rec stop riid:1831 uid:10398 session:2121 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:05:02:560 rec update riid:1855 uid:10398 session:2145 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:05:13:573 rec stop riid:1855 uid:10398 session:2145 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:05:17:848 rec update riid:1879 uid:10398 session:2169 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:05:25:852 rec stop riid:1879 uid:10398 session:2169 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:05:35:184 rec start riid:1903 uid:10398 session:2193 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:05:40:052 rec stop riid:1903 uid:10398 session:2193 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:05:47:719 rec start riid:1927 uid:10398 session:2217 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:05:58:129 rec stop riid:1927 uid:10398 session:2217 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:06:02:629 rec update riid:1951 uid:10398 session:2241 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:06:08:945 rec stop riid:1951 uid:10398 session:2241 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:06:11:370 rec update riid:1967 uid:10398 session:2257 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:06:19:683 rec stop riid:1967 uid:10398 session:2257 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:06:31:007 rec update riid:1991 uid:10398 session:2281 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:06:35:106 rec stop riid:1991 uid:10398 session:2281 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:06:47:376 rec start riid:2015 uid:10398 session:2305 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:06:52:038 rec stop riid:2015 uid:10398 session:2305 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:07:01:651 rec start riid:2039 uid:10398 session:2329 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:07:06:475 rec stop riid:2039 uid:10398 session:2329 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:07:09:764 rec update riid:2063 uid:10398 session:2353 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:07:13:913 rec stop riid:2063 uid:10398 session:2353 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:07:21:206 rec update riid:2087 uid:10398 session:2377 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:07:30:656 rec stop riid:2087 uid:10398 session:2377 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:07:31:527 rec update riid:2103 uid:10398 session:2393 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:07:34:605 rec stop riid:2103 uid:10398 session:2393 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:07:38:870 rec update riid:2119 uid:10398 session:2409 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:07:45:977 rec stop riid:2119 uid:10398 session:2409 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:08:01:223 rec update riid:2143 uid:10398 session:2433 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:08:08:335 rec stop riid:2143 uid:10398 session:2433 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:08:12:569 rec update riid:2167 uid:10398 session:2457 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:08:18:340 rec stop riid:2167 uid:10398 session:2457 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:08:27:799 rec update riid:2191 uid:10398 session:2481 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:08:32:673 rec stop riid:2191 uid:10398 session:2481 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:08:41:041 rec update riid:2215 uid:10398 session:2505 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:08:47:212 rec stop riid:2215 uid:10398 session:2505 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:08:51:473 rec start riid:2239 uid:10398 session:2529 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:08:57:091 rec stop riid:2239 uid:10398 session:2529 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:09:00:594 rec update riid:2263 uid:10398 session:2553 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:09:11:839 rec stop riid:2263 uid:10398 session:2553 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:09:12:885 rec update riid:2279 uid:10398 session:2569 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:09:18:912 rec stop riid:2279 uid:10398 session:2569 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:09:23:094 rec update riid:2303 uid:10398 session:2593 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:09:35:201 rec stop riid:2303 uid:10398 session:2593 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:09:48:497 rec start riid:2327 uid:10398 session:2617 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:09:54:955 rec stop riid:2327 uid:10398 session:2617 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:09:59:666 rec update riid:2351 uid:10398 session:2641 src:VOICE_RECOGNITION not silenced pack:com.canticode.orthograph
+12-13 10:10:01:115 rec update riid:2351 uid:10398 session:2641 src:VOICE_RECOGNITION silenced pack:com.canticode.orthograph
+12-13 10:10:01:144 rec release riid:2351 uid:10398 session:2641 src:VOICE_RECOGNITION silenced pack:com.canticode.orthograph
+
+  mHardeningOverride=0
+## Hardening enforcement
+12-12 12:54:03:114 AudioHardening background playback would be muted for com.minicades.stockcars (10394), level: partial, reason: 6, usage: USAGE_MEDIA

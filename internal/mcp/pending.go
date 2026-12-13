@@ -430,9 +430,23 @@ func (r *actionRun) ownerAway(ctx context.Context) string {
 // mayReplace is the owner-presence policy of anything that replaces the
 // app or tells it that it is about to be replaced: the standing order's
 // own re-check, or for an idle action that the owner is still away.
+//
+// In every mode an owner app recording or playing holds the replacement
+// (audioBlocker): a when=usable install killed a dictation on the Fold
+// (2026-12-13). A standing order asks it in its own Confirm.
 func (r *actionRun) mayReplace(ctx context.Context) error {
 	if r.args.Confirm != nil {
 		return r.args.Confirm(ctx)
+	}
+	var bundles []string
+	if r.bundle != "" {
+		bundles = append(bundles, r.bundle)
+	}
+	if why := r.h.audioBlocker(ctx, r.target, bundles); why != "" {
+		if !r.changed {
+			return &pending.NotYet{Reason: why}
+		}
+		return errors.New(why)
 	}
 	if r.a.When != pending.WhenIdle {
 		return nil
