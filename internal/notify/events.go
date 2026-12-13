@@ -42,6 +42,7 @@ func EventTypes() []EventType {
 		{"reservation.renewed", "Device reservation renewed", []string{"device", "device_id", "owner"}},
 		{"reservation.released", "Held device released", []string{"device", "device_id", "owner"}},
 		{"reservation.expired", "Reservation expiry observed by the store", []string{"device", "device_id", "owner"}},
+		{"reservation.settled", "A lease's cleanup finished and the device was handed on (🎯T318)", []string{"device", "device_id", "owner"}},
 		{"health.changed", "Entity health state changed", []string{"kind", "name", "layer", "from", "state"}},
 		{"power.changed", "Device drain trend changed: ok, at_risk, critical or recharging (🎯T194.3)", []string{"device", "device_id", "from", "state", "level", "reason"}},
 		{"power.health", "Device power health changed: locked_secure, not_powered, hot, draining or ok", []string{"device", "device_id", "from", "state", "issues"}},

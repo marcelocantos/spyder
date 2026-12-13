@@ -123,7 +123,7 @@ Notifications call a webhook (for example a T3 Code thread webhook) when an
 event in the catalogue fires. That catalogue, in `internal/notify/events.go`,
 is `device.connected`, `device.disconnected`, `app.connected`,
 `app.disconnected`, `reservation.acquired`, `reservation.renewed`,
-`reservation.released`, `reservation.expired`, `health.changed`,
+`reservation.released`, `reservation.expired`, `reservation.settled`, `health.changed`,
 `power.changed`, `power.health`, `lan.reachability`, `power.stepped_in`, `vdev.halted`,
 `adb.server_restarted`, `verify.started`, `verify.completed`,
 `verify.waiting`, and `custom.*` for a named topic a script publishes.
