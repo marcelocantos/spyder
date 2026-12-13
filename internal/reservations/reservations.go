@@ -55,6 +55,8 @@ type Store struct {
 	state    map[string]Reservation // canonical device → reservation
 	// readOnly keeps the file as it was found (WithoutPersistence).
 	readOnly bool
+	// hostHold, while live, refuses every device (HoldHost).
+	hostHold *Reservation
 }
 
 // Option configures a Store at construction.
@@ -150,6 +152,9 @@ func (s *Store) Acquire(device, owner string, ttl time.Duration, note string) (R
 	key := s.canonical(device)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.hostHoldLocked(key); err != nil {
+		return Reservation{}, err
+	}
 	now := s.now()
 	if existing, ok := s.state[key]; ok && now.Before(existing.ExpiresAt) {
 		if existing.Owner != owner {
@@ -257,6 +262,9 @@ func (s *Store) Authorize(device, owner string) error {
 	key := s.canonical(device)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.hostHoldLocked(key); err != nil {
+		return err
+	}
 	existing, ok := s.state[key]
 	if !ok {
 		return nil

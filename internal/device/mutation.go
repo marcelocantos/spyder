@@ -147,11 +147,19 @@ type Staged struct {
 	cleanup func()
 }
 
-var mutationsInFlight atomic.Int64
+// mutationGate lets host-wide work (restarting the adb server) exclude
+// every device change: each Mutate holds it shared, Quiesce exclusive.
+var mutationGate sync.RWMutex
 
-// MutationsInFlight counts device changes under way, so host-wide work
-// that would disturb them (restarting the adb server) can wait.
-func MutationsInFlight() int { return int(mutationsInFlight.Load()) }
+// Quiesce takes the mutation gate exclusively, or fails at once while any
+// device change is under way. While held, new changes wait for release.
+func Quiesce() (release func(), ok bool) {
+	if !mutationGate.TryLock() {
+		return nil, false
+	}
+	var once sync.Once
+	return func() { once.Do(mutationGate.Unlock) }, true
+}
 
 // Mutate installs the policy, not a blanket grant. Every transport call,
 // including one made during preparation, must obtain its own permit.
@@ -163,8 +171,8 @@ func Mutate(ctx context.Context, id, action string, guard func(context.Context) 
 	if InStage(ctx) || (!interactive(ctx) && (guard == nil || id == "")) {
 		return ErrOutsideStage
 	}
-	mutationsInFlight.Add(1)
-	defer mutationsInFlight.Add(-1)
+	mutationGate.RLock()
+	defer mutationGate.RUnlock()
 	p := &policy{id: id, action: action, guard: guard}
 	scoped, cancel := context.WithCancel(context.WithValue(ctx, policyKey{}, p))
 	p.lifetime = scoped

@@ -292,3 +292,48 @@ func TestSubmissionBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Quiesce excludes every device change: it fails while one runs, and a
+// change started under it waits for release.
+func TestQuiesceExcludesMutations(t *testing.T) {
+	ctx := WithUnattended(context.Background())
+	inside := make(chan struct{})
+	leave := make(chan struct{})
+	go func() {
+		_ = Mutate(ctx, "S", "x", func(context.Context) error { return nil }, func(context.Context) (Staged, error) {
+			close(inside)
+			<-leave
+			return Staged{}, nil
+		})
+	}()
+	<-inside
+	if _, ok := Quiesce(); ok {
+		t.Fatal("quiesced while a change was under way")
+	}
+	close(leave)
+	var release func()
+	for deadline := time.Now().Add(5 * time.Second); release == nil; {
+		if time.Now().After(deadline) {
+			t.Fatal("never quiesced after the change ended")
+		}
+		release, _ = Quiesce()
+	}
+	started := make(chan struct{})
+	go func() {
+		_ = Mutate(ctx, "S", "x", func(context.Context) error { return nil }, func(context.Context) (Staged, error) {
+			close(started)
+			return Staged{}, nil
+		})
+	}()
+	select {
+	case <-started:
+		t.Fatal("a change started under Quiesce")
+	case <-time.After(50 * time.Millisecond):
+	}
+	release()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the waiting change never ran after release")
+	}
+}

@@ -111,23 +111,82 @@ nextMapping:
 	h.publishNotification(notify.Event{Event: "adb.server_restarted", Data: data})
 }
 
-// ADBIdle reports what restarting the adb server would disturb: held
-// reservations, standing-order checks and device changes under way. ""
-// means nothing (🎯T196.1).
-func (h *Handler) ADBIdle() string {
-	var busy []string
-	if h.reservations != nil {
-		if n := len(h.reservations.List()); n > 0 {
-			busy = append(busy, fmt.Sprintf("%d reservation(s)", n))
+// QuiesceADB takes every barrier a restart of the adb server must hold
+// (🎯T196.1): the reservation store's host hold (every path that takes a
+// device acquires through it), a pause on standing-order checks, and the
+// device-change gate. With those held it checks what no barrier covers:
+// recordings, log streams, player forwards, adb reverse and forward
+// mappings, stream servers and other adb clients. Any of them means the
+// owner or an agent may be using a device, so it gives everything back
+// and says what is busy. On success the caller restarts the server and
+// then calls release.
+func (h *Handler) QuiesceADB() (release func(), busy string) {
+	var undo []func()
+	giveBack := func() {
+		for i := len(undo) - 1; i >= 0; i-- {
+			undo[i]()
 		}
+	}
+	if h.reservations != nil {
+		r, err := h.reservations.HoldHost("restarting the adb server to regain Local Network access", adbHoldTTL)
+		if err != nil {
+			return nil, "reservation: " + err.Error()
+		}
+		undo = append(undo, r)
 	}
 	if h.standing != nil {
-		if n := h.standing.Checking(); n > 0 {
-			busy = append(busy, fmt.Sprintf("%d standing-order check(s)", n))
+		r, n := h.standing.Pause()
+		if r == nil {
+			giveBack()
+			return nil, fmt.Sprintf("%d standing-order check(s) under way", n)
+		}
+		undo = append(undo, r)
+	}
+	r, ok := device.Quiesce()
+	if !ok {
+		giveBack()
+		return nil, "a device change is under way"
+	}
+	undo = append(undo, r)
+	if why := h.adbUntrackedBusy(); why != "" {
+		giveBack()
+		return nil, why
+	}
+	return giveBack, ""
+}
+
+// adbHoldTTL bounds the host hold if the restart never releases it.
+const adbHoldTTL = 90 * time.Second
+
+// adbUntrackedBusy names device use that holds no reservation.
+func (h *Handler) adbUntrackedBusy() string {
+	var busy []string
+	if h.recordings != nil {
+		if n := h.recordings.Count(); n > 0 {
+			busy = append(busy, fmt.Sprintf("%d recording(s)", n))
 		}
 	}
-	if n := device.MutationsInFlight(); n > 0 {
-		busy = append(busy, fmt.Sprintf("%d device change(s)", n))
+	if h.logCapture != nil {
+		if n := len(h.logCapture.List()); n > 0 {
+			busy = append(busy, fmt.Sprintf("%d log stream(s)", n))
+		}
+	}
+	if n := h.playerForwards.count(); n > 0 {
+		busy = append(busy, fmt.Sprintf("%d player forward(s)", n))
+	}
+	h.reverseMu.Lock()
+	nrev := len(h.reverses)
+	h.reverseMu.Unlock()
+	if nrev > 0 {
+		busy = append(busy, fmt.Sprintf("%d adb reverse mapping(s)", nrev))
+	}
+	if h.streamRelay != nil {
+		if n := len(h.streamRelay.Servers()); n > 0 {
+			busy = append(busy, fmt.Sprintf("%d stream server(s)", n))
+		}
+	}
+	if why := adbserver.HostBusy(context.Background()); why != "" {
+		busy = append(busy, why)
 	}
 	return strings.Join(busy, ", ")
 }

@@ -273,3 +273,9 @@ func startIOSUsbmuxSplice(usbmuxLocalPort, relayPort int) func() {
 		}
 	}
 }
+
+func (t *playerForwardTracker) count() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.cleanups)
+}
