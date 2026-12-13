@@ -114,11 +114,15 @@ func transportServer(ctx context.Context, platform string) string {
 			if !ok {
 				return ""
 			}
-			host, p, err := net.SplitHostPort(address)
-			if err != nil || (host != "localhost" && host != "127.0.0.1" && host != "::1") {
-				return ""
+			if strings.Contains(address, ":") {
+				host, p, err := net.SplitHostPort(address)
+				if err != nil || (host != "localhost" && host != "127.0.0.1" && host != "::1") {
+					return ""
+				}
+				port = p
+			} else {
+				port = address
 			}
-			port = p
 		}
 		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
 			return ""
@@ -167,7 +171,10 @@ func ConnectionID(parent context.Context, platform, id string) string {
 				continue
 			}
 			for _, s := range f[2:] {
-				if strings.HasPrefix(s, "transport_id:") {
+				if suffix, ok := strings.CutPrefix(s, "transport_id:"); ok {
+					if n, err := strconv.ParseUint(suffix, 10, 64); err != nil || n == 0 {
+						return ""
+					}
 					return attachment(s)
 				}
 			}

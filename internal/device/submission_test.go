@@ -38,6 +38,10 @@ func TestConnectionGenerationSpansCensus(t *testing.T) {
 			t.Fatalf("usbmux generation %q", got)
 		}
 	}
+	t.Setenv("ADB_SERVER_SOCKET", "tcp:5055")
+	if got := ConnectionID(t.Context(), "android", "SERIAL"); got != "android:42:transport_id:3" {
+		t.Fatalf("local server socket: %q", got)
+	}
 	changed = true
 	if got := ConnectionID(t.Context(), "android", "SERIAL"); got != "" {
 		t.Fatalf("mixed generations: %q", got)

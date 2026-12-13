@@ -921,7 +921,13 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 		connection = m.args.Connection(ctx, d.Platform, d.ID)
 		// Without two positive readings, use the watcher’s reconnect epoch.
 		if connection != "" && f.Connection != "" {
-			same = f.Connection == connection
+			// A pre-upgrade record only had the attachment number.
+			// A newly available server PID alone cannot prove that it
+			// changed. Preserve the epoch fallback for matching numbers.
+			legacy := strings.HasPrefix(f.Connection, "transport_id:") || strings.HasPrefix(f.Connection, "usb:")
+			if !legacy || !strings.HasSuffix(connection, ":"+f.Connection) {
+				same = f.Connection == connection
+			}
 		}
 	}
 	elapsed := time.Since(f.At)

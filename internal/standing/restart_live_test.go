@@ -69,7 +69,10 @@ func TestServerRestartRetriesInstall_Live(t *testing.T) {
 	t.Setenv("ADB_SERVER_SOCKET", socket)
 	t.Setenv("ANDROID_ADB_SERVER_PORT", port)
 	server := func() (func(), int) {
-		cmd := exec.Command("adb", "-L", socket, "--one-device", "spyder-no-usb", "server", "nodaemon")
+		cmd := exec.Command("adb", "-L", "tcp:"+port, "--one-device", "spyder-no-usb", "server", "nodaemon")
+		// adb accepts a host on client sockets only. A tcp:port
+		// listener defaults to loopback unless -a is given.
+		cmd.Env = append(os.Environ(), "ADB_SERVER_SOCKET=tcp:"+port)
 		stop := start(cmd)
 		deadline := time.Now().Add(10 * time.Second)
 		for time.Now().Before(deadline) {

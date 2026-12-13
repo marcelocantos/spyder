@@ -173,8 +173,7 @@ func (h *Handler) handlePerfFPSContext(parent context.Context, args map[string]a
 		return toolErr("window_sec max is 120")
 	}
 	window := time.Duration(windowSec * float64(time.Second))
-	// Local ctx so the wait is cancellable even though toolFunc has no Dispatch
-	// context; bound matches DeadlinePerfFPS (window + margin).
+	// Keep the request origin and cap the wait at the window plus margin.
 	ctx, cancel := context.WithTimeout(parent, window+DeadlinePerfFPSMargin)
 	defer cancel()
 
