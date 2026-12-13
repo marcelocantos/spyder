@@ -52,7 +52,8 @@ type Event struct {
 type Args struct {
 	// Adb is the adb binary spyder starts the server with.
 	Adb string
-	// Addr defaults to DefaultAddr.
+	// Addr defaults to the local adb client socket. An externally
+	// managed socket is tracked without attempting to restart it.
 	Addr string
 	// OnRestart runs after each restart, on the supervisor's goroutine.
 	OnRestart func(Event)
@@ -64,6 +65,7 @@ type Args struct {
 type Supervisor struct {
 	adb       string
 	addr      string
+	external  bool
 	onRestart func(Event)
 	evidence  func() string
 }
@@ -73,6 +75,17 @@ func New(args Args) *Supervisor {
 	s := &Supervisor{adb: args.Adb, addr: args.Addr, onRestart: args.OnRestart, evidence: args.Evidence}
 	if s.addr == "" {
 		s.addr = DefaultAddr
+		// A private adb server can have its own USB selection and port.
+		// Watching the host server instead loses attachment invalidations
+		// and forces every wireless command to re-prove the same phone.
+		socket := os.Getenv("ADB_SERVER_SOCKET")
+		if socket == "" && os.Getenv("ANDROID_ADB_SERVER_PORT") != "" {
+			socket = "tcp:" + os.Getenv("ANDROID_ADB_SERVER_PORT")
+		}
+		if socket != "" {
+			s.addr = localSocket(socket)
+			s.external = s.addr != DefaultAddr
+		}
 	}
 	if s.evidence == nil {
 		s.evidence = psEvidence
@@ -80,9 +93,32 @@ func New(args Args) *Supervisor {
 	return s
 }
 
+// An unsupported or remote address cannot safely use the host tracker.
+func localSocket(socket string) string {
+	addr, ok := strings.CutPrefix(socket, "tcp:")
+	if !ok {
+		return ""
+	}
+	if !strings.Contains(addr, ":") {
+		addr = net.JoinHostPort("127.0.0.1", addr)
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || (host != "127.0.0.1" && host != "::1" && host != "localhost") {
+		return ""
+	}
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+		return ""
+	}
+	return addr
+}
+
 // Run watches until ctx ends. A server that is down at startup is
 // started without an event.
 func (s *Supervisor) Run(ctx context.Context) {
+	if s.addr == "" {
+		slog.Info("adb server: cannot track nonlocal or unsupported socket; wireless cache disabled")
+		return
+	}
 	backoff := retryMin
 	first := true
 	for ctx.Err() == nil {
@@ -91,15 +127,18 @@ func (s *Supervisor) Run(ctx context.Context) {
 			backoff = retryMin
 			first = false
 			// Blocks until the server goes away or ctx ends.
-			drain(conn, s.addr == DefaultAddr && os.Getenv("ADB_SERVER_SOCKET") == "" && os.Getenv("ANDROID_ADB_SERVER_PORT") == "")
+			drain(conn, s.addr == DefaultAddr || s.external)
 			_ = conn.Close()
 			if ctx.Err() != nil {
 				return
 			}
+			if s.external {
+				continue
+			}
 			s.restart(ctx, time.Now(), s.evidence())
 			continue
 		}
-		if first {
+		if !s.external && first {
 			// Down before we ever saw it: start it quietly.
 			first = false
 			if err := s.start(ctx); err != nil {
@@ -108,7 +147,7 @@ func (s *Supervisor) Run(ctx context.Context) {
 			continue
 		}
 		slog.Warn("adb server: not reachable", "addr", s.addr, "error", err, "retry_in", backoff)
-		if s.start(ctx) == nil {
+		if !s.external && s.start(ctx) == nil {
 			continue
 		}
 		select {

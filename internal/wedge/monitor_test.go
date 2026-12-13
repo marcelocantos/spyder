@@ -9,6 +9,22 @@ import (
 	"time"
 )
 
+func TestRunMonitorSkipsHostRecoveryOnPrivateSocket(t *testing.T) {
+	t.Setenv("USBMUXD_SOCKET_ADDRESS", t.TempDir()+"/usbmuxd")
+	wedged, missing := true, []string{"host-phone"}
+	stubReconcile(t, &wedged, &missing)
+	isWedgedFn = func() (bool, int, int, error) {
+		t.Error("compared alternate socket to physical host inventory")
+		return false, 0, 0, nil
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	RunMonitor(ctx)
+	if ctx.Err() != nil {
+		t.Fatal("started host monitor for an alternate socket")
+	}
+}
+
 // TestRunMonitor_ExitsOnContextCancel asserts the monitor lifecycle
 // is clean — cancelling the context returns RunMonitor without
 // leaking goroutines or blocking on the log-tail subprocess.

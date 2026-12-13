@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"context"
 	"log/slog"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -127,6 +128,13 @@ type wedgeState struct {
 //
 // (🎯T68.2.)
 func RunMonitor(ctx context.Context) {
+	// An alternate socket (a test stub or remote provider) has a different
+	// device census. Comparing it to host IOKit can restart a healthy host
+	// usbmuxd. Skip both the comparison and host log-tail management.
+	if socket := os.Getenv("USBMUXD_SOCKET_ADDRESS"); socket != "" && socket != "/var/run/usbmuxd" {
+		slog.Info("wedge: alternate usbmux socket, host monitor disabled")
+		return
+	}
 	triggers := make(chan string, 8)
 
 	// Join the trigger goroutines before returning: both read package

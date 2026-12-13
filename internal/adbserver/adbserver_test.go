@@ -118,3 +118,50 @@ func TestPickEvidence(t *testing.T) {
 		t.Fatalf("%s", got)
 	}
 }
+
+func TestPrivateServerTracksOnlyItsOwnTransports(t *testing.T) {
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	bin, marker := fakeADB(t)
+	t.Setenv("ADB_SERVER_SOCKET", "tcp:"+ln.Addr().String())
+	s := New(Args{Adb: bin})
+	if !s.external || s.addr != ln.Addr().String() {
+		t.Fatal("private socket not selected")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); s.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	for range 2 {
+		if err := ln.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		conn, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if attachments.Load() != nil {
+			t.Fatal("previous server identity still cached")
+		}
+		if _, err := io.ReadFull(conn, make([]byte, len("0012host:track-devices"))); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Write([]byte("OKAY0000")); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(time.Second)
+		for attachments.Load() == nil {
+			if time.Now().After(deadline) {
+				t.Fatal("private server did not enable caching")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		conn.Close()
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("attempted to restart a private server")
+	}
+}
