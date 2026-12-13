@@ -251,3 +251,9 @@ test-wireless: build
 .PHONY: test-installed-version
 test-installed-version: bin/spyder
 	go test -v -count=1 -timeout 6m -run '^TestInstalledVersion_Live$$' ./internal/daemon -args -spyder-live-installed
+
+# Run in the lab pool. See TestIOSInstallBeforeLaunch_Live for fixture details.
+.PHONY: test-ios-install-before-launch
+test-ios-install-before-launch: bin/spyder
+	@test -n "$$SPYDER_TEST_IOS_FIXTURE" || (echo 'Set SPYDER_TEST_IOS_FIXTURE to the directory holding signed 1.app, 2.app and 3.app'; exit 1)
+	SPYDER_LIVE_IOS_FIXTURE="$$SPYDER_TEST_IOS_FIXTURE" go test -v -count=1 -timeout 3m -run '^TestIOSInstallBeforeLaunch_Live$$' ./internal/daemon -args -spyder-live-ios-install

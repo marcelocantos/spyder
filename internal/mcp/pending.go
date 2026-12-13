@@ -445,6 +445,22 @@ func (r *actionRun) bundles() []string {
 // so nothing comes between it and the command it permits. A standing
 // order asks it in its own Confirm.
 func (r *actionRun) mayReplace(ctx context.Context) error {
+	// A usable iOS device may have locked during the reservation wait
+	// or install preparation. A stopped app establishes only its own
+	// silence, never permission to install behind a passcode.
+	if r.target.Platform == "ios" && r.a.When == pending.WhenUsable {
+		act, err := r.h.activityOf(ctx, r.h.ios, r.target.ID)
+		if err != nil || !act.InUse() {
+			why := "the device is locked"
+			if err != nil {
+				why = "cannot verify that the device is unlocked: " + err.Error()
+			}
+			if r.args.Confirm != nil {
+				return standing.Deferred(why)
+			}
+			return &pending.NotYet{Reason: why}
+		}
+	}
 	if r.args.Confirm != nil {
 		return r.args.Confirm(ctx)
 	}

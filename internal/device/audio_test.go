@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/danielpaulus/go-ios/ios/appservice"
 )
 
 const (
@@ -132,6 +134,47 @@ func TestAndroidBusyFile(t *testing.T) {
 	}
 }
 
+func TestIOSAudioProcessEvidence(t *testing.T) {
+	const exe = "/var/containers/Bundle/Application/EXPECTED/StockCars.app/StockCars"
+	const pkg = "com.fixture.stockcars"
+	now := time.Now()
+	stale := "state=playing\nat=" + strconv.FormatInt(now.Add(-2*busyStale).UnixMilli(), 10)
+	fresh := "state=recording\nat=" + strconv.FormatInt(now.UnixMilli(), 10)
+	stopped := []appservice.Process{{Pid: 1, Path: "/sbin/launchd"}}
+	running := []appservice.Process{{Pid: 42, Path: "file:///private" + exe}}
+	for _, tc := range []struct {
+		name, file string
+		processes  []appservice.Process
+		want       string
+	}{
+		{"never launched", "", stopped, AudioSilent},
+		{"stopped with stale claim", stale, stopped, AudioSilent},
+		{"background missing", "", running, AudioUnknown},
+		{"background stale", stale, running, AudioUnknown},
+		{"background recording", fresh, running, AudioRecording},
+		{"positive claim wins", fresh, stopped, AudioRecording},
+		{"published idle", "state=idle", running, AudioSilent},
+		{"empty list", "", nil, AudioUnknown},
+		{"unresolved path", "", []appservice.Process{{Pid: 4}}, AudioUnknown},
+		{"ambiguous", "", []appservice.Process{{Pid: 4, Path: exe}, {Pid: 5, Path: exe}}, AudioUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := identityProbe(tc.processes).iosAudioUse(t.Context(), "dut", iosBusyVerdict(pkg, tc.file, nil, now))
+			if got.Kind != tc.want || got.Package != pkg || got.Detail == "" {
+				t.Fatalf("got %+v, want %s", got, tc.want)
+			}
+		})
+	}
+	probe := identityProbe(stopped)
+	probe.pidProbe.Acquire = func(string) (IOSProcessListConn, func(), error) {
+		return nil, nil, errors.New("app not running: transport failure")
+	}
+	got := probe.iosAudioUse(t.Context(), "dut", iosBusyVerdict(pkg, "", nil, now))
+	if got.Kind != AudioUnknown || !strings.Contains(got.Detail, "transport failure") {
+		t.Fatalf("probe failure: %+v", got)
+	}
+}
+
 func TestIOSBusyFile(t *testing.T) {
 	now := time.UnixMilli(1797151241000)
 	at := func(ago time.Duration) string { return "\nat=" + strconv.FormatInt(now.Add(-ago).UnixMilli(), 10) }
@@ -142,9 +185,9 @@ func TestIOSBusyFile(t *testing.T) {
 	}{
 		{"fresh recording", "state=recording" + at(3*time.Second), nil, AudioRecording},
 		{"fresh playing", "state=playing" + at(20*time.Second), nil, AudioPlaying},
-		{"stale claim: the app stopped writing", "state=recording" + at(10*time.Minute), nil, AudioSilent},
+		{"stale claim needs a process check", "state=recording" + at(10*time.Minute), nil, AudioUnknown},
 		{"idle", "state=idle" + at(time.Hour), nil, AudioSilent},
-		{"no file: iOS has nothing else", "", nil, AudioUnknown},
+		{"no file needs a process check", "", nil, AudioUnknown},
 		{"container unreadable", "", errors.New("InstallationLookupFailed"), AudioUnknown},
 		{"not installed", "", errNotInstalled, AudioSilent},
 		{"busy with no time", "state=recording", nil, AudioUnknown},

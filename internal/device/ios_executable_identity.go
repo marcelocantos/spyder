@@ -66,23 +66,29 @@ func installedIOSExecutable(apps []installationproxy.AppInfo, bundleID string) (
 	return path.Join(directory, executable), nil
 }
 
-func exactIOSAppPID(processes []appservice.Process, executable string) (int, error) {
+// A positive match needs one exact identity. Proving absence also
+// requires a nonempty list in which every path could be resolved.
+func exactIOSAppPID(processes []appservice.Process, executable string) (pid int, absent bool, err error) {
 	expected, err := canonicalIOSExecutablePath(executable)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	pid := 0
+	complete := len(processes) > 0
 	for _, process := range processes {
 		observed, err := canonicalIOSExecutablePath(process.Path)
-		if err != nil || observed != expected {
+		if err != nil {
+			complete = false
+			continue
+		}
+		if observed != expected {
 			continue
 		}
 		if process.Pid <= 0 || pid != 0 {
-			return 0, fmt.Errorf("main executable process identity is invalid/ambiguous")
+			return 0, false, fmt.Errorf("main executable process identity is invalid/ambiguous")
 		}
 		pid = process.Pid
 	}
-	return pid, nil
+	return pid, pid == 0 && complete, nil
 }
 
 func (a *IOSAdapter) installedAppExecutableContext(ctx context.Context, id, bundleID string) (string, error) {

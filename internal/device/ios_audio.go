@@ -16,20 +16,15 @@ import (
 	"github.com/danielpaulus/go-ios/ios/house_arrest"
 )
 
-// iOS has no audio service a host can read, so the app's own BusyFile,
-// in its Documents directory, is the only signal. house_arrest reaches an
-// app's container when the app is development-signed (the owner's own
-// builds); for any other app, or one that keeps no BusyFile, the answer
-// is AudioUnknown. iOS cannot name the writer's process either, so a busy
-// claim is believed only while the app keeps rewriting it (BusyHeartbeat):
-// an app that is suspended or killed stops writing, and a suspended app
-// is not recording or playing.
+// iOS has no audio service a host can read. A running app, including a
+// background one, must publish its state. A stopped app cannot be using
+// audio, even if it never wrote a BusyFile or left an old one behind.
 
 // busyFileMaxBytes bounds the read of a BusyFile.
 const busyFileMaxBytes = 4096
 
 // AudioInUse says, for each package, whether it is recording or playing,
-// from its BusyFile.
+// from its BusyFile and, when needed, its installed executable.
 func (a *IOSAdapter) AudioInUse(ctx context.Context, id string, packages []string) ([]AudioUse, error) {
 	if a == nil || a.goios == nil {
 		return nil, errors.New("ios session is not configured")
@@ -40,7 +35,7 @@ func (a *IOSAdapter) AudioInUse(ctx context.Context, id string, packages []strin
 	}
 	done := make(chan result, 1)
 	go func() {
-		uses, err := a.audioInUse(id, packages)
+		uses, err := a.audioInUse(ctx, id, packages)
 		done <- result{uses, err}
 	}()
 	select {
@@ -51,8 +46,8 @@ func (a *IOSAdapter) AudioInUse(ctx context.Context, id string, packages []strin
 	}
 }
 
-func (a *IOSAdapter) audioInUse(id string, packages []string) ([]AudioUse, error) {
-	dev, err := a.goios.Session(id)
+func (a *IOSAdapter) audioInUse(ctx context.Context, id string, packages []string) ([]AudioUse, error) {
+	dev, err := a.goios.SessionContext(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -63,10 +58,31 @@ func (a *IOSAdapter) audioInUse(id string, packages []string) ([]AudioUse, error
 	now := time.UnixMilli(int64(values.Value.TimeIntervalSince1970 * 1000))
 	uses := make([]AudioUse, len(packages))
 	for i, pkg := range packages {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		text, err := readIOSBusyFile(dev, pkg)
-		uses[i] = iosBusyVerdict(pkg, text, err, now)
+		uses[i] = a.iosAudioUse(ctx, id, iosBusyVerdict(pkg, text, err, now))
 	}
-	return uses, nil
+	return uses, ctx.Err()
+}
+
+// A missing heartbeat says nothing about a live process. Only the
+// exact negative from AppPIDContext can clear an unknown file verdict.
+func (a *IOSAdapter) iosAudioUse(ctx context.Context, id string, u AudioUse) AudioUse {
+	if u.Kind != AudioUnknown {
+		return u
+	}
+	pid, err := a.AppPIDContext(ctx, id, u.Package)
+	switch {
+	case errors.Is(err, errIOSAppStopped):
+		u.Kind, u.Source, u.Detail = AudioSilent, AudioFromSystem, "the installed app is not running"
+	case err != nil:
+		u.Detail += "; cannot verify process absence: " + err.Error()
+	default:
+		u.Detail += fmt.Sprintf("; the app is running (pid %d)", pid)
+	}
+	return u
 }
 
 // errNotInstalled is readIOSBusyFile's answer for an app the device does
@@ -109,7 +125,7 @@ func iosBusyVerdict(pkg, text string, readErr error, now time.Time) AudioUse {
 	c := parseBusyFile(text)
 	switch {
 	case !c.published:
-		u.Kind, u.Detail = AudioUnknown, "it keeps no "+BusyFile+", and iOS has no other signal"
+		u.Kind, u.Detail = AudioUnknown, "it keeps no "+BusyFile
 	case c.err != "":
 		u.Kind, u.Detail = AudioUnknown, c.err
 	case c.state == "idle":
@@ -117,7 +133,7 @@ func iosBusyVerdict(pkg, text string, readErr error, now time.Time) AudioUse {
 	case c.at.IsZero():
 		u.Kind, u.Detail = AudioUnknown, BusyFile+" says "+c.state+" but not when"
 	case now.Sub(c.at) > busyStale:
-		u.Kind, u.Detail = AudioSilent, fmt.Sprintf("%s said %s %s ago and has not been rewritten since", BusyFile, c.state, now.Sub(c.at).Round(time.Second))
+		u.Kind, u.Detail = AudioUnknown, fmt.Sprintf("%s said %s %s ago and has not been rewritten since", BusyFile, c.state, now.Sub(c.at).Round(time.Second))
 	default:
 		u.Kind, u.Detail = c.state, BusyFile+" says "+c.state
 	}
