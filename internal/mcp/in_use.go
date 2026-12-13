@@ -92,9 +92,9 @@ func (h *Handler) appInUse(ctx context.Context, adapter device.Adapter, id, bund
 //
 // Unknown means wait, never install: a probe that fails, an app whose
 // state cannot be read, and a platform that cannot say all hold the
-// install until a later check can tell. One exception, on iOS, where an
-// app that keeps no BusyFile leaves nothing to read: the install goes
-// ahead while the device is idle by spyder's idle rule (locked).
+// install until a later check can tell. A locked screen is no evidence
+// about background audio. The iOS adapter can establish silence per app
+// from a verified absence of its process (🎯T327).
 //
 // Callers ask it last, after every other check, so that nothing slow
 // comes between it and the change it permits.
@@ -132,14 +132,19 @@ func (h *Handler) audioBlocker(ctx context.Context, t deviceTarget, bundles []st
 		if err != nil {
 			return "cannot tell whether an owner app is recording or playing: " + err.Error()
 		}
+		if len(uses) != len(owner) {
+			return "cannot tell whether an owner app is recording or playing: incomplete audio results"
+		}
 	} else {
 		for _, b := range owner {
 			uses = append(uses, device.AudioUse{Package: b, Kind: device.AudioUnknown, Detail: "this platform cannot say"})
 		}
 	}
 	var unknown []string
-	for _, u := range uses {
+	for i, u := range uses {
 		switch {
+		case u.Package != owner[i]:
+			return "cannot tell whether " + owner[i] + " is recording or playing: mismatched audio result"
 		case u.Busy():
 			return u.Package + " is " + u.Kind + " audio: " + u.Detail + "; the owner may be talking or listening"
 		case u.Kind != device.AudioSilent:
@@ -148,11 +153,6 @@ func (h *Handler) audioBlocker(ctx context.Context, t deviceTarget, bundles []st
 	}
 	if len(unknown) == 0 {
 		return ""
-	}
-	if t.Platform == "ios" {
-		if act, err := h.activityOf(ctx, adapter, t.ID); err == nil && !act.InUse() {
-			return ""
-		}
 	}
 	return "cannot tell whether an owner app is recording or playing (" + strings.Join(unknown, "; ") + ")"
 }

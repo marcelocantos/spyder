@@ -31,7 +31,7 @@ type AudioUse struct {
 	// Kind is AudioRecording, AudioPlaying, AudioSilent or AudioUnknown.
 	Kind string `json:"kind"`
 	// Source is AudioFromApp (the app's own BusyFile) or AudioFromSystem
-	// (the platform's audio service).
+	// (the platform's audio service or process list).
 	Source string `json:"source"`
 	// Detail says what the kind rests on, or why it is unknown.
 	Detail string `json:"detail,omitempty"`
@@ -74,9 +74,7 @@ const BusyFile = "spyder-busy"
 const (
 	// BusyHeartbeat is how often a busy app rewrites BusyFile.
 	BusyHeartbeat = 10 * time.Second
-	// busyStale is when a busy claim stops being believed on a platform
-	// that cannot check the writer's process (iOS): the app has stopped
-	// running its audio, since a suspended or killed app writes nothing.
+	// After busyStale an iOS claim needs a fresh process check.
 	busyStale = 6 * BusyHeartbeat
 )
 

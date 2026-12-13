@@ -1715,6 +1715,11 @@ func (c *command) terminate(p *permit, pid int) ([]byte, []byte, error) {
 	return runDevicectlContext(c.ctx, "device", "process", "terminate", "--device", c.id, "--pid", fmt.Sprintf("%d", pid))
 }
 
+// Only a complete, exact executable lookup can establish absence for
+// unattended installs. Legacy name-only misses retain their public text
+// but do not carry this evidence.
+var errIOSAppStopped = errors.New("app not running")
+
 // AppPID returns the pid of a running app by bundle id. Implemented
 // in two RPCs: installation_proxy resolves the bundle id to its
 // installed .app folder, and a process-list RPC scans live processes
@@ -1864,11 +1869,14 @@ func (a *IOSAdapter) AppPIDContext(ctx context.Context, id, bundleID string) (in
 	if err != nil {
 		return 0, fmt.Errorf("list processes on %s: %w", id, err)
 	}
-	pid, err := exactIOSAppPID(procs, appPath)
+	pid, absent, err := exactIOSAppPID(procs, appPath)
 	if err != nil {
 		return 0, fmt.Errorf("AppPID for %s on %s: %w", bundleID, id, err)
 	}
 	if pid == 0 {
+		if major >= 17 && absent {
+			return 0, fmt.Errorf("%w: %s", errIOSAppStopped, bundleID)
+		}
 		return 0, fmt.Errorf("app not running: %s", bundleID)
 	}
 	return pid, nil

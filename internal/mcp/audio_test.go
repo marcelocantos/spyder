@@ -13,14 +13,13 @@ import (
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/device"
+	"github.com/marcelocantos/spyder/internal/pending"
 	"github.com/marcelocantos/spyder/internal/standing"
 )
 
 // An owner app recording or playing holds an install, and so does
 // anything spyder cannot tell: unknown means wait, never install
-// (🎯T315). The one exception is iOS, where an app that keeps no
-// BusyFile leaves nothing to read: a locked device is idle by spyder's
-// idle rule and the install goes ahead.
+// (🎯T315). Even a locked iOS device can be playing audio.
 func TestAudioBlockerUnknownMeansWait(t *testing.T) {
 	lab := deviceTarget{Alias: "Lab", Platform: "android", ID: "LABSERIAL"}
 	pad := deviceTarget{Alias: "Pad", Platform: "ios", ID: "00008103-001122334455667A"}
@@ -37,7 +36,7 @@ func TestAudioBlockerUnknownMeansWait(t *testing.T) {
 		{"playing", lab, device.AudioPlaying, nil, asleep, true},
 		{"android cannot tell", lab, device.AudioUnknown, nil, asleep, true},
 		{"the probe failed", lab, "", errors.New("adb: device offline"), asleep, true},
-		{"ios cannot tell, locked", pad, device.AudioUnknown, nil, asleep, false},
+		{"ios cannot tell, locked", pad, device.AudioUnknown, nil, asleep, true},
 		{"ios cannot tell, unlocked", pad, device.AudioUnknown, nil, awake, true},
 		{"ios recording, locked", pad, device.AudioRecording, nil, asleep, true},
 	} {
@@ -52,6 +51,62 @@ func TestAudioBlockerUnknownMeansWait(t *testing.T) {
 				t.Fatalf("blocker = %q, want wait=%v", why, c.wait)
 			}
 		})
+	}
+}
+
+func TestIOSInstallOnlyChecksEveryOwnerApp(t *testing.T) {
+	const other = "com.example.other"
+	d := standing.DeviceRef{Alias: "Pad", Platform: "ios", ID: "00008103-001122334455667A"}
+	h, ad := newInUseHandler(t)
+	calls := &touched{}
+	recordCalls(ad, calls)
+	h.SetSnapshotDir(filepath.Join(t.TempDir(), "snap"))
+	app := writeApp(t, t.TempDir(), "new", appName, time.Now().Add(-time.Hour))
+	args := h.StandingArgs()
+	args.Path = filepath.Join(t.TempDir(), "orders.json")
+	m, err := standing.Open(&args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.SetStanding(m)
+	if _, err := m.Add(standing.Request{BundleID: other, Devices: []standing.DeviceRef{d}, When: standing.WhenUsable,
+		Source: standing.Source{Glob: app}, T3Thread: "fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	a := pending.Action{ID: "pa-fixture", Device: d.Alias, Platform: d.Platform, DeviceID: d.ID,
+		When: pending.WhenUsable, Script: pendingShorthand, Params: map[string]string{"install": app}}
+	ad.set(awake, nil)
+	for _, tc := range []struct{ target, sibling, reason string }{
+		{device.AudioSilent, device.AudioRecording, other},
+		{device.AudioSilent, device.AudioPlaying, other},
+		{device.AudioSilent, device.AudioUnknown, other},
+		{device.AudioUnknown, device.AudioSilent, appName},
+		{device.AudioPlaying, device.AudioSilent, appName},
+	} {
+		ad.sound(appName, tc.target)
+		ad.sound(other, tc.sibling)
+		if why := args.Sounding(t.Context(), d, appName); !strings.Contains(why, tc.reason) {
+			t.Fatalf("standing: %+v: %q", tc, why)
+		}
+		_, err := h.RunPendingAction(t.Context(), a)
+		var wait *pending.NotYet
+		if !errors.As(err, &wait) || !strings.Contains(wait.Reason, tc.reason) || installs(calls) != 0 {
+			t.Fatalf("pending: %+v: %v %v", tc, err, calls.all())
+		}
+	}
+	ad.sound(appName, device.AudioSilent)
+	ad.set(asleep, nil)
+	_, err = h.RunPendingAction(t.Context(), a)
+	var wait *pending.NotYet
+	if !errors.As(err, &wait) || !strings.Contains(wait.Reason, "locked") || installs(calls) != 0 {
+		t.Fatalf("device locked during wait: %v %v", err, calls.all())
+	}
+	ad.set(awake, nil)
+	if why := args.Sounding(t.Context(), d, appName); why != "" {
+		t.Fatal(why)
+	}
+	if _, err := h.RunPendingAction(t.Context(), a); err != nil || installs(calls) != 1 || len(calls.all()) != 1 {
+		t.Fatalf("install only: %v %v", err, calls.all())
 	}
 }
 

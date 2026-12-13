@@ -6635,6 +6635,29 @@ targets:
     origin: manual
     discovered: 2026-12-14
     achieved: 2026-12-14
+  T327:
+    name: An iOS install-only update can complete safely before the first launch of the installed app
+    status: identified
+    value: 0.0
+    cost: 0.0
+    acceptance:
+    - On a paired iPad, install a development build without launching it, then queue an install-only update. Spyder installs the second build once when safe or reports the specific owner action needed without indefinite retries.
+    - The update never launches the app or interrupts active playback, recording or owner use. Missing or unreliable audio evidence cannot be treated as proof of silence.
+    - Both pending actions and standing orders accept a verified stopped app despite missing or stale status. A background app, a failed or inconclusive process lookup, another owner app and actual device readiness remain independently guarded.
+    context: |-
+      On 2026-12-14 Pippa installed Jevons with pa-vaill2iiom. Update pa-dgbc6h63jp remained waiting with no completed step because the app had never published spyder-busy. The usable condition needs an unlocked device while the fallback for missing iOS audio evidence needs a locked device. See internal/pending/pending.go and internal/mcp/in_use.go. Repeated waiting alone gives the owner no route forward.
+
+      Correction from live evidence: the same order completed one install on check 17 at 09:21:19 AEDT. The worker neither launched the app nor changed the order. The event permitting completion is unknown. The original prediction of an indefinite block is unproven. Verify whether updates can reliably complete before first launch and whether the owner has to do anything before changing behaviour.
+
+      Restored from git revision dda2660bbefd41e5b776b6a8788528f0e5eb5df7 on 2026-12-14: Carry the existing Pippa target into its isolated implementation branch
+
+      Spyder logged 16 deferrals because Jevons had no spyder-busy file. On attempt 17 it waited six seconds for the Orthograph standing order so-swna6aaa. No launch step was requested or logged for Jevons. Neither the final lock state nor the audio verdict was recorded. The owner wants a reliably stopped app to count as audio-idle independently of screen state. Verify on a disposable lab iOS fixture only.
+    tags:
+    - ios
+    - pending
+    - install
+    origin: manual
+    discovered: 2026-12-14
   T328:
     name: The dashboard bandwidth test waits for a registered relay server before attaching its player
     status: identified
