@@ -15,17 +15,16 @@ import (
 )
 
 func TestUSBAndroidAppChannelReverseHandshake(t *testing.T) {
-	oldReverse, oldRemove := reverseAppChannel, unreverseAppChannel
-	t.Cleanup(func() { reverseAppChannel, unreverseAppChannel = oldReverse, oldRemove })
+	oldReverse := reverseAppChannel
+	t.Cleanup(func() { reverseAppChannel = oldReverse })
 	var mapped, removed int
-	reverseAppChannel = func(_ context.Context, id string, port int) error {
+	reverseAppChannel = func(_ context.Context, id string, port int) (func() error, error) {
 		if id != "SERIAL" {
 			t.Fatalf("id=%s", id)
 		}
 		mapped = port
-		return nil
+		return func() error { removed = port; return nil }, nil
 	}
-	unreverseAppChannel = func(id string, port int) error { removed = port; return nil }
 	h := newHandlerWithStubs(t, nil, nil)
 	h.appChannel = appchannel.NewManager()
 	t.Cleanup(h.appChannel.Close)
@@ -74,7 +73,7 @@ func assertNotLANReachable(t *testing.T, port int) {
 func TestUSBAndroidReverseFailureNeverFallsBackToLAN(t *testing.T) {
 	old := reverseAppChannel
 	t.Cleanup(func() { reverseAppChannel = old })
-	reverseAppChannel = func(context.Context, string, int) error { return errors.New("USB unavailable") }
+	reverseAppChannel = func(context.Context, string, int) (func() error, error) { return nil, errors.New("USB unavailable") }
 	h := newHandlerWithStubs(t, nil, nil)
 	h.appChannel = appchannel.NewManager()
 	t.Cleanup(h.appChannel.Close)
@@ -88,7 +87,10 @@ func TestUSBAndroidLaunchInstallsReverseBeforeApp(t *testing.T) {
 	old := reverseAppChannel
 	t.Cleanup(func() { reverseAppChannel = old })
 	mapped := 0
-	reverseAppChannel = func(_ context.Context, id string, port int) error { mapped = port; return nil }
+	reverseAppChannel = func(_ context.Context, id string, port int) (func() error, error) {
+		mapped = port
+		return func() error { return nil }, nil
+	}
 	var injected string
 	android := &stubAdapter{launchApp: func(id, bundle string, env map[string]string) error {
 		injected = env["SPYDER_APP_CHANNEL"]
@@ -146,7 +148,10 @@ func TestAndroidLANExceptionIsPerSerial(t *testing.T) {
 	old := reverseAppChannel
 	t.Cleanup(func() { reverseAppChannel = old })
 	mapped := 0
-	reverseAppChannel = func(context.Context, string, int) error { mapped++; return nil }
+	reverseAppChannel = func(context.Context, string, int) (func() error, error) {
+		mapped++
+		return func() error { return nil }, nil
+	}
 	h := newHandlerWithStubs(t, nil, nil)
 	h.appChannel = appchannel.NewManager()
 	t.Cleanup(h.appChannel.Close)

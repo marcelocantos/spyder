@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -99,44 +98,54 @@ func newAdbCommand(c command, args []string) *adbCommand {
 	return a
 }
 
-func (c *adbCommand) send(p *permit) ([]byte, []byte, error) {
+func (c *adbCommand) send(p *permit) (stdout, stderr []byte, err error) {
+	if policy := currentPolicy(c.ctx); policy != nil {
+		defer func() {
+			if errors.Is(err, adbserver.ErrIdentity) {
+				policy.identityFailed.Store(true)
+			}
+		}()
+	}
 	if err := c.consume(p); err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("%w: %w", errNotSubmitted, err)
 	}
 	if c.err != nil {
-		return nil, nil, c.err
+		return nil, nil, fmt.Errorf("%w: %w", errNotSubmitted, c.err)
 	}
 	if c.around && !c.route.Prove(c.ctx) {
-		return nil, nil, c.identityErr()
+		return nil, nil, fmt.Errorf("%w: %w", errNotSubmitted, c.identityErr())
 	}
-	var stdout, stderr []byte
-	var err error
 	if androidAdb != nil {
 		stdout, stderr, err = androidAdb(c.ctx, c.cmd.Args[1:]...)
+	} else if c.around {
+		// Pin the server connection before the final proof. A restarted
+		// server cannot inherit this socket, even if it recycles -t N.
+		stdout, err = c.route.Reverse(c.ctx, c.cmd.Args[4:])
 	} else {
 		if c.stdin != "" {
 			f, ferr := os.Open(c.stdin)
 			if ferr != nil {
-				return nil, nil, ferr
+				return nil, nil, fmt.Errorf("%w: %w", errNotSubmitted, ferr)
 			}
 			defer f.Close()
 			c.cmd.Stdin = f
 		}
-		err = c.cmd.Run()
+		if err = c.cmd.Start(); err != nil {
+			return nil, nil, fmt.Errorf("%w: %w", errNotSubmitted, err)
+		}
+		err = c.cmd.Wait()
 		stdout, stderr = c.stdout.Bytes(), c.stderr.Bytes()
 	}
-	if c.route != nil && adbserver.Mismatched(stdout, stderr) {
-		return stdout, stderr, c.identityErr()
+	if err != nil && c.route != nil && !c.around && adbserver.Mismatched(stdout, stderr) {
+		return stdout, stderr, fmt.Errorf("%w: %w", errNotSubmitted, c.identityErr())
 	}
 	if c.around && !c.route.Prove(c.ctx) {
-		// The command may have reached another phone that took the
-		// transport number meanwhile. adb reverse leaves nothing on a
-		// phone beyond its connection; drop the mapping all the same.
-		if len(c.cmd.Args) > 0 && slices.Contains(c.cmd.Args, "reverse") && !slices.Contains(c.cmd.Args, "--list") {
-			undo := append(slices.Clone(c.route.Selector), "reverse", "--remove", c.cmd.Args[len(c.cmd.Args)-1])
-			_ = exec.CommandContext(context.WithoutCancel(c.ctx), "adb", undo...).Run()
-		}
-		return stdout, stderr, c.identityErr()
+		// A failed proof confers no right to undo anything. A failed
+		// --no-rebind may even name somebody else's listener.
+		return stdout, stderr, fmt.Errorf("%s on %s: reverse outcome unknown after identity check failed: %w", c.operation, c.serial, errors.Join(adbserver.ErrIdentity, err, c.ctx.Err()))
+	}
+	if c.ctx.Err() != nil && (err != nil || c.operation == "probe") {
+		err = errors.Join(err, c.ctx.Err())
 	}
 	return stdout, stderr, err
 }

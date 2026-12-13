@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/marcelocantos/spyder/internal/adbserver"
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/inventory"
 	"github.com/marcelocantos/spyder/internal/pending"
@@ -112,7 +113,7 @@ func (h *Handler) SetPending(m *pending.Manager) { h.pending = m }
 func (h *Handler) RunPending(ctx context.Context) {
 	if h.pending != nil {
 		// Pending actions reach a phone over verified Wi-Fi (🎯T322).
-		h.pending.Run(device.AllowWireless(ctx))
+		h.pending.Run(device.AllowWireless(device.WithUnattended(ctx)))
 	}
 }
 
@@ -401,7 +402,7 @@ func (h *Handler) runAction(ctx context.Context, a pending.Action, args *actionR
 		}
 	}
 	run.checks(runCtx)
-	return strings.Join(run.out, "\n"), nil
+	return strings.Join(run.out, "\n"), runCtx.Err()
 }
 
 // notNow is the answer for a plan that cannot start yet and has changed
@@ -491,7 +492,7 @@ func (r *actionRun) install(ctx context.Context, snap *buildSnapshot) error {
 				switch {
 				case !sent && err == nil && !guardRan:
 					return final(ctx)
-				case refused != nil, ctx.Err() != nil:
+				case refused != nil, ctx.Err() != nil, errors.Is(err, adbserver.ErrIdentity):
 					// The last check said no, or the plan was cancelled:
 					// the plan ends here.
 					if refused != nil {
@@ -708,8 +709,8 @@ func (r *actionRun) checks(ctx context.Context) {
 	}
 	bundle := r.bundle
 	// process is the name the device's logs and crash reports use.
-	process := func(adapter device.Adapter, id string) (string, error) {
-		exe, installed, err := adapter.ResolveExecutable(id, bundle)
+	process := func(ctx context.Context, adapter device.Adapter, id string) (string, error) {
+		exe, installed, err := device.ResolveExecutableContext(ctx, adapter, id, bundle)
 		switch {
 		case err != nil:
 			return "", err
@@ -724,7 +725,7 @@ func (r *actionRun) checks(ctx context.Context) {
 		switch name {
 		case checkIsRunning:
 			r.read(ctx, bundle+" running", func(ctx context.Context, adapter device.Adapter, id string) (string, error) {
-				if _, installed, err := adapter.ResolveExecutable(id, bundle); err != nil {
+				if _, installed, err := device.ResolveExecutableContext(ctx, adapter, id, bundle); err != nil {
 					return "", err
 				} else if !installed {
 					return "not installed", nil
@@ -741,12 +742,12 @@ func (r *actionRun) checks(ctx context.Context) {
 				return fmt.Sprintf("yes (pid %d)", pid), nil
 			})
 		case checkCrashes:
-			r.read(ctx, bundle+" crashes since "+r.a.CreatedAt.Format(time.RFC3339), func(_ context.Context, adapter device.Adapter, id string) (string, error) {
-				exe, err := process(adapter, id)
+			r.read(ctx, bundle+" crashes since "+r.a.CreatedAt.Format(time.RFC3339), func(ctx context.Context, adapter device.Adapter, id string) (string, error) {
+				exe, err := process(ctx, adapter, id)
 				if err != nil {
 					return "", err
 				}
-				reports, err := adapter.Crashes(id, r.a.CreatedAt, exe)
+				reports, err := device.CrashesContext(ctx, adapter, id, r.a.CreatedAt, exe)
 				if err != nil {
 					return "", err
 				}

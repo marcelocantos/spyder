@@ -8,8 +8,12 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/marcelocantos/spyder/internal/inventory"
 )
@@ -36,7 +40,7 @@ const guardExit = 97
 
 // ErrIdentity is a command over Wi-Fi refused on the device because the
 // device that received it did not prove it is the enrolled one.
-var ErrIdentity = errors.New("the Wi-Fi adb attachment did not prove it is the enrolled device, so nothing was changed on it")
+var ErrIdentity = errors.New("the Wi-Fi adb attachment did not prove it is the enrolled device")
 
 // Route is how an unattended command reaches an inventory device.
 type Route struct {
@@ -161,6 +165,95 @@ func (r Route) Prove(ctx context.Context) bool {
 	return r.Wireless && prove(ctx, "adb", r.t, r.key)
 }
 
+// Reverse binds the adb service to a single already-selected transport.
+// The command connection must span the fresh proof. No retry or redial
+// is allowed after selection, even for cleanup. The caller checks the
+// proof again on return. adb reverse uses two OKAYs for a write (the
+// service connection and adbd's result) and a length-prefixed list.
+func (r Route) Reverse(ctx context.Context, args []string) ([]byte, error) {
+	var service string
+	switch {
+	case len(args) == 1 && args[0] == "--list":
+		service = "reverse:list-forward"
+	case len(args) == 2 && args[0] == "--remove" && tcpPort(args[1]):
+		service = "reverse:killforward:" + args[1]
+	case len(args) == 3 && args[0] == "--no-rebind" && args[1] == args[2] && tcpPort(args[1]):
+		service = "reverse:forward:norebind:" + args[1] + ";" + args[2]
+	default:
+		return nil, errors.New("unsupported unattended reverse command")
+	}
+	addr := serverAddress()
+	if !r.Wireless || addr == "" {
+		return nil, ErrIdentity
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*commandTimeout)
+	defer cancel()
+	conn, err := new(net.Dialer).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	read := func(n int) ([]byte, error) {
+		buf := make([]byte, n)
+		_, err := io.ReadFull(conn, buf)
+		return buf, err
+	}
+	frame := func() ([]byte, error) {
+		header, err := read(4)
+		if err != nil {
+			return nil, err
+		}
+		n, err := strconv.ParseUint(string(header), 16, 16)
+		if err != nil {
+			return nil, err
+		}
+		return read(int(n))
+	}
+	request := func(req string) error {
+		if req != "" {
+			if _, err := fmt.Fprintf(conn, "%04x%s", len(req), req); err != nil {
+				return err
+			}
+		}
+		status, err := read(4)
+		if err != nil {
+			return err
+		}
+		if string(status) == "FAIL" {
+			reason, err := frame()
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("adb reverse refused: %s", reason)
+		}
+		if string(status) != "OKAY" {
+			return fmt.Errorf("unexpected adb reverse status %q", status)
+		}
+		return nil
+	}
+	if err := request("host:transport-id:" + r.Transport); err != nil {
+		return nil, err
+	}
+	if !r.Prove(ctx) || ctx.Err() != nil {
+		return nil, errors.Join(ErrIdentity, ctx.Err())
+	}
+	if err := request(service); err != nil {
+		return nil, err
+	}
+	if service == "reverse:list-forward" {
+		return frame()
+	}
+	return nil, request("")
+}
+
+func tcpPort(spec string) bool {
+	port, ok := strings.CutPrefix(spec, "tcp:")
+	n, err := strconv.ParseUint(port, 10, 16)
+	return ok && err == nil && n > 0
+}
+
 // Mismatched reports a guard's refusal in a command's output.
 func Mismatched(stdout, stderr []byte) bool {
 	return strings.Contains(string(stderr), IdentityMismatch) || strings.Contains(string(stdout), IdentityMismatch)
@@ -168,16 +261,28 @@ func Mismatched(stdout, stderr []byte) bool {
 
 // Why Wi-Fi does not reach an inventory device, by hardware id, as the
 // discovery loop last saw it. Cleared when an attachment proves itself.
-var blockers sync.Map // id -> string
+type wirelessBlock struct {
+	why   string
+	until time.Time
+}
 
-func noteBlocked(id, why string) { blockers.Store(id, why) }
-func clearBlocked(id string)     { blockers.Delete(id) }
+var blockers sync.Map // id -> wirelessBlock
+
+// Bound stale diagnoses even when discovery itself stops or stalls.
+func noteBlocked(id, why string) {
+	blockers.Store(id, wirelessBlock{why, time.Now().Add(3 * discoveryInterval)})
+}
+func clearBlocked(id string) { blockers.Delete(id) }
 
 // WirelessBlocker says why the device advertises on Wi-Fi but Spyder
 // cannot use that, or "" when nothing is known against it.
 func WirelessBlocker(id string) string {
 	if v, ok := blockers.Load(id); ok {
-		return v.(string)
+		b := v.(wirelessBlock)
+		if time.Now().Before(b.until) {
+			return b.why
+		}
+		blockers.CompareAndDelete(id, b)
 	}
 	return ""
 }

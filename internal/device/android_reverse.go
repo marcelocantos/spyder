@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"sync"
 )
 
 // ReverseTCP maps device localhost:port to host localhost:port over USB.
@@ -33,6 +34,57 @@ func (a *AndroidAdapter) ReverseTCPContext(ctx context.Context, id string, port 
 		return fmt.Errorf("adb reverse for %s: %w: %s", id, err, truncate(string(stderr)+string(out), 200))
 	}
 	return nil
+}
+
+// AcquireReverseTCP returns the teardown for this acquisition alone.
+// An unsuccessful --no-rebind never grants ownership. Once the server
+// or transport changes, even an identical mapping belongs to someone else.
+func AcquireReverseTCP(ctx context.Context, id string, port int) (func() error, error) {
+	a := NewAndroidAdapter()
+	if !Unattended(ctx) {
+		if err := a.ReverseTCPContext(ctx, id, port); err != nil {
+			return nil, err
+		}
+		return func() error { return a.UnreverseTCP(id, port) }, nil
+	}
+	generation := ConnectionID(ctx, "android", id)
+	if generation == "" {
+		return nil, fmt.Errorf("cannot identify adb attachment for %s", id)
+	}
+	if err := a.ReverseTCPContext(ctx, id, port); err != nil {
+		return nil, err
+	}
+	base := WithUnattended(context.Background())
+	if WirelessAllowed(ctx) {
+		base = AllowWireless(base)
+	}
+	return sync.OnceValue(func() error {
+		cleanup, cancel := cleanupContext(base)
+		defer cancel()
+		return Mutate(cleanup, id, "reverse cleanup", func(ctx context.Context) error {
+			if Operation(ctx) != "port reverse removal" {
+				return ErrOutsideStage
+			}
+			if ConnectionID(ctx, "android", id) != generation {
+				return fmt.Errorf("adb attachment changed, refusing reverse cleanup on %s", id)
+			}
+			return ctx.Err()
+		}, func(ctx context.Context) (Staged, error) {
+			if ConnectionID(ctx, "android", id) != generation {
+				return Staged{}, fmt.Errorf("adb attachment changed, refusing reverse cleanup on %s", id)
+			}
+			mapped, err := HasReverseTCP(ctx, id, port)
+			if err != nil || !mapped {
+				return Staged{}, err
+			}
+			spec := fmt.Sprintf("tcp:%d", port)
+			_, stderr, err := mutatingAdb(ctx, "port reverse removal", "-s", id, "reverse", "--remove", spec)
+			if err != nil {
+				return Staged{}, fmt.Errorf("remove %s: %w: %s", spec, err, truncate(string(stderr), 160))
+			}
+			return Staged{}, nil
+		})
+	}), nil
 }
 
 // UnreverseTCP removes the device-side mapping when its listener stops.

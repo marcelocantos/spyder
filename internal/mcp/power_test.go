@@ -178,15 +178,15 @@ func TestRestoreReverses_RetriesUntilDeviceReturns(t *testing.T) {
 	calls := 0
 	orig := reverseAppChannel
 	t.Cleanup(func() { reverseAppChannel = orig })
-	reverseAppChannel = func(_ context.Context, id string, port int) error {
+	reverseAppChannel = func(_ context.Context, id string, port int) (func() error, error) {
 		calls++
 		if id != "R58TESTREV" || port != 41234 {
 			t.Errorf("unexpected reverse %s:%d", id, port)
 		}
 		if calls < 2 {
-			return errors.New("device 'R58TESTREV' not found")
+			return nil, errors.New("device 'R58TESTREV' not found")
 		}
-		return nil
+		return func() error { return nil }, nil
 	}
 	h.restoreReverses(adbserver.Event{Down: time.Now(), Up: time.Now()}, []adbReverse{{"R58TESTREV", 41234}})
 	if calls != 2 {
@@ -197,5 +197,18 @@ func TestRestoreReverses_RetriesUntilDeviceReturns(t *testing.T) {
 	h.reverseMu.Unlock()
 	if n != 1 {
 		t.Fatalf("tracked reverses %d", n)
+	}
+}
+
+func (h *Handler) noteReverse(deviceID string, port int, live bool) {
+	h.reverseMu.Lock()
+	defer h.reverseMu.Unlock()
+	if h.reverses == nil {
+		h.reverses = map[adbReverse]*reverseLease{}
+	}
+	if live {
+		h.reverses[adbReverse{deviceID, port}] = &reverseLease{}
+	} else {
+		delete(h.reverses, adbReverse{deviceID, port})
 	}
 }

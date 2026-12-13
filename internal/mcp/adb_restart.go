@@ -30,17 +30,9 @@ type adbReverse struct {
 	port     int
 }
 
-func (h *Handler) noteReverse(deviceID string, port int, live bool) {
-	h.reverseMu.Lock()
-	defer h.reverseMu.Unlock()
-	if h.reverses == nil {
-		h.reverses = map[adbReverse]bool{}
-	}
-	if live {
-		h.reverses[adbReverse{deviceID, port}] = true
-	} else {
-		delete(h.reverses, adbReverse{deviceID, port})
-	}
+type reverseLease struct {
+	remove   func() error
+	wireless bool
 }
 
 // OnADBServerRestart restores spyder's reverse mappings and publishes
@@ -67,18 +59,26 @@ nextMapping:
 			// A listener may have been unwound since the restart. Hold
 			// its registration through one send so cleanup always wins.
 			h.reverseMu.Lock()
-			if !h.reverses[r] {
+			lease := h.reverses[r]
+			if lease == nil {
 				h.reverseMu.Unlock()
 				continue nextMapping
 			}
 			ctx, cancel := context.WithDeadline(context.Background(), deadline)
+			if lease.wireless {
+				ctx = device.AllowWireless(ctx)
+			}
 			err = device.Mutate(device.WithUnattended(ctx), r.deviceID, "launch", func(ctx context.Context) error {
-				if !h.reverses[r] || device.Operation(ctx) != "port reverse" {
+				if h.reverses[r] != lease || device.Operation(ctx) != "port reverse" {
 					return device.ErrOutsideStage
 				}
 				return ctx.Err()
 			}, func(ctx context.Context) (device.Staged, error) {
-				return device.Staged{}, reverseAppChannel(ctx, r.deviceID, r.port)
+				remove, err := reverseAppChannel(ctx, r.deviceID, r.port)
+				if err == nil {
+					lease.remove = remove
+				}
+				return device.Staged{}, err
 			})
 			cancel()
 			h.reverseMu.Unlock()

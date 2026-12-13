@@ -18,10 +18,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/marcelocantos/spyder/internal/adbserver"
 	"github.com/marcelocantos/spyder/internal/agent"
 	"github.com/marcelocantos/spyder/internal/appchannel"
 	"github.com/marcelocantos/spyder/internal/device"
@@ -777,7 +779,7 @@ type launchArgs struct {
 // ctx, and nothing is launched once ctx has ended.
 func (h *Handler) launchOn(ctx context.Context, a *launchArgs) error {
 	adapter, id, bundleID := a.Adapter, a.ID, a.BundleID
-	var rollback func()
+	var rollback func(bool)
 	err := device.Mutate(ctx, id, "launch", a.Final, func(pctx context.Context) (device.Staged, error) {
 		// The launch's preparation: the app channel (and its USB
 		// reverse), the player's permissions, then the adapter's own
@@ -795,7 +797,7 @@ func (h *Handler) launchOn(ctx context.Context, a *launchArgs) error {
 	})
 	if err != nil {
 		if rollback != nil {
-			rollback()
+			rollback(!errors.Is(err, adbserver.ErrIdentity))
 		}
 		return err
 	}
@@ -811,10 +813,7 @@ func (h *Handler) launchOn(ctx context.Context, a *launchArgs) error {
 }
 
 // replaceable at the command boundary for hermetic transport tests.
-var reverseAppChannel = func(ctx context.Context, id string, port int) error {
-	return device.NewAndroidAdapter().ReverseTCPContext(ctx, id, port)
-}
-var unreverseAppChannel = func(id string, port int) error { return device.NewAndroidAdapter().UnreverseTCP(id, port) }
+var reverseAppChannel = device.AcquireReverseTCP
 
 // ensureAppChannelEnv injects SPYDER_APP_CHANNEL=host:port into the
 // env map unless the caller already supplied a value (caller wins so
@@ -834,7 +833,7 @@ func (h *Handler) ensureAppChannelEnv(ctx context.Context, env map[string]string
 	return h.prepareAppChannel(ctx, env, platform, deviceID, bundleID, nil)
 }
 
-func (h *Handler) prepareAppChannel(ctx context.Context, env map[string]string, platform, deviceID, bundleID string, rollback *func()) (map[string]string, error) {
+func (h *Handler) prepareAppChannel(ctx context.Context, env map[string]string, platform, deviceID, bundleID string, rollback *func(bool)) (map[string]string, error) {
 	if h.appChannel == nil {
 		return env, nil
 	}
@@ -881,7 +880,7 @@ func (h *Handler) prepareAppChannel(ctx context.Context, env map[string]string, 
 		return nil, fmt.Errorf("appchannel: %w", err)
 	}
 	if rollback != nil && created && device.Unattended(ctx) {
-		*rollback = l.Stop
+		*rollback = func(bool) { l.Stop() }
 	}
 	if usbAndroid && !created && device.Unattended(ctx) {
 		// adb restarts lose reverses even when the listener survives.
@@ -892,22 +891,44 @@ func (h *Handler) prepareAppChannel(ctx context.Context, env map[string]string, 
 		usbAndroid = !mapped
 	}
 	if usbAndroid {
-		reverse, remove := reverseAppChannel, unreverseAppChannel
-		if err := reverse(ctx, deviceID, l.Port); err != nil {
-			// Never fall back to an exposed LAN socket on a failed USB mapping.
+		remove, err := reverseAppChannel(ctx, deviceID, l.Port)
+		if err != nil {
 			return nil, fmt.Errorf("appchannel: USB reverse: %w", err)
 		}
-		h.noteReverse(deviceID, l.Port, true)
+		key := adbReverse{deviceID, l.Port}
+		lease := &reverseLease{remove: remove, wireless: device.WirelessAllowed(ctx)}
+		h.reverseMu.Lock()
+		if h.reverses == nil {
+			h.reverses = map[adbReverse]*reverseLease{}
+		}
+		h.reverses[key] = lease
+		h.reverseMu.Unlock()
+		var refused atomic.Bool
 		undo := sync.OnceFunc(func() {
-			h.noteReverse(deviceID, l.Port, false)
-			if err := remove(deviceID, l.Port); err != nil {
-				slog.Warn("appchannel: remove USB reverse", "device", deviceID, "port", l.Port, "error", err)
+			h.reverseMu.Lock()
+			defer h.reverseMu.Unlock()
+			if h.reverses[key] != lease {
+				return
+			}
+			delete(h.reverses, key)
+			if refused.Load() {
+				slog.Warn("appchannel: identity failed, reverse left untouched", "device", deviceID, "port", l.Port)
+				return
+			}
+			if err := lease.remove(); err != nil {
+				slog.Warn("appchannel: remove reverse", "device", deviceID, "port", l.Port, "error", err)
 			}
 		})
 		l.SetCleanup(undo)
-		if !created && rollback != nil && device.Unattended(ctx) {
-			// Roll back only this acquisition. The listener predates the launch.
-			*rollback = undo
+		if rollback != nil && device.Unattended(ctx) {
+			*rollback = func(verified bool) {
+				refused.Store(!verified)
+				if created {
+					l.Stop()
+				} else {
+					undo()
+				}
+			}
 		}
 	}
 	if env == nil {
