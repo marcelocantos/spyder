@@ -33,8 +33,12 @@ func TestParseHistory(t *testing.T) {
 	if !ok || !c.At.Equal(time.Date(2026, 12, 13, 18, 28, 41, 435e6, time.UTC)) {
 		t.Fatalf("last clear: %+v %v", c, ok)
 	}
-	if w := Learn(0, 15, got); w != 15 {
-		t.Fatalf("learned %d, want 15", w)
+	if w := OwnValue(15, got); w != 15 {
+		t.Fatalf("own value %d, want 15", w)
+	}
+	// Rigs toggled 0↔2 earlier; none of that is merged in.
+	if w := OwnValue(0, got[:4]); w != 2 {
+		t.Fatalf("own value after a clear of 2: %d, want 2", w)
 	}
 }
 
@@ -56,8 +60,12 @@ func TestNarrowedCountsAsCleared(t *testing.T) {
 	if !ok || c.New != 2 {
 		t.Fatalf("narrowing not found as a clear: %+v", c)
 	}
-	if w := Learn(0, 2, hist); w != 15 {
-		t.Fatalf("learned %d, want 15", w)
+	if w := OwnValue(2, hist); w != 15 {
+		t.Fatalf("own value %d, want 15", w)
+	}
+	// A holder that widened 2 to 6 is not an own value to keep.
+	if w := OwnValue(6, []Change{{Old: 2, New: 6}}); w != 6 {
+		t.Fatalf("a widening ends the walk: %d", w)
 	}
 }
 
@@ -78,5 +86,13 @@ func TestParseAsleep(t *testing.T) {
 	asleep, unlocked, _ = ParseAsleep("mWakefulness=Awake\n (current): deviceLocked=1,\n")
 	if asleep || unlocked {
 		t.Fatalf("awake and locked: asleep=%v unlocked=%v", asleep, unlocked)
+	}
+}
+
+func TestParseAttached(t *testing.T) {
+	out := "List of devices attached\nR5CR112X76K\tdevice\nemulator-5554\tdevice\n192.168.1.5:5555\tdevice\nadb-X._adb-tls-connect._tcp\tdevice\nRFCX\tunauthorized\nR8YY\tdevice\n\n"
+	got := ParseAttached(out)
+	if len(got) != 2 || got[0] != "R5CR112X76K" || got[1] != "R8YY" {
+		t.Fatalf("got %v", got)
 	}
 }

@@ -38,7 +38,19 @@ type Reservation struct {
 	ExpiresAt time.Time `json:"expires_at"`
 	Note      string    `json:"note,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
+	// AllowSleep lets the holder put the device to sleep: spyder does
+	// not restore its stay-awake setting while this lease lasts, and
+	// restores it when the lease ends (🎯T318).
+	AllowSleep bool `json:"allow_sleep,omitempty"`
 }
+
+// SettlingOwner holds a device between one lease ending and the next
+// starting, while spyder cleans up after the last holder (stops the apps
+// it launched, restores stay-awake). It is not a person or an agent.
+const SettlingOwner = "spyder:settling"
+
+// IsSettling reports whether r is a settling hold.
+func (r Reservation) IsSettling() bool { return r.Owner == SettlingOwner }
 
 // Normalizer maps a user-supplied device reference (alias or raw UUID)
 // to a canonical form used as the reservation key.
@@ -57,6 +69,11 @@ type Store struct {
 	state     map[string]Reservation // canonical device → reservation
 	// readOnly keeps the file as it was found (WithoutPersistence).
 	readOnly bool
+	// queue orders waiters; Acquire refuses a caller that would jump it.
+	queue *Queue
+	// settleTTL, when set, turns a lease that ends into a settling hold
+	// of at most this long; Settled ends it. Zero hands over at once.
+	settleTTL time.Duration
 }
 
 // Option configures a Store at construction.
@@ -113,6 +130,7 @@ func New(path string, opts ...Option) (*Store, error) {
 	for _, o := range opts {
 		o(s)
 	}
+	s.queue = NewQueue(func() time.Time { return s.now() })
 	if path != "" {
 		if err := s.load(); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("load reservations: %w", err)
@@ -122,14 +140,28 @@ func New(path string, opts ...Option) (*Store, error) {
 }
 
 // Conflict is returned when a caller tries to acquire, modify, or act
-// against a device that's already reserved by someone else.
+// against a device that's already reserved by someone else, or that
+// earlier callers are queued for.
 type Conflict struct {
 	Reservation Reservation
+	// Queued is set when the device is free but Waiting callers queued
+	// for it first; Head is the first of them.
+	Queued  bool
+	Device  string
+	Waiting int
+	Head    string
 }
 
 // Error implements error. Text includes the holder, expiry, and note
 // for human-friendly resolution.
 func (c *Conflict) Error() string {
+	if c.Queued {
+		return fmt.Sprintf("device %s is promised to the reservation queue: %d waiting ahead of you (first: %s)", c.Device, c.Waiting, c.Head)
+	}
+	if c.Reservation.IsSettling() {
+		return fmt.Sprintf("device %s is settling: spyder is cleaning up after its last holder (%s), until %s at the latest",
+			c.Reservation.Device, c.Reservation.Note, c.Reservation.ExpiresAt.Format(time.RFC3339))
+	}
 	msg := fmt.Sprintf("device %s is reserved by %s until %s",
 		c.Reservation.Device, c.Reservation.Owner,
 		c.Reservation.ExpiresAt.Format(time.RFC3339))
@@ -146,12 +178,25 @@ func IsConflict(err error) bool {
 }
 
 // Acquire places a new reservation on device. Returns a Conflict if
-// the device is already held by someone else. If the caller is the
+// the device is already held by someone else, is settling after its last
+// holder, or earlier callers are queued for it. If the caller is the
 // existing holder, the existing reservation is renewed with the new
 // TTL/note.
+//
+// Every path that takes a device (reserve, the queue's grants, pending
+// actions, standing orders) comes through here, so the queue's order
+// holds for all of them.
 func (s *Store) Acquire(device, owner string, ttl time.Duration, note string) (Reservation, error) {
+	return s.AcquireWith(device, owner, ttl, note, false)
+}
+
+// AcquireWith is Acquire with the lease's allow-sleep flag.
+func (s *Store) AcquireWith(device, owner string, ttl time.Duration, note string, allowSleep bool) (Reservation, error) {
 	if owner == "" {
 		return Reservation{}, errors.New("owner is required")
+	}
+	if owner == SettlingOwner {
+		return Reservation{}, errors.New("owner " + SettlingOwner + " is reserved for spyder")
 	}
 	if ttl <= 0 {
 		ttl = DefaultTTL
@@ -166,7 +211,8 @@ func (s *Store) Acquire(device, owner string, ttl time.Duration, note string) (R
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	if existing, ok := s.state[key]; ok && now.Before(existing.ExpiresAt) {
+	existing, held := s.liveLocked(key)
+	if held {
 		if existing.Owner != owner {
 			return Reservation{}, &Conflict{Reservation: existing}
 		}
@@ -175,6 +221,7 @@ func (s *Store) Acquire(device, owner string, ttl time.Duration, note string) (R
 		if note != "" {
 			existing.Note = note
 		}
+		existing.AllowSleep = allowSleep
 		s.state[key] = existing
 		_ = s.saveLocked()
 		s.changedLocked("renewed", existing)
@@ -182,15 +229,16 @@ func (s *Store) Acquire(device, owner string, ttl time.Duration, note string) (R
 			"device", key, "owner", owner, "ttl", ttl)
 		return existing, nil
 	}
-	if expired, ok := s.state[key]; ok {
-		s.changedLocked("expired", expired)
+	if head, n := s.queue.ahead(key, owner); n > 0 {
+		return Reservation{}, &Conflict{Queued: true, Device: key, Waiting: n, Head: head}
 	}
 	r := Reservation{
-		Device:    key,
-		Owner:     owner,
-		ExpiresAt: now.Add(ttl),
-		Note:      note,
-		CreatedAt: now,
+		Device:     key,
+		Owner:      owner,
+		ExpiresAt:  now.Add(ttl),
+		Note:       note,
+		CreatedAt:  now,
+		AllowSleep: allowSleep,
 	}
 	s.state[key] = r
 	_ = s.saveLocked()
@@ -198,6 +246,75 @@ func (s *Store) Acquire(device, owner string, ttl time.Duration, note string) (R
 	slog.Info("reservation acquired",
 		"device", key, "owner", owner, "ttl", ttl, "note", note)
 	return r, nil
+}
+
+// Queue returns the store's reservation queue.
+func (s *Store) Queue() *Queue { return s.queue }
+
+// EnableSettling makes a lease that ends (released or expired) pass
+// through a settling hold of at most ttl, until Settled. The caller that
+// enables it must call Settled after cleaning up.
+func (s *Store) EnableSettling(ttl time.Duration) {
+	s.mu.Lock()
+	s.settleTTL = ttl
+	s.mu.Unlock()
+}
+
+// Settled ends device's settling hold, handing it to whoever is next.
+// It is a no-op when the device is not settling.
+func (s *Store) Settled(device string) {
+	key := s.canonical(device)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.state[key]
+	if !ok || !r.IsSettling() {
+		return
+	}
+	delete(s.state, key)
+	_ = s.saveLocked()
+	s.changedLocked("settled", r)
+	slog.Info("reservation settled", "device", key, "after", s.now().Sub(r.CreatedAt).Round(time.Millisecond))
+}
+
+// liveLocked returns key's live reservation, ending it first when it has
+// expired (a settling hold in its place when settling is on).
+func (s *Store) liveLocked(key string) (Reservation, bool) {
+	r, ok := s.state[key]
+	if !ok {
+		return Reservation{}, false
+	}
+	if !s.now().After(r.ExpiresAt) {
+		return r, true
+	}
+	s.endLocked(key, r, "expired")
+	r, ok = s.state[key]
+	return r, ok
+}
+
+// endLocked ends lease r on key: it becomes a settling hold when
+// settling is on, or is removed. An expired settling hold is removed
+// (cleanup ran out of time; hand over anyway).
+func (s *Store) endLocked(key string, r Reservation, kind string) {
+	now := s.now()
+	switch {
+	case r.IsSettling():
+		delete(s.state, key)
+		s.changedLocked("settled", r)
+		slog.Warn("reservation settling timed out; handing over", "device", key)
+	case s.settleTTL > 0:
+		s.state[key] = Reservation{
+			Device:    key,
+			Owner:     SettlingOwner,
+			ExpiresAt: now.Add(s.settleTTL),
+			Note:      kind + " by " + r.Owner,
+			CreatedAt: now,
+		}
+		s.changedLocked(kind, r)
+	default:
+		delete(s.state, key)
+		s.changedLocked(kind, r)
+	}
+	_ = s.saveLocked()
 }
 
 // Release frees a reservation. Only the holder may release (or any
@@ -214,19 +331,18 @@ func (s *Store) Release(device, owner string) error {
 		return nil
 	}
 	if s.now().After(existing.ExpiresAt) {
-		delete(s.state, key)
-		_ = s.saveLocked()
-		s.changedLocked("expired", existing)
+		s.endLocked(key, existing, "expired")
 		slog.Info("reservation released (already expired)",
 			"device", key, "prev_owner", existing.Owner)
 		return nil
 	}
 	if existing.Owner != owner {
+		if existing.IsSettling() {
+			return nil // already released; spyder is cleaning up
+		}
 		return &Conflict{Reservation: existing}
 	}
-	delete(s.state, key)
-	_ = s.saveLocked()
-	s.changedLocked("released", existing)
+	s.endLocked(key, existing, "released")
 	slog.Info("reservation released", "device", key, "owner", owner)
 	return nil
 }
@@ -246,8 +362,8 @@ func (s *Store) Renew(device, owner string, ttl time.Duration) (Reservation, err
 	key := s.canonical(device)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	existing, ok := s.state[key]
-	if !ok || s.now().After(existing.ExpiresAt) {
+	existing, ok := s.liveLocked(key)
+	if !ok || existing.IsSettling() {
 		return Reservation{}, fmt.Errorf("no active reservation on %s", key)
 	}
 	if existing.Owner != owner {
@@ -272,17 +388,8 @@ func (s *Store) Authorize(device, owner string) error {
 	key := s.canonical(device)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	existing, ok := s.state[key]
-	if !ok {
-		return nil
-	}
-	if s.now().After(existing.ExpiresAt) {
-		delete(s.state, key)
-		_ = s.saveLocked()
-		s.changedLocked("expired", existing)
-		return nil
-	}
-	if existing.Owner == owner {
+	existing, ok := s.liveLocked(key)
+	if !ok || existing.Owner == owner {
 		return nil
 	}
 	return &Conflict{Reservation: existing}
@@ -301,17 +408,7 @@ func (s *Store) Get(device string) (Reservation, bool) {
 	key := s.canonical(device) // before locking (🎯T168)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r, ok := s.state[key]
-	if !ok {
-		return Reservation{}, false
-	}
-	if s.now().After(r.ExpiresAt) {
-		delete(s.state, key)
-		_ = s.saveLocked()
-		s.changedLocked("expired", r)
-		return Reservation{}, false
-	}
-	return r, true
+	return s.liveLocked(key)
 }
 
 func (s *Store) canonical(ref string) string {
@@ -325,20 +422,11 @@ func (s *Store) canonical(ref string) string {
 }
 
 func (s *Store) listLocked() []Reservation {
-	now := s.now()
-	dirty := false
 	out := make([]Reservation, 0, len(s.state))
-	for k, r := range s.state {
-		if now.After(r.ExpiresAt) {
-			delete(s.state, k)
-			s.changedLocked("expired", r)
-			dirty = true
-			continue
+	for k := range s.state {
+		if r, ok := s.liveLocked(k); ok {
+			out = append(out, r)
 		}
-		out = append(out, r)
-	}
-	if dirty {
-		_ = s.saveLocked()
 	}
 	return out
 }

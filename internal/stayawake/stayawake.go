@@ -42,16 +42,51 @@ const DefaultValue = PluggedAC | PluggedUSB | PluggedWireless | PluggedDock
 // cover.
 func Covers(v, want int) bool { return v != 0 && v&want == want }
 
-// Learn widens want with every plug source the device has been seen to
-// stay awake on: its current value and every value in its settings
-// history. The owner's value is the widest one; rigs only narrow or
-// clear it.
-func Learn(want, current int, history []Change) int {
-	want |= current
-	for _, c := range history {
-		want |= c.Old | c.New
+// OwnValue is the device's own value, before anything cleared or
+// narrowed it: starting from current, it walks back through the most
+// recent history entries for as long as each one cleared or narrowed
+// the setting to the value it left. A widening, or an entry that does
+// not explain the value, ends the walk. Values a holder set are never
+// merged in: only the value that was there before them counts.
+func OwnValue(current int, history []Change) int {
+	v := current
+	for i := len(history) - 1; i >= 0; i-- {
+		c := history[i]
+		if c.New != v || c.Old == 0 || Covers(c.New, c.Old) {
+			break
+		}
+		v = c.Old
 	}
-	return want
+	return v
+}
+
+// Attached lists the serials of USB-attached Android devices that are
+// online, from one cheap `adb devices` (no per-device model or OS probe).
+// Emulators and wireless-debugging connections are left out: stay-awake
+// while plugged in is about devices on a USB cable.
+func Attached(ctx context.Context, adb Adb) ([]string, error) {
+	out, err := adb(ctx, "devices")
+	if err != nil {
+		return nil, err
+	}
+	return ParseAttached(string(out)), nil
+}
+
+// ParseAttached parses `adb devices` output.
+func ParseAttached(out string) []string {
+	var serials []string
+	for line := range strings.SplitSeq(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 || f[1] != "device" {
+			continue
+		}
+		serial := f[0]
+		if strings.HasPrefix(serial, "emulator-") || strings.Contains(serial, ":") || strings.Contains(serial, "._adb-tls") {
+			continue
+		}
+		serials = append(serials, serial)
+	}
+	return serials
 }
 
 // Adb runs adb with the given arguments (including -s SERIAL).
@@ -264,6 +299,9 @@ type Status struct {
 	Woke bool `json:"woke,omitempty"`
 	// Error is the last failure to read or restore the setting.
 	Error string `json:"error,omitempty"`
+	// PausedBy names the holder of an allow_sleep lease: spyder leaves
+	// the setting alone until that lease ends, then restores it.
+	PausedBy string `json:"paused_by,omitempty"`
 	// CheckedAt is when spyder last read the setting.
 	CheckedAt time.Time `json:"checked_at"`
 }
