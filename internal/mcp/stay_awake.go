@@ -333,8 +333,14 @@ func (h *Handler) stayAwakeCheck(ctx context.Context, serial string) {
 	s.mu.Unlock()
 
 	if holder := h.allowSleepHolder(serial); holder != "" {
+		// Paused for this lease: read, so the row shows the truth, but
+		// change nothing.
+		v, err := stayawake.Read(ctx, adb, serial)
 		s.mu.Lock()
 		st.PausedBy = holder
+		if err == nil {
+			st.Value = v
+		}
 		s.mu.Unlock()
 		return
 	}
@@ -537,6 +543,9 @@ func (h *Handler) blameStayAwake(serial string, t time.Time, pkg string) string 
 	switch {
 	case exact != "":
 		return "reservation holder " + exact + via
+	case near != "" && nearBy < time.Second:
+		// Sub-second: the phone's clock and the Mac's disagree a little.
+		return "reservation holder " + near + via
 	case near != "":
 		return "reservation holder " + near + " (within " + nearBy.Round(time.Second).String() + " of its lease)" + via
 	case recent != "":

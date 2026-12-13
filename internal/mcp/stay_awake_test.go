@@ -368,7 +368,7 @@ func TestStayAwake_AllowSleepLease(t *testing.T) {
 	if v := r.f.get("R5CR112X76K").value; v != 1 {
 		t.Fatalf("restored during an allow_sleep lease: %d", v)
 	}
-	if st := r.h.stayAwakeStatusFor("R5CR112X76K"); st.PausedBy != "sleep-test" {
+	if st := r.h.stayAwakeStatusFor("R5CR112X76K"); st.PausedBy != "sleep-test" || st.Value != 1 {
 		t.Fatalf("status does not say who paused it: %+v", st)
 	}
 	r.f.set("R5CR112X76K", 0)
