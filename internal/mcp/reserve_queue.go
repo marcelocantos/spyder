@@ -182,7 +182,13 @@ func (h *Handler) reserveQueued(args map[string]any, owner string, ttl time.Dura
 		w = q.Join(owner, want, note, ttl, wait, keys)
 	}
 
-	hold := time.NewTimer(min(queuePollHold, time.Until(w.Deadline)))
+	// A caller that has just joined hears its place at once, so a person
+	// at the CLI sees where they stand; later calls hold for a change.
+	holdFor := min(queuePollHold, time.Until(w.Deadline))
+	if ticket == "" {
+		holdFor = 0
+	}
+	hold := time.NewTimer(holdFor)
 	defer hold.Stop()
 	for {
 		h.serveQueue()
