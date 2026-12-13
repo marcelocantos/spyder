@@ -14,6 +14,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/pending"
 	"github.com/marcelocantos/spyder/internal/standing"
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
 )
 
 func writeApp(t *testing.T, dir, name, bundle string, built time.Time) string {
@@ -158,5 +159,29 @@ func TestWarnAppSkipsWhatItCannotDo(t *testing.T) {
 	start := time.Now()
 	if out := h.warnApp(context.Background(), pending.Action{Platform: "android", DeviceID: "S", Params: params}); !strings.Contains(out, "not running") || time.Since(start) > time.Second {
 		t.Fatalf("a stopped app: out = %q after %v", out, time.Since(start))
+	}
+}
+
+// An alias that is edited to point at other hardware after an order was
+// made must never send the order's install there.
+func TestActionRefusesADeviceWhoseAliasNowMeansAnotherDevice(t *testing.T) {
+	h, _ := newInUseHandler(t)
+	called := 0
+	verbs := map[string]toolFunc{"install_app": func(map[string]any) (*mcpgo.CallToolResult, error) { called++; return toolText("ok") }}
+	run := func(deviceID string) *mcpgo.CallToolResult {
+		a := pending.Action{ID: "order-so-x", Device: "Fold", DeviceID: deviceID, Platform: "android"}
+		res, err := h.scopeVerbs(verbs, a, "pending:order-so-x")["install_app"](map[string]any{"path": "/x.apk"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if res := run("FOLDSERIAL"); res.IsError || called != 1 {
+		t.Fatalf("the named hardware was refused: %+v called=%d", res, called)
+	}
+	// The ASUS's serial: the alias "Fold" has been re-pointed since the order was made.
+	res := run("T1AIOC662722687")
+	if !res.IsError || called != 1 || !strings.Contains(contentText(res.Content), "different device") {
+		t.Fatalf("install went to the wrong device: %+v called=%d", res, called)
 	}
 }

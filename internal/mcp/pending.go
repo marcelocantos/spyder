@@ -222,6 +222,12 @@ func (h *Handler) scopeVerbs(verbs map[string]toolFunc, a pending.Action, owner 
 					return toolText("not launched: " + why)
 				}
 			}
+			// Whatever the alias means now, the action acts on the hardware
+			// it was created for (🎯T315): an inventory edited since then
+			// must not send an install to another device.
+			if err := h.assertActionTarget(a); err != nil {
+				return toolErr("%s: refused: %v", name, err)
+			}
 			if ref, ok := callArgs["device"].(string); ok && ref != "" {
 				if !h.sameDevice(ref, a) {
 					return toolErr("%s: pending action %s may only address %s, not %s", name, a.ID, a.Device, ref)
@@ -236,6 +242,26 @@ func (h *Handler) scopeVerbs(verbs map[string]toolFunc, a pending.Action, owner 
 		}
 	}
 	return verbs
+}
+
+// assertActionTarget refuses to act when the action's device alias no
+// longer resolves to the hardware id the action was made for.
+func (h *Handler) assertActionTarget(a pending.Action) error {
+	if a.DeviceID == "" {
+		return nil
+	}
+	if h.inventory != nil {
+		if e, ok := h.inventory.Lookup(a.Device); ok {
+			if a.DeviceID == e.AndroidSerial || a.DeviceID == e.IOSUUID || a.DeviceID == e.IOSCoreDevice {
+				return nil
+			}
+			return fmt.Errorf("%q now resolves to a different device than the one this action names (%s); not touching it", a.Device, a.DeviceID)
+		}
+	}
+	if a.Device != a.DeviceID {
+		return fmt.Errorf("%q is not in the inventory and is not the id %s this action names; not touching it", a.Device, a.DeviceID)
+	}
+	return nil
 }
 
 func (h *Handler) sameDevice(ref string, a pending.Action) bool {
