@@ -19,12 +19,12 @@ import (
 	"github.com/marcelocantos/spyder/internal/adbserver"
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/inventory"
-	"github.com/marcelocantos/spyder/internal/labtest"
+	"github.com/marcelocantos/spyder/internal/usbmuxstub"
 )
 
 // TestWirelessAlias_Live proves the same alias works before and after
 // losing every transport. Run make test-wireless in the lab pool with
-// wireless debugging on and the paired lab ASUS reserved through :3132.
+// wireless debugging on. Reserve the paired ASUS on the isolated daemon.
 func TestWirelessAlias_Live(t *testing.T) {
 	serial := os.Getenv("SPYDER_LIVE_WIFI_SERIAL")
 	if serial == "" {
@@ -35,7 +35,12 @@ func TestWirelessAlias_Live(t *testing.T) {
 	if !ok || entry.AndroidSerial != serial || entry.Platform != "android" || entry.Attrs["availability"] == "personal-daily" {
 		t.Fatal("unverified lab fixture")
 	}
-	labtest.ReserveName(t, alias)
+	mux, err := usbmuxstub.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mux.Close)
+	t.Setenv(usbmuxstub.EnvSocket, mux.Path())
 	dir := t.TempDir()
 	data, err := json.Marshal([]inventory.Entry{entry})
 	if err != nil {
@@ -60,6 +65,7 @@ func TestWirelessAlias_Live(t *testing.T) {
 	t.Setenv("SPYDER_DAEMON_URL", "http://"+addr)
 	t.Setenv("SPYDER_DATA_DIR", dir)
 	t.Setenv("SPYDER_IDLE_HALT", "off")
+	t.Setenv("SPYDER_IOS_TUNNEL_BINARY", filepath.Join(dir, "no-ios"))
 	t.Setenv("SPYDER_PIGEON_RELAY", "")
 	t.Setenv("ADB_MDNS_AUTO_CONNECT", "0")
 	t.Setenv("ADB_SERVER_SOCKET", "tcp:127.0.0.1:"+adbPort)
@@ -101,6 +107,10 @@ func TestWirelessAlias_Live(t *testing.T) {
 		}
 		return out
 	}
+	const owner = "spyder-t196"
+	cli("reserve", alias, "--as", owner, "--ttl", "300")
+	defer cli("release", alias, "--as", owner)
+	t.Logf("reserved %s on %s", alias, addr)
 	check := func() {
 		t.Helper()
 		deadline := time.Now().Add(45 * time.Second)
@@ -110,7 +120,21 @@ func TestWirelessAlias_Live(t *testing.T) {
 				t.Fatal(err)
 			}
 			rows := adbserver.ParseTransports(string(raw))
-			if len(rows) == 1 && rows[0].Online && rows[0].Wireless() && rows[0].Serial(t.Context(), inventory.New()) == serial {
+			// A dual-band phone may advertise two addresses. Every live
+			// attachment must be wireless and belong to our reserved hardware.
+			ready := false
+			for _, row := range rows {
+				if !row.Wireless() {
+					t.Fatalf("unexpected USB attachment: %s", row.Name)
+				}
+				if row.Online {
+					if row.Serial(t.Context(), inventory.New()) != serial {
+						t.Fatalf("unexpected wireless hardware: %s", row.Name)
+					}
+					ready = true
+				}
+			}
+			if ready {
 				break
 			}
 			if time.Now().After(deadline) {

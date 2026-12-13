@@ -218,16 +218,32 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 		return
 	}
 	seen := map[string]bool{}
-	for _, t := range ParseTransports(raw) {
+	rows := ParseTransports(raw)
+	for _, t := range rows {
 		if t.Online {
 			seen[strings.TrimSuffix(t.Name, ".")] = true
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, discoveryInterval)
 	defer cancel()
+	connected := map[string]bool{}
+	checked := false
 	for _, s := range found {
 		id := s.candidate(inv)
 		if id == "" || seen[s.address] || seen[s.instance+"."+connectService] || ctx.Err() != nil {
+			continue
+		}
+		// A phone may advertise several addresses. Verify existing
+		// network attachments once before opening another one.
+		if !checked {
+			for _, t := range rows {
+				if t.Wireless() {
+					connected[t.Serial(ctx, inv)] = true
+				}
+			}
+			checked = true
+		}
+		if connected[id] {
 			continue
 		}
 		seen[s.address] = true
@@ -238,6 +254,7 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 			slog.Warn("adb: wireless connection unverified", "device", id, "endpoint", s.address, "result", msg, "error", err, "probe", probeErr)
 			continue
 		}
+		connected[id] = true
 		slog.Info("adb: wireless device connected", "device", id, "endpoint", s.address)
 	}
 }

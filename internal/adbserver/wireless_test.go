@@ -36,7 +36,7 @@ esac
 `)
 	write("devices", "")
 	const valid = "adb-PHONE-xyz _adb-tls-connect._tcp. 192.168.1.2:12345\n"
-	write("services", valid+valid+
+	write("services", valid+valid+strings.ReplaceAll(valid, "1.2:", "1.4:")+
 		"adb-PHONE-abc _adb-tls-pairing._tcp. 192.168.1.2:9876\n"+
 		"adb-PHONE-abc _adb._tcp. 192.168.1.2:5555\n"+
 		"adb-OTHER-abc _adb-tls-connect._tcp. 192.168.1.3:4312\n"+

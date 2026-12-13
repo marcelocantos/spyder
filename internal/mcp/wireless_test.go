@@ -60,6 +60,7 @@ esac
 	check(wifi+usb, "com.example.usb", false)
 	check("PHONE offline transport_id:2\n"+wifi, "com.example.wifi", true)
 	check(mdns, "com.example.wifi", true)
+	check(wifi+mdns, "com.example.wifi", true)
 	check(wifi, "com.example.wifi", true)
 	r := dispatchJSON(t, h, "list_apps", map[string]any{"device": "192.168.1.2:3333"})
 	if r.IsError || !strings.Contains(resultText(t, &r), "com.example.wifi") {
