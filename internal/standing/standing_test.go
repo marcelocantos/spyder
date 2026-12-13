@@ -23,7 +23,7 @@ var (
 )
 
 func TestDecide(t *testing.T) {
-	build := Build{VersionCode: "1", BuiltAt: t0}
+	build := Build{VersionCode: "1", BuiltAt: t0, Fingerprint: "fp"}
 	older := t0.Add(-time.Hour)
 	newer := t0.Add(time.Hour)
 	for _, c := range []struct {
@@ -38,21 +38,27 @@ func TestDecide(t *testing.T) {
 		{"android: device installed after the build", build, Installed{Present: true, VersionCode: "1", UpdatedAt: newer}, nil, false},
 		{"versionCode lower never downgrades", Build{VersionCode: "3", BuiltAt: newer}, Installed{Present: true, VersionCode: "7", UpdatedAt: older}, nil, false},
 		{"versionCode higher installs despite an older mtime", Build{VersionCode: "9", BuiltAt: older}, Installed{Present: true, VersionCode: "7", UpdatedAt: newer}, nil, true},
-		{"ios: no record installs once", build, Installed{Present: true, VersionCode: "1"}, nil, true},
-		{"ios: newer than the ledger", build, Installed{Present: true}, &Ledger{BuiltAt: older}, true},
-		{"ios: same age as the ledger", build, Installed{Present: true}, &Ledger{BuiltAt: t0}, false},
-		{"ios: older than the ledger never downgrades", build, Installed{Present: true}, &Ledger{BuiltAt: newer}, false},
+		{"ios: same version, no record installs once", build, Installed{Present: true, VersionCode: "1"}, nil, true},
+		{"ios: same version, newer than the ledger", build, Installed{Present: true, VersionCode: "1"}, &Ledger{Fingerprint: "old", BuiltAt: older}, true},
+		{"ios: same version, same age as the ledger", build, Installed{Present: true, VersionCode: "1"}, &Ledger{Fingerprint: "old", BuiltAt: t0}, false},
+		{"ios: same version, older than the ledger", build, Installed{Present: true, VersionCode: "1"}, &Ledger{Fingerprint: "old", BuiltAt: newer}, false},
 		// Finding 5: iOS reports CFBundleVersion, so an order with no
 		// record of its own cannot replace a newer build with an older one.
 		{"ios: no record, device holds a higher version", Build{VersionCode: "41", BuiltAt: newer}, Installed{Present: true, VersionCode: "42"}, nil, false},
 		{"ios: no record, dotted version lower", Build{VersionCode: "1.4.9", BuiltAt: newer}, Installed{Present: true, VersionCode: "1.10.0"}, nil, false},
 		{"ios: no record, dotted version higher", Build{VersionCode: "1.10.0", BuiltAt: older}, Installed{Present: true, VersionCode: "1.4.9"}, nil, true},
-		{"ios: no record and nothing to compare", Build{BuiltAt: newer}, Installed{Present: true}, nil, false},
-		{"ios: no record and an unreadable device version", Build{VersionCode: "7", BuiltAt: newer}, Installed{Present: true, VersionCode: "7b3"}, nil, false},
-		{"the ledger names this build", Build{VersionCode: "1", BuiltAt: t0, Fingerprint: "fp"}, Installed{Present: true, VersionCode: "1"}, &Ledger{Fingerprint: "fp", BuiltAt: t0}, false},
-		{"android: the ledger names this build although the device's clock runs behind the host's", Build{VersionCode: "1", BuiltAt: t0, Fingerprint: "fp"}, Installed{Present: true, VersionCode: "1", UpdatedAt: older}, &Ledger{Fingerprint: "fp", BuiltAt: t0}, false},
-		{"the ledger names this build but the app is gone", Build{VersionCode: "1", BuiltAt: t0, Fingerprint: "fp"}, Installed{}, &Ledger{Fingerprint: "fp", BuiltAt: t0}, true},
-		{"the last install of this build left its expansion files off", Build{VersionCode: "1", BuiltAt: t0, Fingerprint: "fp"}, Installed{Present: true, VersionCode: "1", UpdatedAt: newer}, &Ledger{Fingerprint: "fp", BuiltAt: t0, Incomplete: true}, true},
+		{"the same non-numeric version on both sides is the same version", Build{VersionCode: "2026.12-dev", BuiltAt: t0}, Installed{Present: true, VersionCode: "2026.12-dev"}, nil, true},
+		{"the ledger names this build", build, Installed{Present: true, VersionCode: "1"}, &Ledger{Fingerprint: "fp", BuiltAt: t0}, false},
+		{"android: the ledger names this build although the device's clock runs behind the host's", build, Installed{Present: true, VersionCode: "1", UpdatedAt: older}, &Ledger{Fingerprint: "fp", BuiltAt: t0}, false},
+		{"the ledger names this build but the app is gone", build, Installed{}, &Ledger{Fingerprint: "fp", BuiltAt: t0}, true},
+		{"the last install of this build left its expansion files off", build, Installed{Present: true, VersionCode: "1", UpdatedAt: newer}, &Ledger{Fingerprint: "fp", BuiltAt: t0, Incomplete: true}, true},
+		// Round 2, P1.9: the downgrade rule has no exceptions.
+		{"an incomplete v7 is not preferred over an installed v8", Build{VersionCode: "7", BuiltAt: newer, Fingerprint: "fp7"}, Installed{Present: true, VersionCode: "8", UpdatedAt: older}, &Ledger{Fingerprint: "fp7", BuiltAt: newer, Incomplete: true}, false},
+		{"ios: an unreadable device version is not settled by build times", Build{VersionCode: "7", BuiltAt: newer}, Installed{Present: true, VersionCode: "7b3"}, &Ledger{Fingerprint: "old", BuiltAt: older}, false},
+		{"ios: a missing device version is not settled by build times", Build{VersionCode: "7", BuiltAt: newer}, Installed{Present: true}, &Ledger{Fingerprint: "old", BuiltAt: older}, false},
+		{"ios: a missing build version is not settled by build times", Build{BuiltAt: newer}, Installed{Present: true, VersionCode: "7"}, &Ledger{Fingerprint: "old", BuiltAt: older}, false},
+		{"android: an unreadable version is not settled by the device's install time", Build{VersionCode: "x", BuiltAt: newer}, Installed{Present: true, VersionCode: "7", UpdatedAt: older}, nil, false},
+		{"no record and nothing to compare", Build{BuiltAt: newer}, Installed{Present: true}, nil, false},
 	} {
 		got, why := Decide(c.b, c.inst, c.last)
 		if got != c.want {
@@ -901,5 +907,55 @@ func TestAddReturnsACopyTheWatcherDoesNotTouch(t *testing.T) {
 	}
 	if len(o.Status) != 0 {
 		t.Fatalf("the returned order changed under the caller: %+v", o.Status)
+	}
+}
+
+// Round 2, P2.10: what Prepare did is taken back when the order is not
+// registered, and Prepare is not called for an order that is refused.
+func TestPrepareIsUndoneWhenTheOrderIsNotRegistered(t *testing.T) {
+	w := newWorld()
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	m, err := Open(w.args(filepath.Join(dir, "orders.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, undone := 0, 0
+	r := order(fold)
+	r.Prepare = func(Order) (func(), error) { prepared++; return func() { undone++ }, nil }
+
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Add(r); err == nil {
+		t.Fatal("Add with an unwritable store succeeded")
+	}
+	_ = os.Chmod(dir, 0o700)
+	if prepared != 1 || undone != 1 {
+		t.Fatalf("prepared=%d undone=%d, want the preparation taken back", prepared, undone)
+	}
+	if _, err := m.Add(r); err != nil {
+		t.Fatal(err)
+	}
+	if prepared != 2 || undone != 1 {
+		t.Fatalf("prepared=%d undone=%d after a successful add", prepared, undone)
+	}
+	if _, err := m.Add(r); err == nil { // one order per app per platform
+		t.Fatal("a second order was registered")
+	}
+	if prepared != 2 {
+		t.Fatal("Prepare ran for an order that was refused")
+	}
+	r2 := order(lab)
+	r2.BundleID = "com.example.other"
+	r2.Prepare = func(Order) (func(), error) { return nil, errors.New("no build to adopt") }
+	if _, err := m.Add(r2); err == nil || !strings.Contains(err.Error(), "nothing registered") {
+		t.Fatalf("err = %v", err)
+	}
+	if n := len(m.List()); n != 1 {
+		t.Fatalf("%d orders, want the one that was registered", n)
 	}
 }

@@ -402,18 +402,31 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 	// Reservation, alias and resolve calls look the inventory up many
 	// times a second; check the file at most once a second (🎯T168).
 	invStore.SetRecheckInterval(time.Second)
+	// One daemon writes a data directory's durable stores (🎯T315):
+	// reservations, standing orders, pending actions and the record of
+	// installed builds are whole-file stores, and a second daemon on the
+	// same directory would overwrite this one's changes and run the same
+	// orders on the same devices. A daemon that is not the writer reads
+	// the reservations that were there when it started, keeps its own in
+	// memory, and runs nothing unattended.
+	writer := true
+	if err := datalock.Acquire(paths.Base(), "spyder serve "+cfg.Addr); err != nil {
+		writer = false
+		slog.Error("this daemon is not the writer of its data directory: its reservations stay in memory, and standing orders, pending actions and the build ledger are off. Give it its own SPYDER_DATA_DIR to use them", "error", err)
+	}
 	resvPath := filepath.Join(paths.Base(), "reservations.json")
-	resvStore, err := reservations.New(
-		resvPath,
-		reservations.WithNormalizer(func(ref string) string {
-			if entry, ok := invStore.Lookup(ref); ok && entry.Alias != "" {
-				return entry.Alias
-			}
-			return ref
-		}),
-	)
+	resvOpts := []reservations.Option{reservations.WithNormalizer(func(ref string) string {
+		if entry, ok := invStore.Lookup(ref); ok && entry.Alias != "" {
+			return entry.Alias
+		}
+		return ref
+	})}
+	if !writer {
+		resvOpts = append(resvOpts, reservations.WithoutPersistence())
+	}
+	resvStore, err := reservations.New(resvPath, resvOpts...)
 	if err != nil {
-		slog.Warn("reservations unavailable; strict mode disabled",
+		slog.Error("reservations unavailable; strict mode disabled, and nothing unattended will run: without them nothing says who else is on a device",
 			"path", resvPath, "error", err)
 		resvStore = nil
 	}
@@ -501,13 +514,9 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 	} else {
 		handler.SetNotifications(notifications)
 	}
-	// Standing orders, pending actions and the record of installed builds
-	// are whole-file stores with one writer (🎯T315). A second daemon on
-	// the same data directory would overwrite this one's changes and run
-	// the same orders on the same devices, so it runs without them.
-	if err := datalock.Acquire(paths.Base(), "spyder serve "+cfg.Addr); err != nil {
-		slog.Error("standing orders, pending actions and the build ledger are off in this daemon: another daemon owns them. Give this one its own SPYDER_DATA_DIR to use them", "error", err)
-	} else {
+	// Unattended work needs this daemon to be the writer of its data
+	// directory and to have its reservations.
+	if writer && resvStore != nil {
 		openOrders(handler)
 	}
 	handler.SetVerifyStateDir(paths.VerifyDir())

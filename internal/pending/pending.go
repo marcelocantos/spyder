@@ -99,6 +99,11 @@ type Action struct {
 	// Any other script is assumed not to be, and a run the daemon's stop
 	// cut short ends as failed instead of starting over.
 	Replayable bool `json:"replayable,omitempty"`
+	// Steps are the steps of the plan that a run has recorded (Mark): an
+	// install that finished, a launch that was about to be sent. A run
+	// that resumes after the daemon stopped skips them, so the app is
+	// not opened over its owner a second time.
+	Steps []string `json:"steps,omitempty"`
 	// Attempts counts runs started.
 	Attempts    int    `json:"attempts,omitempty"`
 	Output      string `json:"output,omitempty"`
@@ -298,6 +303,30 @@ func (m *Manager) Add(req Request) (Action, error) {
 	return r.Action, nil
 }
 
+// Mark records, durably, that a running action has reached a step of its
+// plan. It fails when the action is not running or the store cannot be
+// written; a caller that marks a step before taking it must then not
+// take it.
+func (m *Manager) Mark(id, step string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.records[id]
+	if !ok || r.State != StateRunning {
+		return fmt.Errorf("pending action %s is not running", id)
+	}
+	if slices.Contains(r.Steps, step) {
+		return nil
+	}
+	old := r
+	r.Steps = append(slices.Clone(r.Steps), step)
+	m.records[id] = r
+	if err := m.saveLocked(); err != nil {
+		m.records[id] = old
+		return fmt.Errorf("record step %q of %s: %w", step, id, err)
+	}
+	return nil
+}
+
 // List returns every action, newest first.
 func (m *Manager) List() []Action {
 	m.mu.Lock()
@@ -445,11 +474,33 @@ func (m *Manager) job(ctx, daemon context.Context, id string) {
 			m.mu.Unlock()
 			return
 		}
+		if !time.Now().Before(r.ExpiresAt) {
+			// Ready, but only as the deadline passed: it has expired.
+			blocked := r.Blocked
+			m.mu.Unlock()
+			expire(blocked)
+			return
+		}
+		waiting := r
 		now := time.Now()
 		r.State, r.StartedAt, r.Error = StateRunning, &now, ""
 		r.Attempts++
 		m.records[id] = r
-		m.persistLocked()
+		// The action runs only once the file says it is running. If it
+		// ran on an unsaved "running", a daemon that stopped mid-run
+		// would find it "waiting" on disk and run it again from the top.
+		if err := m.saveLocked(); err != nil {
+			m.records[id] = waiting
+			r = waiting
+			m.mu.Unlock()
+			slog.Error("pending action: not run: its running state could not be saved; trying again", "id", id, "path", m.args.Path, "error", err)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(waitRetry):
+			}
+			continue
+		}
 		m.mu.Unlock()
 		slog.Info("pending action: device ready; running", "id", id, "device", r.Device, "when", r.When)
 

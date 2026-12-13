@@ -46,24 +46,46 @@ func TestPendingAction_RunsOnItsDeviceUnderReservation(t *testing.T) {
 	}
 }
 
-func TestPendingAction_ScriptCannotReachAnotherDevice(t *testing.T) {
+// Round 2 of the review: unattended work runs no scripts. An action
+// with a script of its own is refused when it is made and, if an older
+// daemon stored one, when it comes to run; nothing reaches a device.
+func TestPendingAction_ScriptsAreNotRunUnattended(t *testing.T) {
 	launched := false
 	stub := &stubAdapter{launchApp: func(string, string, map[string]string) error { launched = true; return nil }}
 	h, _ := newHandlerWithReservations(t, stub, stub)
 	a := pending.Action{ID: "pa-2", Device: "Raspberry", DeviceID: "R5CR112X76K", Platform: "android"}
-	for script, want := range map[string]string{
-		`launch_app(device = "iPad", bundle_id = "x")`: "may only address Raspberry",
-		`devices()`:              "not available in a pending action",
-		`run_script(name = "x")`: "not available in a pending action",
+	for _, script := range []string{
+		`launch_app(bundle_id = "x")`,
+		`ensure_session(bundle_id = "x")`,
+		`deploy_app(path = "/x.apk")`,
+		`input_tap(x = 1, y = 1)`,
+		pendingShorthand + `input_text(text = "x")`,
 	} {
 		a.Script = script
 		_, err := h.RunPendingAction(context.Background(), a)
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: err %v, want %q", script, err, want)
+		if err == nil || !strings.Contains(err.Error(), "no longer runs scripts unattended") {
+			t.Errorf("%s: err %v, want a refusal to run scripts unattended", script, err)
 		}
 	}
 	if launched {
-		t.Fatal("a script reached a device other than its own")
+		t.Fatal("a script reached a device")
+	}
+	m, err := pending.Open(&pending.Args{Path: t.TempDir() + "/pending.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.SetPending(m)
+	for _, args := range []map[string]any{
+		{"device": "Raspberry", "script": "emit(1)", "t3_thread": "t"},
+		{"device": "Raspberry", "script_path": "bundled:fold_cycle", "t3_thread": "t"},
+	} {
+		r := dispatchJSON(t, h, "pending_add", args)
+		if !r.IsError || !strings.Contains(resultText(t, &r), "no longer runs scripts unattended") {
+			t.Errorf("pending_add %v: %s", args, resultText(t, &r))
+		}
+	}
+	if n := len(m.List()); n != 0 {
+		t.Fatalf("%d scripted action(s) registered", n)
 	}
 }
 

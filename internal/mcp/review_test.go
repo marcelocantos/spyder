@@ -24,7 +24,25 @@ import (
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 )
 
-func init() { buildSettle = 0 }
+// Builds in these tests are written with a build time in the past, as a
+// finished build has, so the real settle time (buildSettle) applies and
+// nothing here shortens it. Tests about a build that was just written
+// wait it out.
+
+// The stand-in APKs are text: "apk <package> <versionCode>".
+func init() {
+	apkIdentity = func(path string) (device.APKIdentity, error) {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return device.APKIdentity{}, err
+		}
+		f := strings.Fields(string(b))
+		if len(f) < 3 || f[0] != "apk" {
+			return device.APKIdentity{}, errors.New("not an APK")
+		}
+		return device.APKIdentity{Package: f[1], VersionCode: f[2]}, nil
+	}
+}
 
 // touched records what an adapter was asked to do, and to which id.
 type touched struct {
@@ -108,22 +126,26 @@ func TestInventoryEditDuringTheGateWaitNeverReachesAnotherDevice(t *testing.T) {
 ]`
 	const removed = `[{"alias": "Lab", "platform": "android", "android_serial": "LABSERIAL"}]`
 	const nowIOS = `[{"alias": "Fold", "platform": "ios", "ios_uuid": "00008103-001122334455667A"}]`
+	// Round 2: an entry whose alias is the pinned serial, listed first,
+	// used to win the lookup of that serial.
+	const aliasIsSerial = `[
+  {"alias": "FOLDSERIAL", "platform": "android", "android_serial": "LABSERIAL"},
+  {"alias": "Fold", "platform": "android", "android_serial": "FOLDSERIAL"}
+]`
 	root := t.TempDir()
-	app := writeApp(t, root, "a", appName, time.Now().Add(-time.Hour))
-	for _, script := range []string{
-		`emit(install_app(path = "` + app + `"))`,
-		`emit(launch_app(bundle_id = "` + appName + `"))`,
-		`emit(terminate_app(bundle_id = "` + appName + `"))`,
+	apk := writeAPK(t, root, "app-1.apk", time.Now().Add(-time.Hour))
+	for verb, params := range map[string]map[string]string{
+		"install": {"install": apk},
+		"launch":  {"launch": appName},
 	} {
-		verb, _, _ := strings.Cut(strings.TrimPrefix(script, "emit("), "(")
-		for name, edit := range map[string]string{"alias re-pointed at another serial": swapped, "alias removed": removed, "alias now another platform": nowIOS} {
+		for name, edit := range map[string]string{"alias re-pointed at another serial": swapped, "alias removed": removed, "alias now another platform": nowIOS, "another entry takes the serial as its alias": aliasIsSerial} {
 			t.Run(verb+"/"+name, func(t *testing.T) {
 				h, ad := newInUseHandler(t)
 				h.SetSnapshotDir(filepath.Join(t.TempDir(), "snap"))
 				ad.set(asleep, nil)
 				c := &touched{}
 				recordCalls(ad, c)
-				a := pending.Action{ID: "pa-race", Device: "Fold", DeviceID: "FOLDSERIAL", Platform: "android", Script: script}
+				a := pending.Action{ID: "pa-race", Device: "Fold", DeviceID: "FOLDSERIAL", Platform: "android", Script: pendingShorthand, Params: params}
 
 				release := holdGate(t, h, "Fold")
 				errc := make(chan error, 1)
@@ -149,7 +171,7 @@ func TestInventoryEditDuringTheGateWaitNeverReachesAnotherDevice(t *testing.T) {
 			ad.set(asleep, nil)
 			c := &touched{}
 			recordCalls(ad, c)
-			a := pending.Action{ID: "pa-ok", Device: "Fold", DeviceID: "FOLDSERIAL", Platform: "android", Script: script}
+			a := pending.Action{ID: "pa-ok", Device: "Fold", DeviceID: "FOLDSERIAL", Platform: "android", Script: pendingShorthand, Params: params}
 			release := holdGate(t, h, "Fold")
 			errc := make(chan error, 1)
 			go func() { _, err := h.RunPendingAction(context.Background(), a); errc <- err }()
@@ -193,42 +215,36 @@ func TestActionRefusesADeviceWhoseAliasNowMeansAnotherDevice(t *testing.T) {
 	}
 }
 
-// seedIdentity makes path read as an APK of bundle without aapt.
-func seedIdentity(t *testing.T, path, bundle, version string) {
-	t.Helper()
-	fp, err := artifactFingerprint(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	identityCache.mu.Lock()
-	identityCache.m[fp] = buildIdentity{BundleID: bundle, VersionCode: version}
-	identityCache.mu.Unlock()
-}
-
+// writeAPK writes a stand-in APK of appName, versionCode 7, built at built.
 func writeAPK(t *testing.T, dir, name string, built time.Time) string {
 	t.Helper()
+	return writeAPKOf(t, dir, name, appName, "7", built)
+}
+
+func writeAPKOf(t *testing.T, dir, name, pkg, version string, built time.Time) string {
+	t.Helper()
 	p := filepath.Join(dir, name)
-	if err := os.WriteFile(p, []byte("apk "+name), 0o644); err != nil {
+	if err := os.WriteFile(p, []byte("apk "+pkg+" "+version+" "+name), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chtimes(p, built, built); err != nil {
 		t.Fatal(err)
 	}
-	seedIdentity(t, p, appName, "7")
 	return p
 }
 
 // orderWorld is a handler with a real standing manager on the Fold, an
 // adb stub and one build.
 type orderWorld struct {
-	h         *Handler
-	ad        *activityAdapter
-	m         *standing.Manager
-	calls     *touched
-	apk       string
-	mu        sync.Mutex
-	broadcast int
-	onWarn    func()
+	h          *Handler
+	ad         *activityAdapter
+	m          *standing.Manager
+	calls      *touched
+	apk        string
+	ordersPath string
+	mu         sync.Mutex
+	broadcast  int
+	onWarn     func()
 }
 
 func newOrderWorld(t *testing.T) *orderWorld {
@@ -254,7 +270,7 @@ func newOrderWorld(t *testing.T) *orderWorld {
 			}
 			return []byte("Broadcast completed: result=0\n"), nil, nil
 		case strings.Contains(joined, "dumpsys package"):
-			return []byte("tz=+0000\n"), nil, nil // the app is not installed
+			return []byte("tz=+0000\npm=ok\nprobe=done\n"), nil, nil // the app is not installed
 		}
 		return nil, nil, nil
 	})
@@ -264,7 +280,8 @@ func newOrderWorld(t *testing.T) *orderWorld {
 	t.Cleanup(func() { t3ThreadSend = old })
 
 	args := w.h.StandingArgs()
-	args.Path = filepath.Join(t.TempDir(), "orders.json")
+	w.ordersPath = filepath.Join(t.TempDir(), "orders.json")
+	args.Path = w.ordersPath
 	args.Interval = 20 * time.Millisecond
 	args.Wait = func(context.Context, string, string) error { return nil }
 	args.Ready = func(context.Context, string, string) (bool, string, error) { return true, "", nil }
@@ -380,6 +397,9 @@ func TestAdoptIsRecordedBeforeTheOrderCanRun(t *testing.T) {
 	if !r.IsError || !strings.Contains(resultText(t, &r), "nothing registered") {
 		t.Fatalf("order_add with an unwritable ledger: %s", resultText(t, &r))
 	}
+	if _, ok := w.h.ledger.last("FOLDSERIAL", appName); ok {
+		t.Fatal("a record of the adopted build was left although nothing was registered")
+	}
 	if n := len(w.m.List()); n != 0 {
 		t.Fatalf("%d order(s) registered although the adopted build was not recorded", n)
 	}
@@ -482,7 +502,7 @@ func TestDirectInstallOfABuildThatChangedIsNotRecorded(t *testing.T) {
 	ad.stubAdapter.installApp = func(string, string) error {
 		return os.WriteFile(filepath.Join(app, "Info.plist"), []byte("half a build"), 0o644)
 	}
-	installed, err := h.installOn(context.Background(), ad, "DEV", app, appName, nil)
+	installed, err := h.installOn(context.Background(), &installArgs{Adapter: ad, ID: "DEV", Path: app, BundleID: appName})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,7 +543,7 @@ func TestLedgerIsWrittenOnlyAfterEveryPart(t *testing.T) {
 	}
 	ad := &obbAdapter{stubAdapter: &stubAdapter{}, obbErr: errors.New("device not connected")}
 	ad.ledgerAtPush = func() bool { _, ok := h.ledger.last("DEV", appName); return ok }
-	_, err := h.installOn(context.Background(), ad, "DEV", apk, appName, nil)
+	_, err := h.installOn(context.Background(), &installArgs{Adapter: ad, ID: "DEV", Path: apk, BundleID: appName})
 	if err == nil || !strings.Contains(err.Error(), "OBB push failed") {
 		t.Fatalf("err = %v", err)
 	}
@@ -538,7 +558,7 @@ func TestLedgerIsWrittenOnlyAfterEveryPart(t *testing.T) {
 		t.Fatal("the order does not learn the install was incomplete")
 	}
 	ad.obbErr = nil
-	if _, err := h.installOn(context.Background(), ad, "DEV", apk, appName, nil); err != nil {
+	if _, err := h.installOn(context.Background(), &installArgs{Adapter: ad, ID: "DEV", Path: apk, BundleID: appName}); err != nil {
 		t.Fatal(err)
 	}
 	if e, _ := h.ledger.last("DEV", appName); e.Incomplete {
@@ -549,8 +569,6 @@ func TestLedgerIsWrittenOnlyAfterEveryPart(t *testing.T) {
 // Finding 6: a build that was written a moment ago is given time to
 // settle before it is copied.
 func TestSnapshotWaitsForABuildToSettle(t *testing.T) {
-	buildSettle = 150 * time.Millisecond
-	t.Cleanup(func() { buildSettle = 0 })
 	h := newTestHandler(t)
 	h.SetSnapshotDir(filepath.Join(t.TempDir(), "snap"))
 	app := writeApp(t, t.TempDir(), "a", appName, time.Now())
@@ -560,8 +578,8 @@ func TestSnapshotWaitsForABuildToSettle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.dropSnapshot(snap)
-	if waited := time.Since(start); waited < 100*time.Millisecond {
-		t.Fatalf("copied a build written %v ago", waited)
+	if waited := time.Since(start); waited < buildSettle-200*time.Millisecond {
+		t.Fatalf("copied a build written %v ago, want it left to settle for %v", waited, buildSettle)
 	}
 }
 
@@ -659,5 +677,394 @@ func TestRelaunchWaitsForTheDeviceToSayWhatIsInFront(t *testing.T) {
 	defer cancel()
 	if why := h.relaunchBlocker(ctx, foldTarget, appName); why != launchUnknown {
 		t.Fatalf("relaunch with no evidence of what is in front: %q", why)
+	}
+}
+
+// --- round 2: the review of 71315d9e..3b23d6bc ------------------------------
+
+// ctxInstaller is an Android stub whose install ends with its context,
+// as adb's does.
+type ctxInstaller struct {
+	*activityAdapter
+	started chan struct{}
+	ended   chan error
+}
+
+func (a *ctxInstaller) InstallAppContext(ctx context.Context, id, path string) error {
+	close(a.started)
+	<-ctx.Done()
+	a.ended <- ctx.Err()
+	return ctx.Err()
+}
+
+// P0.1. The owner comes back while the build is being prepared: a build
+// written a moment ago is left to settle (the real two seconds) before
+// it is copied. Nothing decided before that wait may be acted on after
+// it: no warning is sent and the app is not replaced.
+func TestOwnerReturningWhileTheBuildSettlesIsNotInstalledOver(t *testing.T) {
+	w := newOrderWorld(t)
+	w.ad.set(asleep, nil)
+	// The build lands now; the order sees it at once and has to let it settle.
+	now := time.Now()
+	if err := os.Chtimes(w.apk, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.m.Add(w.request()); err != nil { // when=idle
+		t.Fatal(err)
+	}
+	waitFor(t, "the order to start on the build", func() bool { return w.status().State == standing.StateInstall })
+	// Part-way through the settle wait the owner picks the phone up, in the app.
+	time.Sleep(buildSettle / 4)
+	w.ad.set(idleFor(withForeground(awake, appName), time.Second), nil)
+	waitFor(t, "the deferral", func() bool { return w.status().State == standing.StateDeferred })
+	time.Sleep(200 * time.Millisecond)
+	if n := w.warned(); n != 0 {
+		t.Fatalf("the app was warned %d time(s) of a replacement that must not happen", n)
+	}
+	if calls := w.calls.all(); len(calls) != 0 {
+		t.Fatalf("the app was replaced under the owner's hands: %v", calls)
+	}
+	if d := w.status().Detail; !strings.Contains(d, "open on the screen") {
+		t.Fatalf("detail = %q", d)
+	}
+}
+
+// P0.1, the same window for a pending action with when=idle: it goes
+// back to waiting, having touched nothing.
+func TestIdleActionWhoseOwnerReturnsWhileTheBuildSettlesGoesBackToWaiting(t *testing.T) {
+	h, ad := newInUseHandler(t)
+	h.SetSnapshotDir(filepath.Join(t.TempDir(), "snap"))
+	c := &touched{}
+	recordCalls(ad, c)
+	ad.set(asleep, nil)
+	apk := writeAPK(t, t.TempDir(), "app-1.apk", time.Now())
+	go func() {
+		time.Sleep(buildSettle / 4)
+		ad.set(idleFor(withForeground(awake, appName), time.Second), nil)
+	}()
+	a := pending.Action{ID: "pa-settle", Device: "Fold", DeviceID: "FOLDSERIAL", Platform: "android", When: pending.WhenIdle,
+		Script: pendingShorthand, Params: map[string]string{"install": apk}}
+	_, err := h.RunPendingAction(context.Background(), a)
+	var notYet *pending.NotYet
+	if !errors.As(err, &notYet) || !strings.Contains(notYet.Reason, "open on the screen") {
+		t.Fatalf("err = %v, want the action sent back to waiting because the app is in front", err)
+	}
+	if calls := c.all(); len(calls) != 0 {
+		t.Fatalf("the device was touched: %v", calls)
+	}
+}
+
+// P0.3, interactive verbs. A verb that waited for the device's gate does
+// not act on what its reference has come to mean meanwhile, and a
+// reference that is one entry's alias and another's id names no device.
+func TestInteractiveVerbDoesNotFollowAReferenceThatChangedWhileItWaited(t *testing.T) {
+	h, ad := newInUseHandler(t)
+	c := &touched{}
+	recordCalls(ad, c)
+	release := holdGate(t, h, "Fold")
+	done := make(chan callToolResultForTest, 1)
+	go func() {
+		done <- dispatchJSON(t, h, "launch_app", map[string]any{"device": "Fold", "bundle_id": appName})
+	}()
+	waitQueued(t, h, "android", "FOLDSERIAL", 2)
+	writeInventory(t, `[
+  {"alias": "Fold", "platform": "android", "android_serial": "LABSERIAL"},
+  {"alias": "Lab", "platform": "android", "android_serial": "FOLDSERIAL"}
+]`)
+	release()
+	r := <-done
+	if !r.IsError || !strings.Contains(resultText(t, &r), "no longer does") {
+		t.Fatalf("launch_app followed the edited alias: %s calls=%v", resultText(t, &r), c.all())
+	}
+	if calls := c.all(); len(calls) != 0 {
+		t.Fatalf("a device was touched: %v", calls)
+	}
+
+	writeInventory(t, `[
+  {"alias": "FOLDSERIAL", "platform": "android", "android_serial": "LABSERIAL"},
+  {"alias": "Fold", "platform": "android", "android_serial": "FOLDSERIAL"}
+]`)
+	r = dispatchJSON(t, h, "launch_app", map[string]any{"device": "FOLDSERIAL", "bundle_id": appName})
+	if !r.IsError || !strings.Contains(resultText(t, &r), "ambiguous") {
+		t.Fatalf("an alias equal to another device's serial resolved: %s calls=%v", resultText(t, &r), c.all())
+	}
+	if calls := c.all(); len(calls) != 0 {
+		t.Fatalf("a device was touched through an ambiguous reference: %v", calls)
+	}
+}
+
+// P1.4. The copy is what says which app and version is being installed.
+// A build read as one app whose bytes are another is not installed.
+func TestTheCopyNamesTheAppFromItsOwnBytes(t *testing.T) {
+	h := newTestHandler(t)
+	h.SetSnapshotDir(filepath.Join(t.TempDir(), "snap"))
+	dir := t.TempDir()
+	apk := writeAPKOf(t, dir, "app.apk", "com.example.other", "9", time.Now().Add(-time.Hour))
+	// The build was read, at this fingerprint, as com.example.app 7.
+	b, err := identifyBuild(apk, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identityCache.mu.Lock()
+	identityCache.m[b.Fingerprint] = buildIdentity{BundleID: appName, VersionCode: "7"}
+	identityCache.mu.Unlock()
+	if _, err := h.snapshotBuild(context.Background(), apk, nil); err == nil || !strings.Contains(err.Error(), "the copy says it is com.example.other") {
+		t.Fatalf("a copy whose bytes are another app was accepted: %v", err)
+	}
+}
+
+// P1.4. An order's install is refused when the copy is not the app and
+// version the order decided on.
+func TestInstallIsRefusedWhenTheCopyIsNotTheBuildThatWasChecked(t *testing.T) {
+	h, ad := newInUseHandler(t)
+	h.SetSnapshotDir(filepath.Join(t.TempDir(), "snap"))
+	c := &touched{}
+	recordCalls(ad, c)
+	ad.set(asleep, nil)
+	apk := writeAPKOf(t, t.TempDir(), "app.apk", appName, "8", time.Now().Add(-time.Hour))
+	a := pending.Action{ID: "order-x", Device: "Fold", DeviceID: "FOLDSERIAL", Platform: "android", Script: pendingShorthand, Params: map[string]string{"install": apk}}
+	_, err := h.runAction(context.Background(), a, &actionRunArgs{BundleID: appName, Version: "7"})
+	if err == nil || !strings.Contains(err.Error(), "not the com.example.app version \"7\" that was checked") {
+		t.Fatalf("err = %v", err)
+	}
+	// And an action that installs one app and launches another is refused.
+	a.Params["launch"] = "com.example.other"
+	if _, err := h.RunPendingAction(context.Background(), a); err == nil || !strings.Contains(err.Error(), "one app") {
+		t.Fatalf("err = %v", err)
+	}
+	if calls := c.all(); len(calls) != 0 {
+		t.Fatalf("the device was touched: %v", calls)
+	}
+}
+
+// P1.4. A link that leaves the build is not copied as a link: the copy
+// would point at files that can still change. Links inside the build
+// (a framework's Versions/Current) are kept.
+func TestBuildWithALinkThatLeavesItIsRefused(t *testing.T) {
+	h := newTestHandler(t)
+	h.SetSnapshotDir(filepath.Join(t.TempDir(), "snap"))
+	old := time.Now().Add(-time.Hour)
+	app := writeApp(t, t.TempDir(), "a", appName, old)
+	if err := os.MkdirAll(filepath.Join(app, "Frameworks", "X.framework", "Versions", "A"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("A", filepath.Join(app, "Frameworks", "X.framework", "Versions", "Current")); err != nil {
+		t.Fatal(err)
+	}
+	age := func() {
+		_ = filepath.Walk(app, func(p string, info os.FileInfo, err error) error {
+			if err == nil && info.Mode()&os.ModeSymlink == 0 {
+				_ = os.Chtimes(p, old, old)
+			}
+			return nil
+		})
+	}
+	age()
+	snap, err := h.snapshotBuild(context.Background(), app, nil)
+	if err != nil {
+		t.Fatalf("a build with a link inside itself was refused: %v", err)
+	}
+	if link, err := os.Readlink(filepath.Join(snap.Path, "Frameworks", "X.framework", "Versions", "Current")); err != nil || link != "A" {
+		t.Fatalf("the inner link was not kept: %q %v", link, err)
+	}
+	h.dropSnapshot(snap)
+
+	outside := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(outside, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"absolute": outside, "climbing out": "../../outside"} {
+		link := filepath.Join(app, "escape")
+		_ = os.Remove(link)
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		age()
+		if _, err := h.snapshotBuild(context.Background(), app, nil); err == nil || !strings.Contains(err.Error(), "outside the build") {
+			t.Fatalf("%s link: %v, want the build refused", name, err)
+		}
+	}
+}
+
+// P1.5. An OBB is part of the build: one that arrives late or is rebuilt
+// makes it a different build, built when its newest part was.
+func TestALateOrRebuiltOBBIsADifferentBuild(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-2 * time.Hour)
+	apk := writeAPK(t, dir, "game.apk", old)
+	alone, err := identifyBuild(apk, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obb := filepath.Join(dir, "game.main.obb")
+	if err := os.WriteFile(obb, []byte("obb"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	later := old.Add(time.Hour)
+	if err := os.Chtimes(obb, later, later); err != nil {
+		t.Fatal(err)
+	}
+	with, err := identifyBuild(apk, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if with.Fingerprint == alone.Fingerprint {
+		t.Fatal("an OBB that arrived after the APK did not change the build's identity")
+	}
+	if !with.BuiltAt.Equal(later) {
+		t.Fatalf("built at %v, want the OBB's time %v", with.BuiltAt, later)
+	}
+	if err := os.WriteFile(obb, []byte("obb rebuilt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rebuilt, err := identifyBuild(apk, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rebuilt.Fingerprint == with.Fingerprint {
+		t.Fatal("a rebuilt OBB did not change the build's identity")
+	}
+	// And the order sees it: its build is newer.
+	o := standing.Order{BundleID: appName, Source: standing.Source{Glob: filepath.Join(dir, "*.apk")},
+		Devices: []standing.DeviceRef{{Alias: "Fold", Platform: "android", ID: "FOLDSERIAL"}}}
+	b, err := (&Handler{}).resolveStandingBuild(context.Background(), o)
+	if err != nil || b.Fingerprint != rebuilt.Fingerprint {
+		t.Fatalf("order build = %+v err=%v, want the fingerprint with the OBB", b, err)
+	}
+}
+
+// P1.7. An action whose deadline has passed takes nothing, even when the
+// device is free.
+func TestExpiredActionTakesNothing(t *testing.T) {
+	h, ad := newInUseHandler(t)
+	c := &touched{}
+	recordCalls(ad, c)
+	a := pending.Action{ID: "pa-late", Device: "Fold", DeviceID: "FOLDSERIAL", Platform: "android",
+		Script: pendingShorthand, Params: map[string]string{"launch": appName}, ExpiresAt: time.Now().Add(-time.Second)}
+	_, err := h.RunPendingAction(context.Background(), a)
+	var expired *pending.Expired
+	if !errors.As(err, &expired) {
+		t.Fatalf("err = %v, want an expiry", err)
+	}
+	if _, held := h.reservations.Get("Fold"); held || len(c.all()) != 0 {
+		t.Fatalf("an expired action took the device: calls=%v", c.all())
+	}
+}
+
+// P1.7. A run that resumes after the daemon stopped does not open the
+// app again, and a launch that cannot be recorded first is not sent.
+func TestLaunchIsSentAtMostOnce(t *testing.T) {
+	h, ad := newInUseHandler(t)
+	c := &touched{}
+	recordCalls(ad, c)
+	ad.set(awake, nil)
+	a := pending.Action{ID: "pa-resume", Device: "Fold", DeviceID: "FOLDSERIAL", Platform: "android",
+		Script: pendingShorthand, Params: map[string]string{"launch": appName}, Steps: []string{stepLaunch}}
+	out, err := h.RunPendingAction(context.Background(), a)
+	if err != nil || !strings.Contains(out, "not launched again") {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+	a.Steps = nil
+	_, err = h.runAction(context.Background(), a, &actionRunArgs{Mark: func(string) error { return errors.New("disk full") }})
+	if err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("err = %v, want the launch withheld because it could not be recorded", err)
+	}
+	if calls := c.all(); len(calls) != 0 {
+		t.Fatalf("the app was opened: %v", calls)
+	}
+	// Recorded, then sent, once.
+	var marked []string
+	if _, err := h.runAction(context.Background(), a, &actionRunArgs{Mark: func(s string) error {
+		if len(c.all()) != 0 {
+			t.Error("the launch was sent before it was recorded")
+		}
+		marked = append(marked, s)
+		return nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if calls := c.all(); len(calls) != 1 || calls[0] != "launch FOLDSERIAL" || len(marked) != 1 || marked[0] != stepLaunch {
+		t.Fatalf("calls=%v marked=%v", calls, marked)
+	}
+}
+
+// P1.8. Removing an order abandons the transfer under way: the adapter's
+// install runs under the order's context.
+func TestRemovingAnOrderAbortsTheTransferUnderWay(t *testing.T) {
+	w := newOrderWorld(t)
+	w.ad.set(asleep, nil)
+	inst := &ctxInstaller{activityAdapter: w.ad, started: make(chan struct{}), ended: make(chan error, 1)}
+	w.h.android = inst
+	r := w.request()
+	r.When, r.Warn = standing.WhenUsable, nil
+	o, err := w.m.Add(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-inst.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the install never started")
+	}
+	if _, err := w.m.Remove(o.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-inst.ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the transfer ended with %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("removing the order did not abandon the transfer")
+	}
+	if _, ok := w.h.ledger.last("FOLDSERIAL", appName); ok {
+		t.Fatal("an abandoned transfer was recorded as an install")
+	}
+}
+
+// P2.10. An adopt leaves no record when the order is not registered.
+func TestAdoptLeavesNoRecordWhenTheOrderIsNotRegistered(t *testing.T) {
+	w := newOrderWorld(t)
+	w.ad.set(asleep, nil)
+	args := map[string]any{"bundle_id": appName, "devices": []any{"Fold"}, "glob": w.apk, "when": "usable", "t3_thread": "t", "adopt": true}
+	// The order cannot be saved; the ledger can.
+	ordersDir := filepath.Dir(w.ordersPath)
+	if err := os.Chmod(ordersDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	r := dispatchJSON(t, w.h, "order_add", args)
+	_ = os.Chmod(ordersDir, 0o700)
+	if !r.IsError || !strings.Contains(resultText(t, &r), "not registered") {
+		t.Fatalf("order_add with an unwritable order store: %s", resultText(t, &r))
+	}
+	if _, ok := w.h.ledger.last("FOLDSERIAL", appName); ok {
+		t.Fatal("the adopted build stayed in the ledger although the order was not registered")
+	}
+	// An order that is refused for a reason of its own records nothing either.
+	if _, err := w.m.Add(w.request()); err != nil {
+		t.Fatal(err)
+	}
+	r = dispatchJSON(t, w.h, "order_add", args) // one order per app per platform
+	if !r.IsError {
+		t.Fatalf("a second order was registered: %s", resultText(t, &r))
+	}
+	if _, ok := w.h.ledger.last("FOLDSERIAL", appName); ok {
+		t.Fatal("a refused order adopted a build")
+	}
+}
+
+// P2.11. Nothing unattended runs without the reservation store.
+func TestNothingUnattendedRunsWithoutReservations(t *testing.T) {
+	h, ad := newInUseHandler(t)
+	c := &touched{}
+	recordCalls(ad, c)
+	h.reservations = nil
+	a := pending.Action{ID: "pa-nores", Device: "Fold", DeviceID: "FOLDSERIAL", Platform: "android",
+		Script: pendingShorthand, Params: map[string]string{"launch": appName}}
+	if _, err := h.RunPendingAction(context.Background(), a); err == nil || !strings.Contains(err.Error(), "no reservation store") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(c.all()) != 0 {
+		t.Fatalf("ran without reservations: %v", c.all())
 	}
 }

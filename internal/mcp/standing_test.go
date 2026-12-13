@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/pending"
 	"github.com/marcelocantos/spyder/internal/standing"
 )
@@ -22,7 +21,7 @@ func writeApp(t *testing.T, dir, name, bundle string, built time.Time) string {
 	if err := os.MkdirAll(app, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	plist := `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>` + bundle + `</string></dict></plist>`
+	plist := `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>` + bundle + `</string><key>CFBundleVersion</key><string>1</string></dict></plist>`
 	f := filepath.Join(app, "Info.plist")
 	if err := os.WriteFile(f, []byte(plist), 0o644); err != nil {
 		t.Fatal(err)
@@ -116,49 +115,5 @@ func TestStandingDefersToAPendingInstall(t *testing.T) {
 	}
 	if why := h.standingBusy(pippa, "com.example.app"); why != "" {
 		t.Fatalf("a cancelled action still holds the device: %q", why)
-	}
-}
-
-func TestWarnAppBroadcastsThenWaits(t *testing.T) {
-	var sentAt time.Time
-	restore := device.SetAndroidAdbForTest(func(_ context.Context, args ...string) ([]byte, []byte, error) {
-		sentAt = time.Now()
-		return []byte("Broadcast completed: result=0\n"), nil, nil
-	})
-	defer restore()
-	a := pending.Action{
-		ID: "order-so-x", Device: "Fold", DeviceID: "SERIAL", Platform: "android",
-		Params: map[string]string{
-			"launch": "com.example.app", "install": "/nonexistent.apk",
-			warnActionParam: "com.example.app.ACTION_UPDATE_IMMINENT", warnSecondsParam: "0.2",
-		},
-	}
-	start := time.Now()
-	out := (&Handler{}).warnApp(context.Background(), a)
-	if sentAt.IsZero() || sentAt.Sub(start) > 100*time.Millisecond {
-		t.Fatalf("broadcast sent at +%v, want at once", sentAt.Sub(start))
-	}
-	if waited := time.Since(sentAt); waited < 200*time.Millisecond {
-		t.Fatalf("returned %v after the broadcast, want the 0.2 s wait", waited)
-	}
-	if !strings.Contains(out, "warned com.example.app with com.example.app.ACTION_UPDATE_IMMINENT") {
-		t.Fatalf("out = %q", out)
-	}
-}
-
-func TestWarnAppSkipsWhatItCannotDo(t *testing.T) {
-	h := &Handler{}
-	params := map[string]string{"launch": "com.example.app", warnActionParam: "com.example.app.ACTION_UPDATE_IMMINENT"}
-	if out := h.warnApp(context.Background(), pending.Action{Platform: "ios", Params: params}); !strings.Contains(out, "not sent") || !strings.Contains(out, "ios") {
-		t.Fatalf("iOS out = %q", out)
-	}
-	if out := h.warnApp(context.Background(), pending.Action{Platform: "android", Params: map[string]string{"launch": "com.example.app"}}); out != "" {
-		t.Fatalf("no warn configured, out = %q", out)
-	}
-	restore := device.SetAndroidAdbForTest(func(context.Context, ...string) ([]byte, []byte, error) { return []byte("NOT_RUNNING\n"), nil, nil })
-	defer restore()
-	start := time.Now()
-	if out := h.warnApp(context.Background(), pending.Action{Platform: "android", DeviceID: "S", Params: params}); !strings.Contains(out, "not running") || time.Since(start) > time.Second {
-		t.Fatalf("a stopped app: out = %q after %v", out, time.Since(start))
 	}
 }

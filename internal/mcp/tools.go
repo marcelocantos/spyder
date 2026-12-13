@@ -707,7 +707,7 @@ func (h *Handler) handleLaunchApp(args map[string]any) (*mcpgo.CallToolResult, e
 	}
 	owner := optString(args, "owner")
 	env := optStringMap(args, "env")
-	deviceID, errRes := h.launchAppLocked(dev, bundleID, owner, env)
+	deviceID, errRes := h.launchAppLocked(args, dev, bundleID, owner, env)
 	if errRes != nil {
 		return errRes, nil
 	}
@@ -721,13 +721,13 @@ func (h *Handler) handleLaunchApp(args map[string]any) (*mcpgo.CallToolResult, e
 
 // launchAppLocked resolves/authorizes under h.mu; provider I/O runs outside
 // the shared lock. It returns the id for the post-launch session wait.
-func (h *Handler) launchAppLocked(dev, bundleID, owner string, env map[string]string) (string, *mcpgo.CallToolResult) {
+func (h *Handler) launchAppLocked(args map[string]any, dev, bundleID, owner string, env map[string]string) (string, *mcpgo.CallToolResult) {
 	h.mu.Lock()
 	if res := h.authorize(dev, owner); res != nil {
 		h.mu.Unlock()
 		return "", res
 	}
-	adapter, platform, id, err := h.resolveAdapter(dev)
+	adapter, platform, id, err := h.resolveArgs(args, dev)
 	h.mu.Unlock()
 	if err != nil {
 		res, _ := toolErr("%v", err)
@@ -736,19 +736,28 @@ func (h *Handler) launchAppLocked(dev, bundleID, owner string, env map[string]st
 	if res := h.gateAgentAny(owner, agent.MutLifecycle, dev, id); res != nil {
 		return "", res
 	}
-	env, err = h.ensureAppChannelEnv(env, platform, id, bundleID)
-	if err != nil {
+	if err := h.launchOn(adapter, platform, id, bundleID, env); err != nil {
 		res, _ := toolErr("launch_app %s on %s: %v", bundleID, dev, err)
 		return "", res
+	}
+	return id, nil
+}
+
+// launchOn launches an app on a device that is already resolved: it
+// wires the app channel, grants the player's permissions, launches and
+// records the launch. It resolves nothing.
+func (h *Handler) launchOn(adapter device.Adapter, platform, id, bundleID string, env map[string]string) error {
+	env, err := h.ensureAppChannelEnv(env, platform, id, bundleID)
+	if err != nil {
+		return err
 	}
 	grantPlayerPermissions(context.Background(), adapter, id, bundleID)
 	if err := adapter.LaunchApp(id, bundleID, env); err != nil {
-		res, _ := toolErr("launch_app %s on %s: %v", bundleID, dev, err)
-		return "", res
+		return err
 	}
 	h.noteLaunchedAUT(id, bundleID)
 	h.recordLaunch(id, bundleID)
-	return id, nil
+	return nil
 }
 
 // replaceable at the command boundary for hermetic transport tests.
@@ -908,7 +917,7 @@ func (h *Handler) handleTerminateAppContext(ctx context.Context, args map[string
 		h.mu.Unlock()
 		return res, nil
 	}
-	adapter, _, id, err := h.resolveAdapter(dev)
+	adapter, _, id, err := h.resolveArgs(args, dev)
 	h.mu.Unlock()
 	if err != nil {
 		return toolErr("%v", err)
@@ -1555,7 +1564,12 @@ func optNumber(args map[string]any, key string) int64 {
 // inventory are classified by format (iOS UDID vs. Android serial) via
 // inventory.ClassifyRaw.
 func (h *Handler) resolveAdapter(ref string) (device.Adapter, string, string, error) {
-	entry, ok := h.inventory.Lookup(ref)
+	entry, ok, err := h.inventory.Resolve(ref)
+	if err != nil {
+		// One entry's alias is another's hardware id: the reference
+		// names two devices, and acting on either would be a guess.
+		return nil, "", "", err
+	}
 	if !ok && h.sim != nil && h.isSimulator(ref) {
 		// A leased or booted simulator: simctl, not go-ios (🎯T188).
 		h.touchSim(ref)
@@ -2146,12 +2160,12 @@ func (h *Handler) handleInstallAppContext(ctx context.Context, args map[string]a
 		h.mu.Unlock()
 		return res, nil
 	}
-	adapter, _, id, err := h.resolveAdapter(dev)
+	adapter, _, id, err := h.resolveArgs(args, dev)
 	h.mu.Unlock()
 	if err != nil {
 		return toolErr("%v", err)
 	}
-	installed, err := h.installOn(ctx, adapter, id, path, "", parts)
+	installed, err := h.installOn(ctx, &installArgs{Adapter: adapter, ID: id, Path: path, Parts: parts})
 	if err != nil {
 		return toolErr("install_app on %s: %v", dev, err)
 	}
@@ -2175,7 +2189,7 @@ func (h *Handler) handleUninstallApp(args map[string]any) (*mcpgo.CallToolResult
 		h.mu.Unlock()
 		return res, nil
 	}
-	adapter, _, id, err := h.resolveAdapter(dev)
+	adapter, _, id, err := h.resolveArgs(args, dev)
 	h.mu.Unlock()
 	if err != nil {
 		return toolErr("%v", err)
@@ -2337,7 +2351,7 @@ func (h *Handler) deployAppLockedContext(ctx context.Context, dev, path string, 
 		return fail("deploy_app cancelled: %v", err)
 	}
 	// Step 2: install (fail fast on error).
-	installed, err := h.installOn(ctx, adapter, id, path, bundleID, parts)
+	installed, err := h.installOn(ctx, &installArgs{Adapter: adapter, ID: id, Path: path, BundleID: bundleID, Parts: parts})
 	if err != nil {
 		return fail("deploy_app: install %s on %s: %v", filepath.Base(path), dev, err)
 	}

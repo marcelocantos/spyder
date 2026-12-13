@@ -1982,8 +1982,18 @@ func (a *IOSAdapter) StopRecording(id string, pid int) error {
 // (com.apple.streaming_zip_conduit). zipconduit handles both folder
 // (.app) and archive (.ipa) inputs natively, no zipping step needed.
 func (a *IOSAdapter) InstallApp(id, path string) error {
+	return a.InstallAppContext(context.Background(), id, path)
+}
+
+// InstallAppContext is InstallApp that ends with ctx: a cancelled ctx
+// closes the transfer connection, which fails the transfer before the
+// device commits the new app.
+func (a *IOSAdapter) InstallAppContext(ctx context.Context, id, path string) error {
 	if id == "" || path == "" {
 		return errors.New("device id and path are required")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	dev, err := a.goios.Session(id)
 	if err != nil {
@@ -1994,7 +2004,19 @@ func (a *IOSAdapter) InstallApp(id, path string) error {
 		a.goios.Invalidate(id)
 		return fmt.Errorf("zipconduit on %s: %w", id, err)
 	}
+	sent := make(chan struct{})
+	defer close(sent)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-sent:
+		}
+	}()
 	if err := conn.SendFile(path); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("install cancelled: %w", ctx.Err())
+		}
 		return fmt.Errorf("install %s on %s: %w", filepath.Base(path), id, err)
 	}
 	return nil

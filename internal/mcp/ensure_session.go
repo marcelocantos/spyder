@@ -90,7 +90,7 @@ func (h *Handler) handleEnsureSessionContext(ctx context.Context, args map[strin
 	}
 
 	h.mu.Lock()
-	adapter, platform, id, err := h.resolveAdapter(dev)
+	adapter, platform, id, err := h.resolveArgs(args, dev)
 	if err != nil {
 		h.mu.Unlock()
 		return toolErr("%v", err)
@@ -172,7 +172,7 @@ func (h *Handler) handleEnsureSessionContext(ctx context.Context, args map[strin
 				return res
 			}
 			if !installed || !fresh {
-				if _, ierr := h.installOn(ctx, adapter, id, vpath, bundleID, nil); ierr != nil {
+				if _, ierr := h.installOn(ctx, &installArgs{Adapter: adapter, ID: id, Path: vpath, BundleID: bundleID}); ierr != nil {
 					res, _ := toolErr("ensure_session: install %s on %s: %v", filepath.Base(vpath), dev, ierr)
 					return res
 				}

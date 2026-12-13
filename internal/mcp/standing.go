@@ -14,12 +14,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/device"
@@ -76,70 +76,20 @@ func (h *Handler) lastInstalled(d standing.DeviceRef, bundleID string) (standing
 
 // --- finding the latest build ------------------------------------------
 
-// buildIdentity is what a build says it is.
-type buildIdentity struct {
-	BundleID    string
-	VersionCode string
-}
-
-// identityCache remembers what a build is by fingerprint, so a check of
-// an unchanged build never runs aapt or plutil again.
-var identityCache = struct {
-	mu sync.Mutex
-	m  map[string]buildIdentity
-}{m: map[string]buildIdentity{}}
-
-func readBuildIdentity(path string) (buildIdentity, error) {
-	fp, err := artifactFingerprint(path)
-	if err != nil {
-		return buildIdentity{}, err
-	}
-	identityCache.mu.Lock()
-	id, ok := identityCache.m[fp]
-	identityCache.mu.Unlock()
-	if ok {
-		return id, nil
-	}
-	switch platformForArtifact(path) {
-	case "android":
-		a, err := device.ReadAPKIdentity(path)
-		if err != nil {
-			return buildIdentity{}, err
-		}
-		id = buildIdentity{BundleID: a.Package, VersionCode: a.VersionCode}
-	case "ios":
-		id.BundleID, err = iosBundleIDFromApp(path)
-		if err != nil {
-			return buildIdentity{}, err
-		}
-		// CFBundleVersion is what the device reports for the installed
-		// app, so the two can be ordered.
-		id.VersionCode = iosBundleVersionFromApp(path)
-	default:
-		return buildIdentity{}, fmt.Errorf("%s is not an .apk or .app", path)
-	}
-	identityCache.mu.Lock()
-	identityCache.m[fp] = id
-	identityCache.mu.Unlock()
-	return id, nil
-}
-
 // resolveStandingBuild finds the order's latest build: the newest
-// artifact its source yields, by build time, that is the order's app and
-// installs on the order's platform.
+// artifact its glob yields, by build time (an APK's OBB files count),
+// that is the order's app and installs on the order's platform. The
+// build's fingerprint, bundle id and version come from one reading
+// (describeBuild).
 func (h *Handler) resolveStandingBuild(ctx context.Context, o standing.Order) (standing.Build, error) {
 	platform := o.Devices[0].Platform
-	var candidates []string
-	switch {
-	case o.Source.Glob != "":
-		matches, err := filepath.Glob(o.Source.Glob)
-		if err != nil {
-			return standing.Build{}, err
-		}
-		candidates = matches
-	default:
+	if o.Source.Glob == "" {
 		// An order stored by a daemon that still ran command sources.
 		return standing.Build{}, errors.New("this order finds its build with a command, which spyder no longer runs (it gave whoever could add an order a host program run with the daemon's permissions). Remove the order and add it again with a glob")
+	}
+	candidates, err := filepath.Glob(o.Source.Glob)
+	if err != nil {
+		return standing.Build{}, err
 	}
 	type cand struct {
 		path  string
@@ -150,11 +100,11 @@ func (h *Handler) resolveStandingBuild(ctx context.Context, o standing.Order) (s
 		if platformForArtifact(c) != platform || !filepath.IsAbs(c) {
 			continue
 		}
-		built, err := artifactBuiltAt(c)
+		b, err := identifyBuild(c, nil)
 		if err != nil {
 			continue
 		}
-		found = append(found, cand{c, built})
+		found = append(found, cand{c, b.BuiltAt})
 	}
 	if len(found) == 0 {
 		return standing.Build{}, errors.New("the source found no build")
@@ -167,19 +117,15 @@ func (h *Handler) resolveStandingBuild(ctx context.Context, o standing.Order) (s
 	})
 	var wrong string
 	for _, c := range found {
-		id, err := readBuildIdentity(c.path)
+		b, err := describeBuild(c.path, nil)
 		if err != nil {
 			return standing.Build{}, fmt.Errorf("read %s: %w", c.path, err)
 		}
-		if id.BundleID != o.BundleID {
-			wrong = id.BundleID
+		if b.BundleID != o.BundleID {
+			wrong = b.BundleID
 			continue
 		}
-		fp, err := artifactFingerprint(c.path)
-		if err != nil {
-			return standing.Build{}, err
-		}
-		return standing.Build{Path: c.path, BundleID: id.BundleID, VersionCode: id.VersionCode, BuiltAt: c.built, Fingerprint: fp}, nil
+		return standing.Build{Path: c.path, BundleID: b.BundleID, VersionCode: b.VersionCode, BuiltAt: b.BuiltAt, Fingerprint: b.Fingerprint}, nil
 	}
 	return standing.Build{}, fmt.Errorf("the source's builds are for %s, not %s", wrong, o.BundleID)
 }
@@ -232,7 +178,7 @@ func (h *Handler) standingBusy(d standing.DeviceRef, bundleID string) string {
 		if a.Params["launch"] == bundleID {
 			return "pending action " + a.ID + " installs " + filepath.Base(install) + " first"
 		}
-		if id, err := readBuildIdentity(install); err == nil && id.BundleID == bundleID {
+		if id, err := describeBuild(install, nil); err == nil && id.BundleID == bundleID {
 			return "pending action " + a.ID + " installs " + filepath.Base(install) + " first"
 		}
 	}
@@ -262,7 +208,7 @@ func (h *Handler) installStanding(ctx context.Context, o standing.Order, d stand
 	return h.runAction(ctx, pending.Action{
 		ID: "order-" + o.ID, Device: d.Alias, DeviceID: d.ID, Platform: d.Platform, When: o.When,
 		Script: pendingShorthand, Params: params, Note: "standing order " + o.ID,
-	}, &actionRunArgs{Confirm: confirm, Fingerprint: b.Fingerprint, NoLeaseWait: true})
+	}, &actionRunArgs{Confirm: confirm, Fingerprint: b.Fingerprint, BundleID: o.BundleID, Version: b.VersionCode, NoLeaseWait: true})
 }
 
 // --- reporting -------------------------------------------------------------
@@ -380,24 +326,40 @@ func (h *Handler) handleOrderAdd(args map[string]any) (*mcpgo.CallToolResult, er
 	if optBoolArg(args, "adopt", false) {
 		// The caller says the devices already hold the current build (an
 		// iPad cannot tell spyder so): record it, so the order does not
-		// reinstall it and restart the app under someone's hands. The
-		// record is on disk before the order exists: an order that could
-		// run first would install the very build it was told is there.
-		o, err := h.standing.Check(req)
-		if err != nil {
-			return toolErr("order_add: %v", err)
-		}
-		b, err := h.resolveStandingBuild(context.Background(), o)
-		if err != nil {
-			return toolErr("order_add: nothing registered: adopt found no build to record: %v", err)
-		}
-		if h.ledger == nil {
-			return toolErr("order_add: nothing registered: there is no build ledger to record the adopted build in")
-		}
-		for _, d := range o.Devices {
-			if err := h.ledger.note(d.ID, o.BundleID, b.Path); err != nil {
-				return toolErr("order_add: nothing registered: could not record the adopted build for %s: %v", d.Alias, err)
+		// reinstall it and restart the app under someone's hands. Add
+		// runs this once the order is known to be acceptable and before
+		// it exists, and undoes it if the order is not registered after
+		// all: the record and the order appear together or not at all.
+		req.Prepare = func(o standing.Order) (func(), error) {
+			if h.ledger == nil {
+				return nil, errors.New("there is no build ledger to record the adopted build in")
 			}
+			b, err := h.resolveStandingBuild(context.Background(), o)
+			if err != nil {
+				return nil, fmt.Errorf("adopt found no build to record: %w", err)
+			}
+			type prior struct {
+				id  string
+				e   ledgerEntry
+				had bool
+			}
+			var undo []prior
+			rollback := func() {
+				for _, p := range undo {
+					if err := h.ledger.restore(p.id, o.BundleID, p.e, p.had); err != nil {
+						slog.Error("order_add: could not take back the adopted build's record", "device", p.id, "bundle", o.BundleID, "error", err)
+					}
+				}
+			}
+			for _, d := range o.Devices {
+				e, had := h.ledger.last(d.ID, o.BundleID)
+				undo = append(undo, prior{d.ID, e, had})
+				if err := h.ledger.note(d.ID, o.BundleID, b.Path); err != nil {
+					rollback()
+					return nil, fmt.Errorf("could not record the adopted build for %s: %w", d.Alias, err)
+				}
+			}
+			return rollback, nil
 		}
 	}
 	o, err := h.standing.Add(req)

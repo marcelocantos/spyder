@@ -19,7 +19,7 @@ import (
 // runPending registers, lists and cancels pending actions (🎯T313).
 func runPending(args []string) {
 	pf, ctx, cancel := setupCommand("pending", args,
-		[]string{"--install", "--launch", "--script", "--script-path", "--param", "--note", "--t3-thread", "--webhook-url", "--ttl", "--platform", "--when"},
+		[]string{"--install", "--launch", "--note", "--t3-thread", "--webhook-url", "--ttl", "--platform", "--when"},
 		[]string{"--json"}, clitimeout.DefaultRead)
 	defer cancel()
 	sub := "list"
@@ -33,7 +33,7 @@ func runPending(args []string) {
 		dispatchAndExit(ctx, "pending_cancel", map[string]any{"id": pf.positional[1]}, true, false)
 	case sub == "add" && len(pf.positional) == 2:
 		a := map[string]any{"device": pf.positional[1]}
-		for _, key := range []string{"launch", "script-path", "note", "ttl", "platform", "when"} {
+		for _, key := range []string{"launch", "note", "ttl", "platform", "when"} {
 			if v := pf.flags["--"+key]; v != "" {
 				a[strings.ReplaceAll(key, "-", "_")] = v
 			}
@@ -45,25 +45,6 @@ func runPending(args []string) {
 			}
 			a["install"] = abs
 		}
-		if s := pf.flags["--script"]; s != "" {
-			if s == "-" {
-				b, err := io.ReadAll(os.Stdin)
-				if err != nil {
-					cliexit.Errorf(1, "read script: %v", err)
-				}
-				s = string(b)
-			}
-			a["script"] = s
-		}
-		params := map[string]any{}
-		for _, kv := range pf.repeats["--param"] {
-			k, v, ok := strings.Cut(kv, "=")
-			if !ok || k == "" {
-				fatalUsage("pending", fmt.Errorf("--param requires KEY=VALUE"))
-			}
-			params[k] = v
-		}
-		a["params"] = params
 		// Report to the caller's own T3 thread unless told otherwise.
 		thread := pf.flags["--t3-thread"]
 		if thread == "" {
@@ -84,6 +65,6 @@ func runPending(args []string) {
 		}
 		dispatchAndExit(ctx, "pending_add", a, true, false)
 	default:
-		fatalUsage("pending", fmt.Errorf("expected add DEVICE [--when usable|idle|connected] [--install PATH [--launch BUNDLE] | --launch BUNDLE | --script SRC|- | --script-path P], list, or cancel ID"))
+		fatalUsage("pending", fmt.Errorf("expected add DEVICE [--when usable|idle|connected] [--install PATH] [--launch BUNDLE], list, or cancel ID"))
 	}
 }

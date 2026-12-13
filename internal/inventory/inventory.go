@@ -10,6 +10,7 @@ package inventory
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
@@ -115,19 +116,78 @@ func (s *Store) Path() string { return paths.InventoryPath() }
 
 // Lookup finds an entry by alias (case-insensitive) or by any known UUID.
 func (s *Store) Lookup(ref string) (Entry, bool) {
+	e, ok, err := s.Resolve(ref)
+	return e, ok && err == nil
+}
+
+// Resolve is Lookup that says when a reference is ambiguous: it is one
+// entry's alias and another entry's hardware id. Such a reference names
+// two devices, and whichever came first in the file used to win, so an
+// entry given another device's serial as its alias could take that
+// device's place. An ambiguous reference resolves to nothing, with an
+// error naming both entries.
+func (s *Store) Resolve(ref string) (Entry, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.syncLocked()
 
+	var found []Entry
 	for _, e := range s.entries {
 		if strings.EqualFold(e.Alias, ref) ||
 			e.IOSUUID == ref ||
 			e.IOSCoreDevice == ref ||
 			e.AndroidSerial == ref {
-			return e, true
+			found = append(found, e)
 		}
 	}
-	return Entry{}, false
+	switch len(found) {
+	case 0:
+		return Entry{}, false, nil
+	case 1:
+		return found[0], true, nil
+	}
+	return Entry{}, false, fmt.Errorf("device reference %q is ambiguous in the inventory: it matches %q and %q (an alias must not equal another device's id, and no two entries may share an alias or id)", ref, found[0].Alias, found[1].Alias)
+}
+
+// ByAlias returns the entry whose alias is exactly alias (case folded).
+// It never matches a hardware id, so it answers "what does this name
+// mean now" without the id of one device standing in for another's name.
+// Two entries with the same alias are an error.
+func (s *Store) ByAlias(alias string) (Entry, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.syncLocked()
+
+	var found []Entry
+	for _, e := range s.entries {
+		if strings.EqualFold(e.Alias, alias) {
+			found = append(found, e)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return Entry{}, false, nil
+	case 1:
+		return found[0], true, nil
+	}
+	return Entry{}, false, fmt.Errorf("alias %q is used by %d inventory entries", alias, len(found))
+}
+
+// ClaimsOf lists the aliases of entries that hold id as a hardware id
+// or, wrongly, as their alias. A pinned id is safe to act on only when
+// this is at most the one entry it was pinned from.
+func (s *Store) ClaimsOf(id string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.syncLocked()
+
+	var out []string
+	for _, e := range s.entries {
+		if strings.EqualFold(e.Alias, id) || e.IOSUUID == id || e.IOSCoreDevice == id || e.AndroidSerial == id {
+			out = append(out, e.Alias)
+		}
+	}
+	return out
 }
 
 // ClassifyRaw echoes a raw identifier back as an Entry with the input

@@ -21,7 +21,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/device"
@@ -39,15 +38,17 @@ const (
 	pendingWebhookTimeout = 15 * time.Second
 )
 
-// pendingShorthand is the script behind `install` / `launch`: install
-// the build, then launch it. The device is injected by the scope.
+// pendingShorthand is what an action with a plan carries as its script.
+// It is no longer run: it marks the action as an install/launch plan,
+// which runAction carries out step by step. It is kept byte for byte so
+// that actions stored by earlier daemons are recognised.
 const pendingShorthand = `if params.get("install"):
     emit(install_app(path = params["install"]))
 if params.get("launch"):
     emit(launch_app(bundle_id = params["launch"]))
 `
 
-// launchGuardParam, when set in an action's params, makes its launch_app
+// launchGuardParam, when set in an action's params, makes its launch
 // open the app only if that takes the screen from nobody. Its values:
 // launchGuarded opens the app over the launcher or itself;
 // launchGuardRelaunch does the same and, when the app was in front just
@@ -65,30 +66,34 @@ const (
 	warnSecondsParam = "warn_seconds"
 )
 
+// The steps of a plan that are recorded as it runs (pending.Manager.Mark).
+const (
+	stepInstall = "install"
+	stepLaunch  = "launch"
+)
+
+// errCustomScript is why an action with a script of its own is not run.
+var errCustomScript = errors.New("this action carries a script of its own, and spyder no longer runs scripts unattended: with nobody watching, a script could mutate the device through verbs that are not re-checked at the moment they act (ensure_session, deploy_app, launch_player, taps and typing). An unattended action may install a build and launch an app. Register it again with install and/or launch, or run the script yourself with app_exec")
+
 // PendingIdle is pending.Args.Idle: an action with when=idle waits for
 // the owner to be away from the device.
 func (h *Handler) PendingIdle(ctx context.Context, a pending.Action) (bool, string, error) {
-	why, err := h.installBlocker(ctx, actionTarget(a), actionBundles(a))
+	var bundles []string
+	if b := a.Params["launch"]; b != "" {
+		bundles = append(bundles, b)
+	}
+	if p := a.Params["install"]; p != "" {
+		if b, err := describeBuild(p, nil); err == nil && !slices.Contains(bundles, b.BundleID) {
+			bundles = append(bundles, b.BundleID)
+		}
+	}
+	why, err := h.installBlocker(ctx, actionTarget(a), bundles)
 	return why == "", why, err
 }
 
 // actionTarget is the hardware an action is pinned to.
 func actionTarget(a pending.Action) deviceTarget {
 	return deviceTarget{Alias: a.Device, Platform: a.Platform, ID: a.DeviceID}
-}
-
-// actionBundles lists the apps an action replaces or opens.
-func actionBundles(a pending.Action) []string {
-	var out []string
-	if b := a.Params["launch"]; b != "" {
-		out = append(out, b)
-	}
-	if p := a.Params["install"]; p != "" {
-		if id, err := readBuildIdentity(p); err == nil && !slices.Contains(out, id.BundleID) {
-			out = append(out, id.BundleID)
-		}
-	}
-	return out
 }
 
 // SetPending attaches the pending-action manager. Its Args must use
@@ -102,54 +107,104 @@ func (h *Handler) RunPending(ctx context.Context) {
 	}
 }
 
-// RunPendingAction runs a's script on its device: it takes the device's
-// reservation (waiting while another owner holds it, but not past the
-// action's deadline), and the script can address only that device.
+// RunPendingAction carries out a's plan on its device: it takes the
+// device's reservation (waiting while another owner holds it, but not
+// past the action's deadline) and the device's gate, and touches only
+// the hardware the action was pinned to.
 func (h *Handler) RunPendingAction(ctx context.Context, a pending.Action) (string, error) {
-	return h.runAction(ctx, a, &actionRunArgs{})
+	return h.runAction(ctx, a, &actionRunArgs{Mark: func(step string) error {
+		if h.pending == nil {
+			return nil
+		}
+		return h.pending.Mark(a.ID, step)
+	}})
 }
 
-// actionRunArgs is what a standing order adds to a run.
+// actionRunArgs is what the caller of a run adds to it.
 type actionRunArgs struct {
-	// Confirm, when set, is asked under the device's gate before the
-	// action replaces an app (standing.Confirm).
+	// Confirm, when set, is asked immediately before the action replaces
+	// an app (standing.Confirm).
 	Confirm standing.Confirm
-	// Fingerprint, when set, is the build the caller decided to install:
-	// the install goes ahead only if the build at the path is still it.
-	Fingerprint string
+	// Fingerprint, BundleID and Version, when set, are the build the
+	// caller decided to install: the install goes ahead only if the
+	// private copy is that build and says it is that app and version.
+	Fingerprint, BundleID, Version string
 	// NoLeaseWait makes a device someone else holds a reason to come back
 	// later (a *standing.Skip) instead of a wait.
 	NoLeaseWait bool
+	// Mark records a step of the plan durably; nil records nothing.
+	Mark func(step string) error
 }
 
-// actionRun is one execution of an action. It holds the one rule every
-// device action of a pending action or standing order follows (🎯T315):
+// actionRun is one execution of an unattended plan. Unattended work (a
+// pending action or a standing order) can do three things to a device
+// and no others: send an app the warning broadcast, install a build from
+// a private copy, and launch an app. Each goes through dispatch, which
+// is the one rule (🎯T315):
 //
-//	Every action on the device re-validates its whole precondition under
-//	the device's gate, immediately before it acts, against the hardware
-//	the action was pinned to when it was made.
+//	Every mutation of the device validates, immediately before it is
+//	handed to the adapter, the hardware it is pinned to, the app it
+//	concerns, that it has not been cancelled, and its owner-presence
+//	policy; and the adapter is given the pinned hardware id, which is
+//	never resolved from a name again.
 //
-// The precondition is whatever was decided earlier, on state that can
-// have changed since: which hardware the alias names, that the order
-// still exists, that the device still lacks the build, that the build is
-// still the one decided on, and that the owner is still away. Earlier
-// answers only decide whether to start; guard asks again, and the verb
-// runs on the pinned id, never on a name resolved again.
+// What an earlier check found (the order's decision, the idle wait) only
+// decides whether to start. The whole plan runs under one hold of the
+// device's gate, so no other caller's install or launch lands between
+// its steps.
 type actionRun struct {
 	h      *Handler
 	a      pending.Action
 	target deviceTarget
 	args   *actionRunArgs
-	// stop is why guard refused, when the refusal is not a failure of the
-	// script: the run returns it instead of the script's error.
-	stop error
-	// changed is set once a verb that replaces or stops an app has run.
+	// bundle is the app the plan replaces or opens.
+	bundle string
+	// changed is set once the plan has replaced an app.
 	changed bool
-	warned  bool
-	warnOut string
 	// inFront is whether the app was in front just before it was replaced.
-	inFront   bool
-	snapshots []*buildSnapshot
+	inFront bool
+	out     []string
+}
+
+// mutation is one thing a plan does to its device.
+type mutation struct {
+	// what names it in messages: "warn", "install", "launch".
+	what string
+	// policy is the owner-presence and app-identity precondition, asked
+	// last, with nothing but the adapter call after it. A *stepSkipped
+	// leaves the step out without failing the plan.
+	policy func(ctx context.Context) error
+	// do hands the mutation to the adapter, with the pinned id.
+	do func(ctx context.Context, adapter device.Adapter, id string) error
+}
+
+// stepSkipped says a step was left out on purpose, and why.
+type stepSkipped struct{ why string }
+
+func (s *stepSkipped) Error() string { return s.why }
+
+// dispatch is the only way a plan touches its device.
+func (r *actionRun) dispatch(ctx context.Context, m mutation) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%s not sent: cancelled: %w", m.what, err)
+	}
+	if err := r.h.assertPinned(r.target); err != nil {
+		return fmt.Errorf("%s refused: %w", m.what, err)
+	}
+	adapter, err := r.h.adapterFor(r.target)
+	if err != nil {
+		return fmt.Errorf("%s refused: %w", m.what, err)
+	}
+	if m.policy != nil {
+		if err := m.policy(ctx); err != nil {
+			return err
+		}
+	}
+	// The policy asked the device; cancellation may have come meanwhile.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%s not sent: cancelled: %w", m.what, err)
+	}
+	return m.do(ctx, adapter, r.target.ID)
 }
 
 func (h *Handler) runAction(ctx context.Context, a pending.Action, args *actionRunArgs) (string, error) {
@@ -157,49 +212,80 @@ func (h *Handler) runAction(ctx context.Context, a pending.Action, args *actionR
 		// A notify-only action: the transition is the news (🎯T314).
 		return a.Device + " is " + pendingReadyWord(a) + ".", nil
 	}
-	run := &actionRun{h: h, a: a, target: actionTarget(a), args: args}
+	if a.Script != pendingShorthand {
+		return "", errCustomScript
+	}
+	if h.reservations == nil {
+		// Without the reservation store nothing says who else is on the
+		// device, so nothing unattended runs.
+		return "", errors.New("unattended work is off: this daemon has no reservation store (see its startup log)")
+	}
+	run := &actionRun{h: h, a: a, target: actionTarget(a), args: args, bundle: a.Params["launch"]}
 	if err := h.assertPinned(run.target); err != nil {
 		return "", fmt.Errorf("refused: %w", err)
 	}
-	owner := "pending:" + a.ID
-	if h.reservations != nil {
-		for {
-			_, err := h.reservations.Acquire(a.Device, owner, maxExecDuration+time.Minute, "pending action "+a.ID)
-			if err == nil {
-				break
-			}
-			if !reservations.IsConflict(err) {
-				return "", fmt.Errorf("reserve %s: %w", a.Device, err)
-			}
-			held := "the device stayed leased: " + err.Error()
-			if args.NoLeaseWait {
-				return "", standing.Deferred(held)
-			}
-			// The action's deadline covers this wait too: an action that
-			// expires while someone else holds the device has expired.
-			wait := time.After(pendingLeaseWait)
-			if !a.ExpiresAt.IsZero() {
-				left := time.Until(a.ExpiresAt)
-				if left <= 0 {
-					return "", &pending.Expired{Reason: held}
-				}
-				if left < pendingLeaseWait {
-					wait = time.After(left)
-				}
-			}
-			select {
-			case <-ctx.Done():
-				return "", ctx.Err()
-			case <-wait:
-			}
+	done := func(step string) bool { return slices.Contains(a.Steps, step) }
+
+	// The build, first: copying it does not involve the device, and may
+	// have to wait for a build that was just written. Everything the
+	// device is asked comes after it, so nothing is decided before a wait.
+	var snap *buildSnapshot
+	if src := a.Params["install"]; src != "" && !done(stepInstall) {
+		var err error
+		snap, err = h.snapshotBuild(ctx, src, nil)
+		switch {
+		case errors.Is(err, errBuildMoving):
+			return "", run.notNow("the build is still being written")
+		case err != nil:
+			return "", err
 		}
-		defer func() { _ = h.reservations.Release(a.Device, owner) }()
+		defer h.dropSnapshot(snap)
+		switch {
+		case args.Fingerprint != "" && snap.Source.Fingerprint != args.Fingerprint:
+			return "", standing.Deferred("the build changed after it was checked; the next check takes the new one")
+		case args.BundleID != "" && (snap.BundleID != args.BundleID || snap.VersionCode != args.Version):
+			return "", fmt.Errorf("refused: the copy of %s is %s version %q, not the %s version %q that was checked", filepath.Base(src), snap.BundleID, snap.VersionCode, args.BundleID, args.Version)
+		case run.bundle != "" && snap.BundleID != run.bundle:
+			// One plan concerns one app: the one it installs is the one
+			// it warns, guards and launches.
+			return "", fmt.Errorf("refused: %s is %s, but the action launches %s; an action installs and launches one app", filepath.Base(src), snap.BundleID, run.bundle)
+		}
+		run.bundle = snap.BundleID
 	}
-	defer func() {
-		for _, s := range run.snapshots {
-			h.dropSnapshot(s)
+
+	owner := "pending:" + a.ID
+	held := "it expired before it could take the device"
+	for {
+		// The action's deadline covers this wait too, and is asked before
+		// the device is taken: an action that has expired takes nothing.
+		if !a.ExpiresAt.IsZero() && !time.Now().Before(a.ExpiresAt) {
+			return "", &pending.Expired{Reason: held}
 		}
-	}()
+		_, err := h.reservations.Acquire(a.Device, owner, maxExecDuration+time.Minute, "pending action "+a.ID)
+		if err == nil {
+			break
+		}
+		if !reservations.IsConflict(err) {
+			return "", fmt.Errorf("reserve %s: %w", a.Device, err)
+		}
+		held = "the device stayed leased: " + err.Error()
+		if args.NoLeaseWait {
+			return "", standing.Deferred(held)
+		}
+		wait := pendingLeaseWait
+		if !a.ExpiresAt.IsZero() {
+			left := time.Until(a.ExpiresAt)
+			if left <= 0 {
+				return "", &pending.Expired{Reason: held}
+			}
+			wait = min(wait, left)
+		}
+		if !pauseCtx(ctx, wait) {
+			return "", ctx.Err()
+		}
+	}
+	defer func() { _ = h.reservations.Release(a.Device, owner) }()
+
 	// Apps the action launches are for the person who plugged the device
 	// in: hand them over, so the idle policy (🎯T194.2) does not stop them
 	// ten minutes after the reservation ends.
@@ -213,257 +299,198 @@ func (h *Handler) runAction(ctx context.Context, a pending.Action, args *actionR
 			}
 		}
 	}()
+
 	runCtx, cancel := context.WithTimeout(ctx, maxExecDuration)
 	defer cancel()
-	verbs := h.scopeVerbs(h.guardedScriptVerbs(runCtx, run.guard), a, owner)
-	res, err := h.runScript(runCtx, a.Script, a.Params, maxExecDuration, verbs)
-	if run.stop != nil {
-		return "", run.stop
-	}
+	release, err := h.lockDevice(runCtx, run.target.Platform, run.target.ID)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("waiting for %s: %w", a.Device, err)
 	}
-	out := contentText(res.Content)
-	if res.IsError {
-		return "", errors.New(out)
+	defer release()
+	h.launched.Touch(a.DeviceID, time.Now())
+
+	if snap != nil {
+		if err := run.install(runCtx, snap); err != nil {
+			return "", err
+		}
+		if args.Mark != nil {
+			if err := args.Mark(stepInstall); err != nil {
+				slog.Warn("pending action: install not recorded as a finished step", "action", a.ID, "error", err)
+			}
+		}
+	} else if a.Params["install"] != "" {
+		run.out = append(run.out, "already installed before the daemon restarted")
 	}
-	if run.warnOut != "" {
-		out = run.warnOut + "\n" + out
+	if a.Params["launch"] != "" {
+		if done(stepLaunch) {
+			run.out = append(run.out, "not launched again: the launch was already sent before the daemon restarted")
+		} else if err := run.launch(runCtx); err != nil {
+			return "", err
+		}
 	}
-	return out, nil
+	return strings.Join(run.out, "\n"), nil
 }
 
-// replacingVerbs replace or stop an app: what an owner at the device
-// would lose their place to.
-var replacingVerbs = map[string]bool{"install_app": true, "deploy_app": true, "uninstall_app": true, "terminate_app": true}
+// notNow is the answer for a plan that cannot start yet and has changed
+// nothing: a deferral for a standing order, back to waiting for an idle
+// action, a failure otherwise.
+func (r *actionRun) notNow(why string) error {
+	switch {
+	case r.args.Confirm != nil:
+		return standing.Deferred(why)
+	case r.a.When == pending.WhenIdle && !r.changed:
+		return &pending.NotYet{Reason: why}
+	}
+	return errors.New(why)
+}
 
-// guard is the run's verbGuard. It runs with the device's gate held (for
-// verbs that have one) and immediately before the verb.
-func (r *actionRun) guard(ctx context.Context, name string, args map[string]any) *mcpgo.CallToolResult {
-	h := r.h
-	refuse := func(format string, a ...any) *mcpgo.CallToolResult {
-		res, _ := toolErr(format, a...)
-		return res
+// mayReplace is the owner-presence policy of anything that replaces the
+// app or tells it that it is about to be replaced: the standing order's
+// own re-check, or for an idle action that the owner is still away.
+func (r *actionRun) mayReplace(ctx context.Context) error {
+	if r.args.Confirm != nil {
+		return r.args.Confirm(ctx)
 	}
-	// The hardware. The alias was checked when the run began and may have
-	// been edited while the run waited for the reservation or the gate.
-	if err := h.assertPinned(r.target); err != nil {
-		return refuse("refused: %v", err)
+	if r.a.When != pending.WhenIdle {
+		return nil
 	}
-	if replacingVerbs[name] {
-		if err := r.beforeReplace(ctx, name, args); err != nil {
-			r.stop = err
-			return refuse("%v", err)
+	why, err := r.h.installBlocker(ctx, r.target, []string{r.bundle})
+	if err != nil {
+		why = "cannot tell whether the owner is away: " + err.Error()
+	}
+	if why == "" {
+		return nil
+	}
+	return r.notNow(why)
+}
+
+// install warns the app, when the action asks for that, and replaces it
+// with the private copy.
+func (r *actionRun) install(ctx context.Context, snap *buildSnapshot) error {
+	h, a := r.h, r.a
+	if action := a.Params[warnActionParam]; action != "" {
+		secs, err := strconv.ParseFloat(a.Params[warnSecondsParam], 64)
+		if err != nil || secs < 0 {
+			secs = standing.DefaultWarnSeconds
 		}
-		r.changed = true
-	}
-	if mode := r.a.Params[launchGuardParam]; name == "launch_app" && mode != "" {
-		// An install opens the app only when that takes nothing from the
-		// person at the device (🎯T315).
-		if mode == launchGuardRelaunchOnly && !r.inFront {
-			res, _ := toolText("not launched: the app was not in front before it was replaced")
-			return res
-		}
-		why := ""
-		if mode != launchGuarded && r.inFront {
-			why = h.relaunchBlocker(ctx, r.target, optString(args, "bundle_id"))
+		if a.Platform != "android" {
+			r.out = append(r.out, "warning "+action+" not sent: "+a.Platform+" has no way to signal an app before an install")
 		} else {
-			why = h.launchBlocker(ctx, r.target, optString(args, "bundle_id"), false)
-		}
-		if why != "" {
-			res, _ := toolText("not launched: " + why)
-			return res
-		}
-	}
-	return nil
-}
-
-// beforeReplace is the precondition of a verb that replaces or stops an
-// app, asked with the gate held. It warns the app (once), then asks again
-// everything the action's start was decided on, and for an install swaps
-// the build's path for a private copy of the build decided on. A non-nil
-// error means the device was not touched by this verb.
-func (r *actionRun) beforeReplace(ctx context.Context, name string, args map[string]any) error {
-	h := r.h
-	bundles := actionBundles(r.a)
-	if b := optString(args, "bundle_id"); b != "" && !slices.Contains(bundles, b) {
-		bundles = append(bundles, b)
-	}
-	// still asks whether the action may still replace the app.
-	still := func() error {
-		if r.args.Confirm != nil {
-			return r.args.Confirm(ctx)
-		}
-		if r.a.When != pending.WhenIdle {
-			return nil
-		}
-		why, err := h.installBlocker(ctx, r.target, bundles)
-		if err != nil {
-			why = "cannot tell whether the owner is away: " + err.Error()
-		}
-		switch {
-		case why == "":
-			return nil
-		case !r.changed:
-			return &pending.NotYet{Reason: why}
-		}
-		return fmt.Errorf("stopped before %s: the owner is no longer away (%s). Earlier steps of this action had already run", name, why)
-	}
-	// Asked before the warning, so an app is not told it is about to be
-	// replaced when it is not, and again after it: the warning takes time,
-	// and the owner can come back during it.
-	if err := still(); err != nil {
-		return err
-	}
-	var snap *buildSnapshot
-	if name == "install_app" {
-		src := optString(args, "path")
-		var err error
-		snap, err = h.snapshotBuild(ctx, src, optStringList(args, "parts"))
-		switch {
-		case errors.Is(err, errBuildMoving) && r.args.Confirm != nil:
-			return standing.Deferred("the build is still being written")
-		case err != nil:
-			return fmt.Errorf("%s: %w", filepath.Base(src), err)
-		}
-		r.snapshots = append(r.snapshots, snap)
-		if r.args.Fingerprint != "" && snap.Source.Fingerprint != r.args.Fingerprint {
-			return standing.Deferred("the build changed after it was checked; the next check takes the new one")
+			sent, said := false, ""
+			var sendErr error
+			// An app is told it is about to be replaced only if it is: a
+			// refusal by dispatch (the pin, a cancellation, the owner
+			// being back) ends the plan here. Only the broadcast itself
+			// failing is not fatal.
+			err := r.dispatch(ctx, mutation{what: "warn", policy: r.mayReplace, do: func(ctx context.Context, _ device.Adapter, id string) error {
+				wctx, cancel := context.WithTimeout(ctx, standingProbeTimeout)
+				defer cancel()
+				sent, said, sendErr = device.AndroidWarnApp(wctx, id, r.bundle, action)
+				return nil
+			}})
+			switch {
+			case err != nil:
+				return err
+			case sendErr != nil:
+				// A warning that cannot be delivered does not stop the install.
+				slog.Warn("pending action: warning the app failed", "action", a.ID, "error", sendErr)
+				r.out = append(r.out, "warning "+action+" not sent: "+sendErr.Error())
+			case !sent:
+				r.out = append(r.out, "warning "+action+" not sent: "+r.bundle+" is "+said)
+			default:
+				slog.Info("pending action: warned the app; waiting before the install", "action", a.ID, "app", r.bundle, "broadcast", action, "wait", secs)
+				pauseCtx(ctx, time.Duration(secs*float64(time.Second)))
+				r.out = append(r.out, fmt.Sprintf("warned %s with %s and waited %gs before the install", r.bundle, action, secs))
+			}
 		}
 	}
-	if !r.warned {
-		r.warned = true
-		r.warnOut = h.warnApp(ctx, r.a)
-		if r.warnOut != "" {
-			if err := still(); err != nil {
+	var installed []string
+	err := r.dispatch(ctx, mutation{what: "install",
+		policy: func(ctx context.Context) error {
+			if err := snap.intact(); err != nil {
 				return err
 			}
-		}
-	}
-	// Asked now, with the app still in front: after the install it is gone
-	// and nothing says whether the owner was in it.
-	if mode := r.a.Params[launchGuardParam]; mode == launchGuardRelaunch || mode == launchGuardRelaunchOnly {
-		r.inFront = h.wasInFront(ctx, r.target, r.a.Params["launch"])
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if snap != nil {
-		args["path"] = snap.Path
-		if len(snap.Parts) > 0 {
-			parts := make([]any, len(snap.Parts))
-			for i, p := range snap.Parts {
-				parts[i] = p
+			// Asked now, with the app still in front: after the install it
+			// is gone and nothing says whether the owner was in it.
+			if mode := a.Params[launchGuardParam]; mode == launchGuardRelaunch || mode == launchGuardRelaunchOnly {
+				r.inFront = h.wasInFront(ctx, r.target, r.bundle)
 			}
-			args["parts"] = parts
-		}
+			// Last, after the warning and its wait, with only the adapter
+			// call to follow: is the app still to be replaced, and is the
+			// owner still away.
+			return r.mayReplace(ctx)
+		},
+		do: func(ctx context.Context, adapter device.Adapter, id string) error {
+			var err error
+			installed, err = h.installOn(ctx, &installArgs{Adapter: adapter, ID: id, Path: snap.Path, Parts: snap.Parts, BundleID: snap.BundleID, Source: &snap.Source, Abort: ctx})
+			return err
+		}})
+	if err != nil {
+		return err
 	}
+	r.changed = true
+	r.out = append(r.out, fmt.Sprintf("installed %s on %s", strings.Join(installed, ", "), a.Device))
 	return nil
 }
 
-// warnApp sends the action's warning to the app it is about to replace
-// and waits the time the action allows for the app to act on it (🎯T315).
-// It runs under the device's gate, and never fails the action: a warning
-// that cannot be delivered is reported in the output and the install
-// goes ahead.
-func (h *Handler) warnApp(ctx context.Context, a pending.Action) string {
-	action, bundle := a.Params[warnActionParam], a.Params["launch"]
-	if action == "" {
-		return ""
-	}
-	if id, err := readBuildIdentity(a.Params["install"]); err == nil {
-		bundle = id.BundleID
-	}
-	if bundle == "" {
-		return ""
-	}
-	if a.Platform != "android" {
-		return "warning " + action + " not sent: " + a.Platform + " has no way to signal an app before an install"
-	}
-	secs, err := strconv.ParseFloat(a.Params[warnSecondsParam], 64)
-	if err != nil || secs < 0 {
-		secs = standing.DefaultWarnSeconds
-	}
-	wctx, cancel := context.WithTimeout(ctx, standingProbeTimeout)
-	defer cancel()
-	sent, out, err := device.AndroidWarnApp(wctx, a.DeviceID, bundle, action)
+// launch opens the app, when that takes the screen from nobody.
+func (r *actionRun) launch(ctx context.Context) error {
+	h, a := r.h, r.a
+	bundle := a.Params["launch"]
+	err := r.dispatch(ctx, mutation{what: "launch",
+		policy: func(ctx context.Context) error {
+			if tr := h.trend(r.target.ID); tr.Held() {
+				return &stepSkipped{a.Device + " is held for recharge: battery " + tr.Reason}
+			}
+			// An install opens the app only when that takes nothing from
+			// the person at the device (🎯T315).
+			mode := a.Params[launchGuardParam]
+			why := ""
+			switch {
+			case mode == "":
+			case mode == launchGuardRelaunchOnly && !r.inFront:
+				why = "the app was not in front before it was replaced"
+			case mode != launchGuarded && r.inFront:
+				why = h.relaunchBlocker(ctx, r.target, bundle)
+			default:
+				why = h.launchBlocker(ctx, r.target, bundle, false)
+			}
+			if why != "" {
+				return &stepSkipped{why}
+			}
+			// Recorded before it is sent: a launch is at most once. A
+			// run that resumes after a restart must not open the app
+			// over its owner again, so a launch that cannot be recorded
+			// is not sent.
+			if r.args.Mark != nil {
+				if err := r.args.Mark(stepLaunch); err != nil {
+					return fmt.Errorf("not launched: %w", err)
+				}
+			}
+			return nil
+		},
+		do: func(_ context.Context, adapter device.Adapter, id string) error {
+			return h.launchOn(adapter, r.target.Platform, id, bundle, nil)
+		}})
+	var skipped *stepSkipped
 	switch {
+	case errors.As(err, &skipped):
+		r.out = append(r.out, "not launched: "+skipped.why)
 	case err != nil:
-		slog.Warn("pending action: warning the app failed", "action", a.ID, "error", err)
-		return "warning " + action + " not sent: " + err.Error()
-	case !sent:
-		return "warning " + action + " not sent: " + bundle + " is " + out
+		return fmt.Errorf("launch %s on %s: %w", bundle, a.Device, err)
+	default:
+		r.out = append(r.out, fmt.Sprintf("launched %s on %s", bundle, a.Device))
 	}
-	slog.Info("pending action: warned the app; waiting before the install", "action", a.ID, "app", bundle, "broadcast", action, "wait", secs)
-	select {
-	case <-ctx.Done():
-	case <-time.After(time.Duration(secs * float64(time.Second))):
-	}
-	return fmt.Sprintf("warned %s with %s and waited %gs before the install", bundle, action, secs)
-}
-
-// deviceVerbs are the verbs whose schema requires a device. Only these
-// are available to a pending action's script.
-var deviceVerbs = sync.OnceValue(func() map[string]bool {
-	out := map[string]bool{}
-	for _, tool := range legacyDefinitions() {
-		if slices.Contains(tool.InputSchema.Required, "device") {
-			out[tool.Name] = true
-		}
-	}
-	return out
-})
-
-// scopeVerbs confines a script to a's device. A device verb is handed
-// the action's hardware id, not its alias, so nothing after this point
-// resolves a name that an inventory edit could have re-pointed; it fails
-// when the call names another device. Every other verb fails, since it
-// could touch other devices or re-enter scripting. The checks that must
-// hold at the moment of acting are the run's guard, under the gate.
-func (h *Handler) scopeVerbs(verbs map[string]toolFunc, a pending.Action, owner string) map[string]toolFunc {
-	for name, fn := range verbs {
-		if !deviceVerbs()[name] {
-			verbs[name] = func(map[string]any) (*mcpgo.CallToolResult, error) {
-				return toolErr("%s is not available in a pending action; it may only use verbs that act on its device (%s)", name, a.Device)
-			}
-			continue
-		}
-		verbs[name] = func(callArgs map[string]any) (*mcpgo.CallToolResult, error) {
-			if ref, ok := callArgs["device"].(string); ok && ref != "" && !h.sameDevice(ref, a) {
-				return toolErr("%s: pending action %s may only address %s, not %s", name, a.ID, a.Device, ref)
-			}
-			callArgs["device"] = a.DeviceID
-			if _, ok := callArgs["owner"]; !ok {
-				callArgs["owner"] = owner
-			}
-			res, err := fn(callArgs)
-			return namedByAlias(res, a), err
-		}
-	}
-	return verbs
-}
-
-// namedByAlias puts the device's name back where a verb's message used
-// the hardware id it was handed.
-func namedByAlias(res *mcpgo.CallToolResult, a pending.Action) *mcpgo.CallToolResult {
-	// An error keeps the id: a refusal is often about which hardware.
-	if res == nil || res.IsError || a.Device == "" || a.Device == a.DeviceID {
-		return res
-	}
-	for i, c := range res.Content {
-		if tc, ok := c.(mcpgo.TextContent); ok {
-			tc.Text = strings.ReplaceAll(tc.Text, a.DeviceID, a.Device)
-			res.Content[i] = tc
-		}
-	}
-	return res
+	return nil
 }
 
 // assertPinned refuses to act unless the target is still the hardware it
-// was pinned to: its alias still names that hardware id on that platform,
-// and the id still reaches that platform's adapter as itself. An
-// inventory edited since the action was made must not send it to another
-// device.
+// was pinned to: the entry whose alias this is (the alias alone, never
+// an id that happens to match) still holds that hardware id on that
+// platform, and no other entry claims the id, as an id or as its alias.
+// An inventory edited since the action was made must not send it to
+// another device, and nothing here resolves the id through the
+// inventory at all: the adapter is chosen by the pinned platform.
 func (h *Handler) assertPinned(t deviceTarget) error {
 	if t.ID == "" || (t.Platform != "ios" && t.Platform != "android") {
 		return fmt.Errorf("%q has no pinned hardware id; not touching it", t.Alias)
@@ -471,38 +498,22 @@ func (h *Handler) assertPinned(t deviceTarget) error {
 	if h.inventory == nil {
 		return errors.New("inventory unavailable")
 	}
-	e, ok := h.inventory.Lookup(t.Alias)
-	switch {
-	case !ok && t.Alias != t.ID:
-		return fmt.Errorf("%q is no longer in the inventory, so it cannot be checked against the id %s this action names; not touching it", t.Alias, t.ID)
-	case ok && e.Platform != t.Platform:
-		return fmt.Errorf("%q is now a %s device, not the %s device this action names (%s); not touching it", t.Alias, e.Platform, t.Platform, t.ID)
-	case ok && t.Platform == "android" && e.AndroidSerial != t.ID,
-		ok && t.Platform == "ios" && e.IOSUUID != t.ID && e.IOSCoreDevice != t.ID:
-		return fmt.Errorf("%q now resolves to a different device than the one this action names (%s); not touching it", t.Alias, t.ID)
-	}
-	h.mu.Lock()
-	_, platform, id, err := h.resolveAdapter(t.ID)
-	h.mu.Unlock()
+	e, ok, err := h.inventory.ByAlias(t.Alias)
 	switch {
 	case err != nil:
-		return fmt.Errorf("%s (%s): %w", t.Alias, t.ID, err)
-	case platform != t.Platform || (id != t.ID && !(ok && t.Platform == "ios" && id == e.IOSUUID)):
-		return fmt.Errorf("the id %s now reaches %s device %s, not the %s device this action names; not touching it", t.ID, platform, id, t.Platform)
+		return fmt.Errorf("%w; not touching %s", err, t.ID)
+	case !ok:
+		return fmt.Errorf("%q is no longer in the inventory, so it cannot be checked against the id %s this action names; not touching it", t.Alias, t.ID)
+	case e.Platform != t.Platform:
+		return fmt.Errorf("%q is now a %s device, not the %s device this action names (%s); not touching it", t.Alias, e.Platform, t.Platform, t.ID)
+	case t.Platform == "android" && e.AndroidSerial != t.ID,
+		t.Platform == "ios" && e.IOSUUID != t.ID && e.IOSCoreDevice != t.ID:
+		return fmt.Errorf("%q now resolves to a different device than the one this action names (%s); not touching it", t.Alias, t.ID)
+	}
+	if claims := h.inventory.ClaimsOf(t.ID); len(claims) > 1 {
+		return fmt.Errorf("the id %s is claimed by more than one inventory entry (%s); not touching it", t.ID, strings.Join(claims, ", "))
 	}
 	return nil
-}
-
-func (h *Handler) sameDevice(ref string, a pending.Action) bool {
-	if ref == a.Device || ref == a.DeviceID {
-		return true
-	}
-	if h.inventory != nil {
-		if e, ok := h.inventory.Lookup(ref); ok {
-			return e.Alias == a.Device
-		}
-	}
-	return false
 }
 
 // ReportPendingAction tells the action's T3 thread and/or webhook how it
@@ -618,25 +629,15 @@ func (h *Handler) handlePendingAdd(args map[string]any) (*mcpgo.CallToolResult, 
 		return toolErr("%s has no hardware id in the inventory", ref)
 	}
 
-	params := optStringMap(args, "params")
-	if params == nil {
-		params = map[string]string{}
-	}
+	// The plan's parameters are spyder's own: a caller names a build and
+	// an app, and nothing else reaches the run.
+	params := map[string]string{}
 	install, launch := optString(args, "install"), optString(args, "launch")
-	script := optString(args, "script")
-	if p := optString(args, "script_path"); p != "" {
-		if script != "" {
-			return toolErr("give script or script_path, not both")
-		}
-		script, _, err = resolveExecSource(map[string]any{"script_path": p})
-		if err != nil {
-			return toolErr("%v", err)
-		}
+	if optString(args, "script") != "" || optString(args, "script_path") != "" {
+		return toolErr("pending_add: %v", errCustomScript)
 	}
+	script := ""
 	if install != "" || launch != "" {
-		if script != "" {
-			return toolErr("install/launch is a shorthand script; do not combine it with script or script_path")
-		}
 		script = pendingShorthand
 		if install != "" {
 			if err := checkInstallPath(install); err != nil {
@@ -649,7 +650,7 @@ func (h *Handler) handlePendingAdd(args map[string]any) (*mcpgo.CallToolResult, 
 			// On a device its owner carries, an install does not open the
 			// app over whatever they are doing.
 			if h.isPersonalDaily(entry.Alias) {
-				params[launchGuardParam] = "1"
+				params[launchGuardParam] = launchGuarded
 			}
 		}
 	}
@@ -660,7 +661,7 @@ func (h *Handler) handlePendingAdd(args map[string]any) (*mcpgo.CallToolResult, 
 		}
 	}
 	a, err := h.pending.Add(pending.Request{
-		Device: entry.Alias, DeviceID: id, Platform: platform, When: optString(args, "when"), Script: script, Replayable: script == pendingShorthand, Params: params,
+		Device: entry.Alias, DeviceID: id, Platform: platform, When: optString(args, "when"), Script: script, Replayable: true, Params: params,
 		Note: optString(args, "note"), T3Thread: optString(args, "t3_thread"), WebhookURL: optString(args, "webhook_url"), TTL: ttl,
 	})
 	if err != nil {
@@ -709,13 +710,10 @@ func (h *Handler) handlePendingCancel(args map[string]any) (*mcpgo.CallToolResul
 func pendingDefinitions() []mcpgo.Tool {
 	return []mcpgo.Tool{
 		mcpgo.NewTool("pending_add",
-			mcpgo.WithDescription("Register a pending action (🎯T313, 🎯T314): a Starlark script spyder runs on `device` the next time it becomes usable (when=usable, the default: connected, authorised, booted and not locked behind a PIN, pattern, password or passcode), idle (when=idle: usable and its owner is away, so an install never cuts into an app in use) or connected (when=connected), or at once if it already is. With no script it only reports the transition, so no agent has to ask the owner whether a device is plugged in or unlocked; while connected but not usable, `pending` shows why under `blocked`. It runs inside the daemon with no agent awake, under a reservation on that device (waiting while another owner holds it), once, and reports done (with the script's output), failed (with the tool's own error) or expired to `t3_thread` (via `t3 thread send`) and/or `webhook_url`. The script sees only verbs that take a device; `device` and `owner` are filled in, and naming another device fails. Shorthand: `install` (absolute .apk/.ipa/.app path) and/or `launch` (bundle id) instead of a script. Survives daemon restarts; list with `pending`, cancel with `pending_cancel`."),
+			mcpgo.WithDescription("Register a pending action (🎯T313, 🎯T314): an install and/or a launch that spyder carries out on `device` the next time it becomes usable (when=usable, the default: connected, authorised, booted and not locked behind a PIN, pattern, password or passcode), idle (when=idle: usable and its owner is away, so an install never cuts into an app in use) or connected (when=connected), or at once if it already is. With neither it only reports the transition, so no agent has to ask the owner whether a device is plugged in or unlocked; while connected but not usable, `pending` shows why under `blocked`. It runs inside the daemon with no agent awake, under a reservation on that device (waiting while another owner holds it, but not past the ttl), once, and reports done (with what it did), failed (with the device's own error) or expired to `t3_thread` (via `t3 thread send`) and/or `webhook_url`. It acts only on the hardware the alias named when the action was made: if the alias has since been edited to mean another device, it refuses. `install` is an absolute .apk or .app path; spyder sends a private copy of the build. `launch` is a bundle id, and when both are given it must be the app the build installs. Unattended actions run no scripts (they could mutate the device through verbs that are not re-checked at the moment they act); run a script yourself with app_exec. Survives daemon restarts (a launch already sent is not sent again); list with `pending`, cancel with `pending_cancel`."),
 			mcpgo.WithString("device", mcpgo.Required(), mcpgo.Description("Inventory alias of an iOS or Android device")),
-			mcpgo.WithString("script", mcpgo.Description("Inline Starlark, as for app_exec; `params` is its global")),
-			mcpgo.WithString("script_path", mcpgo.Description("Script library name, bundled:name, or file path; resolved at registration")),
-			mcpgo.WithString("install", mcpgo.Description("Shorthand: absolute path of the build to install (install_app; adb install -r on Android)")),
-			mcpgo.WithString("launch", mcpgo.Description("Shorthand: bundle id to launch after installing")),
-			mcpgo.WithObject("params", mcpgo.Description("String map exposed to the script as `params`")),
+			mcpgo.WithString("install", mcpgo.Description("Absolute path of the build to install (.apk or .app); a private copy is sent (adb install -r on Android)")),
+			mcpgo.WithString("launch", mcpgo.Description("Bundle id to launch, after the install when there is one")),
 			mcpgo.WithString("note", mcpgo.Description("One line saying what this is, used in the report")),
 			mcpgo.WithString("t3_thread", mcpgo.Description("T3 thread id to report to")),
 			mcpgo.WithString("webhook_url", mcpgo.Description("Webhook to POST the outcome to (HTTPS, or loopback HTTP); never listed back")),
@@ -723,7 +721,7 @@ func pendingDefinitions() []mcpgo.Tool {
 			mcpgo.WithString("platform", mcpgo.Description("ios or android; checked against the inventory")),
 			mcpgo.WithString("ttl", mcpgo.Description("How long to wait for the device, default 24h, maximum 168h"))),
 		mcpgo.NewTool("pending", mcpgo.WithDescription("List pending actions, newest first, with state (waiting, running, done, failed, expired, cancelled), what each waits for (`when`), why a waiting one has not fired although its device is connected (`blocked`), output, error and whether the report was delivered.")),
-		mcpgo.NewTool("pending_cancel", mcpgo.WithDescription("Cancel a waiting or running pending action. A running script is interrupted; what it already did on the device stays done."),
+		mcpgo.NewTool("pending_cancel", mcpgo.WithDescription("Cancel a waiting or running pending action. An install under way is abandoned; what it already did on the device stays done."),
 			mcpgo.WithString("id", mcpgo.Required(), mcpgo.Description("Pending action id"))),
 	}
 }

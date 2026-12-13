@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/marcelocantos/spyder/internal/device"
 )
 
 // buildLedger is the durable record of the builds spyder installed
@@ -56,8 +58,15 @@ type installedBuild struct {
 	BuiltAt     time.Time
 }
 
-// identifyBuild reads an artifact's identity as it is on disk now.
-func identifyBuild(path string) (installedBuild, error) {
+// obbMark separates the artifact's fingerprint from its OBB files' in a
+// build's fingerprint.
+const obbMark = "|obb:"
+
+// identifyBuild reads a build's identity as it is on disk now. A build
+// is the artifact and, for an APK, its expansion files (the ones listed
+// in parts, or else the ones beside it): an OBB that arrives late or is
+// rebuilt makes it a different build, built when its newest part was.
+func identifyBuild(path string, parts []string) (installedBuild, error) {
 	fp, err := artifactFingerprint(path)
 	if err != nil {
 		return installedBuild{}, err
@@ -65,6 +74,20 @@ func identifyBuild(path string) (installedBuild, error) {
 	built, err := artifactBuiltAt(path)
 	if err != nil {
 		return installedBuild{}, err
+	}
+	obbs, err := device.ExpansionParts(path, parts)
+	if err != nil {
+		return installedBuild{}, err
+	}
+	for _, o := range obbs {
+		info, err := os.Stat(o.Local)
+		if err != nil {
+			return installedBuild{}, err
+		}
+		fp += fmt.Sprintf("%s%s:%s:%d:%d", obbMark, o.Kind, filepath.Base(o.Local), info.Size(), info.ModTime().UnixNano())
+		if info.ModTime().After(built) {
+			built = info.ModTime()
+		}
 	}
 	return installedBuild{Path: path, Fingerprint: fp, BuiltAt: built}, nil
 }
@@ -134,11 +157,27 @@ func (l *buildLedger) note(id, bundleID, path string) error {
 	if l == nil {
 		return nil
 	}
-	b, err := identifyBuild(path)
+	b, err := identifyBuild(path, nil)
 	if err != nil {
 		return err
 	}
 	return l.record(id, bundleID, b, false)
+}
+
+// restore puts back what last returned before a change that is being
+// undone: the entry when there was one, nothing when there was not.
+func (l *buildLedger) restore(id, bundleID string, prev ledgerEntry, had bool) error {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if had {
+		l.m[ledgerKey(id, bundleID)] = prev
+	} else {
+		delete(l.m, ledgerKey(id, bundleID))
+	}
+	return l.saveLocked()
 }
 
 func (l *buildLedger) last(id, bundleID string) (ledgerEntry, bool) {

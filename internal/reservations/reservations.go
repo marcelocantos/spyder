@@ -53,6 +53,8 @@ type Store struct {
 	now      func() time.Time
 	norm     Normalizer
 	state    map[string]Reservation // canonical device → reservation
+	// readOnly keeps the file as it was found (WithoutPersistence).
+	readOnly bool
 }
 
 // Option configures a Store at construction.
@@ -70,6 +72,12 @@ func (s *Store) changedLocked(kind string, r Reservation) {
 		s.onChange(kind, r)
 	}
 }
+
+// WithoutPersistence makes the store read its file once, at start, and
+// never write it. It is for a daemon that is not the writer of its data
+// directory: it sees the leases that were there when it started and
+// keeps its own in memory, and cannot overwrite the writer's file.
+func WithoutPersistence() Option { return func(s *Store) { s.readOnly = true } }
 
 // WithNow injects a clock. Defaults to time.Now.
 func WithNow(now func() time.Time) Option { return func(s *Store) { s.now = now } }
@@ -339,7 +347,7 @@ func (s *Store) load() error {
 }
 
 func (s *Store) saveLocked() error {
-	if s.path == "" {
+	if s.path == "" || s.readOnly {
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {

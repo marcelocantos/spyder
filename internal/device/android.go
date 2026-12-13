@@ -789,14 +789,27 @@ func (a *AndroidAdapter) StopRecording(id string, pid int) error {
 // APK ("Send app for a security check?"). Those dialogs block first
 // launch and show up on every device when agents fan-out deploy.
 func (a *AndroidAdapter) InstallApp(id, path string) error {
+	return a.InstallAppContext(context.Background(), id, path)
+}
+
+// InstallAppContext is InstallApp that ends with ctx: a cancelled ctx
+// kills adb, which abandons the install session, so the app on the
+// device is either the old one or the new one, never a mix.
+func (a *AndroidAdapter) InstallAppContext(ctx context.Context, id, path string) error {
 	if id == "" || path == "" {
 		return errors.New("device id and path are required")
 	}
 	if _, err := exec.LookPath("adb"); err != nil {
 		return fmt.Errorf("adb not found in PATH: %w", err)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	suppressPlayProtectPrompts(id)
-	out, stderr, err := androidAdbBG("-s", id, "install", "-r", path)
+	out, stderr, err := androidAdb(ctx, "-s", id, "install", "-r", path)
+	if ctx.Err() != nil {
+		return fmt.Errorf("install cancelled: %w", ctx.Err())
+	}
 	combined := string(stderr) + " " + string(out)
 	if isAndroidDeviceNotConnected(combined) {
 		return fmt.Errorf("device not connected: %s", id)

@@ -165,6 +165,14 @@ type Request struct {
 	When       string
 	T3Thread   string
 	WebhookURL string
+	// Prepare, when set, is work that must be durable before the order
+	// can run (recording an adopted build). Add calls it with the order
+	// as it will be registered, once the request is known to be
+	// acceptable and before the order exists. An error registers
+	// nothing. If the order is then not registered after all, Add calls
+	// the undo it returned, so what Prepare did never outlives a failed
+	// registration.
+	Prepare func(Order) (undo func(), err error)
 }
 
 // Build is the latest artifact an order's source found.
@@ -428,11 +436,11 @@ func (m *Manager) conflictLocked(r record) error {
 	return nil
 }
 
-// Check says whether Add would accept the request, and returns the order
-// as it would be registered, without registering it. The caller uses it
-// to do work that must be durable before the order can run (recording an
-// adopted build) and then calls Add.
-func (m *Manager) Check(req Request) (Order, error) {
+// Add registers an order. The order becomes visible to the watchers only
+// once it is on disk: a failed write leaves no order behind, and takes
+// back what Prepare did. The Order returned is a copy; nothing the
+// watchers do later reaches it.
+func (m *Manager) Add(req Request) (Order, error) {
 	r, err := prepare(req)
 	if err != nil {
 		return Order{}, err
@@ -442,32 +450,24 @@ func (m *Manager) Check(req Request) (Order, error) {
 	if err := m.conflictLocked(r); err != nil {
 		return Order{}, err
 	}
-	return r.snapshot(), nil
-}
-
-// Add registers an order. The order becomes visible to the watchers only
-// once it is on disk: a failed write leaves no order behind. The Order
-// returned is a copy; nothing the watchers do later reaches it.
-func (m *Manager) Add(req Request) (Order, error) {
-	r, err := prepare(req)
-	if err != nil {
-		return Order{}, err
-	}
-	m.mu.Lock()
-	if err := m.conflictLocked(r); err != nil {
-		m.mu.Unlock()
-		return Order{}, err
+	undo := func() {}
+	if req.Prepare != nil {
+		u, err := req.Prepare(r.snapshot())
+		if err != nil {
+			return Order{}, fmt.Errorf("nothing registered: %w", err)
+		}
+		if u != nil {
+			undo = u
+		}
 	}
 	m.records[r.ID] = r
 	if err := m.saveLocked(); err != nil {
 		delete(m.records, r.ID)
-		m.mu.Unlock()
+		undo()
 		return Order{}, fmt.Errorf("the order was not registered: saving it failed: %w", err)
 	}
-	out := r.snapshot()
-	m.mu.Unlock()
-	m.poke()
-	return out, nil
+	m.pokeLocked()
+	return r.snapshot(), nil
 }
 
 // List returns every order, oldest first.
@@ -575,9 +575,13 @@ func (m *Manager) Recheck() { m.poke() }
 
 func (m *Manager) poke() {
 	m.mu.Lock()
+	m.pokeLocked()
+	m.mu.Unlock()
+}
+
+func (m *Manager) pokeLocked() {
 	close(m.changed)
 	m.changed = make(chan struct{})
-	m.mu.Unlock()
 }
 
 func (m *Manager) changeChan() <-chan struct{} {
@@ -681,33 +685,43 @@ func (m *Manager) checkDevice(ctx context.Context, d DeviceRef, epoch int) {
 	}
 }
 
-// Decide says whether the device needs the build. It never says yes to
-// an older build: ordering is by version where both sides have one and
-// they differ (Android versionCode, iOS CFBundleVersion), then by build
-// time against the device's own install time (Android) or against the
-// last build spyder installed (iOS, whose devices do not say when an app
-// was installed). With no record of an install and no comparable
-// version it says no, and why: guessing there is how an older build
-// replaces a newer one.
+// Decide says whether the device needs the build. It never installs
+// over an app it cannot prove is not newer, and there is no exception:
+//
+//   - not installed: install;
+//   - the versions cannot be compared (Android versionCode, iOS
+//     CFBundleVersion: whole numbers separated by dots, or the very same
+//     text on both sides): no. Build times and spyder's own record say
+//     which build spyder sent last, not what is on the device now, so
+//     they never stand in for a version;
+//   - a lower version: no. A higher one: yes.
+//
+// Only between two builds of the same version does the rest decide: an
+// install of this very build that did not finish is finished; a build
+// spyder's record names as the last it put there is left alone (which
+// outranks the clocks: a device whose clock runs behind the host's would
+// otherwise look out of date every check); then the build's time against
+// the device's own install time (Android) or against the last build
+// spyder installed (iOS, whose devices do not say when an app was
+// installed).
 func Decide(b Build, inst Installed, last *Ledger) (install bool, why string) {
 	if !inst.Present {
 		return true, "not installed"
 	}
-	if last != nil && last.Incomplete && last.Fingerprint == b.Fingerprint {
-		return true, "the last install of this build did not finish"
-	}
 	cmp, comparable := compareVersions(b.VersionCode, inst.VersionCode)
-	if comparable && cmp != 0 {
+	if !comparable {
+		return false, "cannot tell whether the device's build is older: the versions cannot be compared (build " + quoteVersion(b.VersionCode) + ", device " + quoteVersion(inst.VersionCode) + "), and spyder never installs over an app it cannot prove is not newer. Give the build a version of whole numbers separated by dots"
+	}
+	if cmp != 0 {
 		if cmp < 0 {
 			return false, fmt.Sprintf("the device has version %s; this build is %s (never downgrades)", inst.VersionCode, b.VersionCode)
 		}
 		return true, fmt.Sprintf("version %s is newer than the installed %s", b.VersionCode, inst.VersionCode)
 	}
-	// The app is there, at this version, and spyder's own record names
-	// this build as the last it put there. That outranks the clocks: a
-	// device whose clock runs behind the host's would otherwise look as
-	// if it installed the app before the build was made, every check.
 	if last != nil && last.Fingerprint != "" && last.Fingerprint == b.Fingerprint {
+		if last.Incomplete {
+			return true, "the last install of this build did not finish"
+		}
 		return false, "spyder installed this build"
 	}
 	if !inst.UpdatedAt.IsZero() {
@@ -717,9 +731,6 @@ func Decide(b Build, inst Installed, last *Ledger) (install bool, why string) {
 		return false, "the device installed the app after this build was made"
 	}
 	if last == nil {
-		if !comparable {
-			return false, "cannot tell whether the device's build is older: spyder has no record of installing it and the versions cannot be compared (build " + quoteVersion(b.VersionCode) + ", device " + quoteVersion(inst.VersionCode) + "); add the order with adopt if the device already holds this build, or raise the build's version"
-		}
 		return true, "the same version as the device's and no record of what spyder put there"
 	}
 	if b.BuiltAt.After(last.BuiltAt) {
@@ -737,12 +748,15 @@ func quoteVersion(v string) string {
 
 // compareVersions orders two versions made of dot-separated whole
 // numbers ("42", "1.4.2"). ok is false when either is missing or has
-// anything else in it.
+// anything else in it, unless they are the very same text.
 func compareVersions(a, b string) (cmp int, ok bool) {
 	pa, oka := versionParts(a)
 	pb, okb := versionParts(b)
 	if !oka || !okb {
-		return 0, false
+		// The very same text on both sides is the same version, whatever
+		// it is made of.
+		a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+		return 0, a != "" && a == b
 	}
 	for i := range max(len(pa), len(pb)) {
 		var x, y int64

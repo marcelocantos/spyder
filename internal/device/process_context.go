@@ -79,3 +79,18 @@ func ListAppsContext(ctx context.Context, adapter Adapter, id string) ([]AppInfo
 	}
 	return apps, err
 }
+
+// InstallAppContext installs path on id and ends with ctx where the
+// adapter can abandon an install under way (Android and iOS can). For an
+// adapter that cannot, ctx is checked before the install starts.
+func InstallAppContext(ctx context.Context, adapter Adapter, id, path string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if a, ok := adapter.(interface {
+		InstallAppContext(context.Context, string, string) error
+	}); ok {
+		return a.InstallAppContext(ctx, id, path)
+	}
+	return adapter.InstallApp(id, path)
+}

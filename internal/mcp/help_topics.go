@@ -19,31 +19,46 @@ import (
 var helpTopics = map[string]string{
 	"pending": `pending — act on a device the next time it is usable (🎯T313, 🎯T314)
 
-pending_add registers an action that spyder runs once, inside the daemon,
+pending_add registers an action (install a build, launch an app, or just
+"tell me") that spyder carries out once, inside the daemon,
 when the device next becomes usable: connected, authorised, booted and not
 locked behind a PIN, pattern, password or passcode. --when connected fires
 on connection alone (an unauthorised Android device still keeps it
 waiting). It then reports to a T3 thread and/or webhook. No agent needs to
 stay awake, and none needs to ask the owner whether a device is plugged
-in or unlocked: register an action with no script and spyder tells the
-thread when it is.
+in or unlocked: register an action with neither install nor launch and
+spyder tells the thread when it is.
 
   spyder pending add "A9 tablet" --note "resume the regression"   # just tell me
   spyder pending add Fold --install /abs/app-debug.apk --launch com.example.app \
       --note "install the new build" --ttl 24h          # reports to $T3CODE_THREAD_ID
-  spyder pending add Fold --script-path my_check --param build=42 --t3-thread THREAD
   spyder pending list        # "blocked" says why a connected device has not fired
   spyder pending cancel pa-xxxxxxxxxx
 
-A script runs under a reservation on that device (it waits while another
-owner holds it) and sees only verbs that take a device; device and owner
-are filled in, and naming another device fails. Outcomes: done (with the
-script's output), failed (with the tool's own error), expired (naming
-what held it, such as the lock). A daemon restart keeps the action. One
-cut off mid-run runs again when the device is next ready only if it is
-the install/launch shorthand (or has no script); any other script may have
-done part of its work, so it is not run twice: the action ends as failed
-and says so. The ttl also bounds the wait for the device's reservation.
+What an unattended action may do. Three things touch the device, and
+nothing else: the warning broadcast to an app about to be replaced
+(standing orders), an install from a private copy of the build, and a
+launch. Scripts are not run unattended: with nobody watching, a script
+could mutate the device through verbs that are not re-checked at the
+moment they act (ensure_session, deploy_app, launch_player, taps and
+typing). Run a script yourself with app_exec.
+
+Each of the three is checked immediately before it is handed to the
+device: that the alias still names the hardware the action was made for
+(an inventory edited since then makes it refuse, and the hardware id is
+never looked up from a name again), that the build copied is the app and
+version that was asked for, that the action has not been cancelled, and
+(when=idle) that the owner is still away. The whole plan holds the
+device's gate, under a reservation (it waits while another owner holds
+the device, but not past the ttl).
+
+Outcomes: done (with what it did), failed (with the device's own error),
+expired (naming what held it, such as the lock or a lease). A daemon
+restart keeps the action. One cut off mid-run carries on when the device
+is next ready: an install is done again if it had not finished, and a
+launch that was already sent is not sent a second time, so the app is not
+opened over its owner twice. An action stored by an older daemon with a
+script of its own is not run; it ends as failed and says why.
 
 recipes:
 # Tell this thread when the A9 is unlocked, instead of asking the owner.
@@ -52,9 +67,6 @@ emit(pending_add(device="A9 tablet", note="the A9 regression can resume",
 # Install and launch a build when the Fold is next plugged in and unlocked.
 emit(pending_add(device="Fold", install=params["apk"], launch="com.example.app",
     note="install the new build", t3_thread=params["thread"], ttl="24h"))
-# A custom script; params reach it as its own params global.
-emit(pending_add(device="Fold", script='emit(is_running(bundle_id=params["app"]))',
-    params={"app":"com.example.app"}, t3_thread=params["thread"]))
 emit(pending())
 `,
 	"orders": `orders — keep an app at its latest build on named devices (🎯T315)
@@ -128,18 +140,23 @@ order's bundle id count. The device is asked on every check (the record of
 past installs is never taken as proof the app is still there), and the
 build installs only when the device is older:
   - not installed: install.
-  - version differs (Android versionCode, iOS CFBundleVersion, whole
-    numbers separated by dots): higher installs, lower never does.
-  - spyder's record names this very build as the last it put there:
-    nothing to do.
-  - Android, equal version: install if the build is newer than the
+  - the versions cannot be compared (Android versionCode, iOS
+    CFBundleVersion: whole numbers separated by dots, or the very same
+    text on both sides): no install, and 'order list' says why. Build
+    times never stand in for a version. Give the build such a version.
+  - version differs: higher installs, lower never does. No exceptions.
+  - same version, and spyder's record names this very build as the last
+    it put there: nothing to do (unless that install left its OBB files
+    off, in which case it is finished).
+  - same version, Android: install if the build is newer than the
     device's own lastUpdateTime for the app.
-  - iOS (no install time), equal version: install if the build is newer
+  - same version, iOS (no install time): install if the build is newer
     than the build spyder last installed there, or if spyder has no
     record.
-  - iOS, no record and versions that cannot be compared: no install, and
-    'order list' says why. Add the order with --adopt if the device
-    already holds the build, or raise the build's version.
+A build is the artifact and, for an APK, the OBB files beside it: an OBB
+that arrives late or is rebuilt makes it a newer build. A probe of the
+device that fails is never read as "not installed": the order waits and
+says so.
 spyder records every install it makes (agent, pending action or order) in
 ~/.spyder/installed-builds.json, once every part (the app and its OBB
 files) is on the device, so one build installs once and a second connect

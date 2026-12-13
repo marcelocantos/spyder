@@ -539,3 +539,106 @@ func TestAddAndCancelDoNotHideAFailedSave(t *testing.T) {
 		t.Fatalf("the action was left running: %+v", got)
 	}
 }
+
+// --- round 2: the review of 71315d9e..3b23d6bc ------------------------------
+
+// P1.7. An action does not run until the file says it is running: run on
+// an unsaved "running", it would be found "waiting" after a restart and
+// run again from the top.
+func TestActionDoesNotRunUntilItsRunningStateIsSaved(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	h := newHarness(t, filepath.Join(dir, "pending.json"))
+	a, err := h.m.Add(fold)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	close(h.connect)
+	h.start(t)
+	time.Sleep(300 * time.Millisecond)
+	if n := h.ranCount(); n != 0 {
+		t.Fatalf("ran %d time(s) although its running state could not be saved", n)
+	}
+	if cur, _ := h.m.get(a.ID); cur.State != StateWaiting {
+		t.Fatalf("state = %s, want it still waiting", cur.State)
+	}
+	// The store can be written again: it runs, once.
+	_ = os.Chmod(dir, 0o700)
+	if rep := h.report(t); rep.Action.State != StateDone {
+		t.Fatalf("report %+v", rep.Action)
+	}
+	if n := h.ranCount(); n != 1 {
+		t.Fatalf("ran %d times", n)
+	}
+}
+
+// P1.7. Mark records a step durably, only for a running action, and
+// fails when it cannot, so a step marked before it is taken is not taken.
+func TestMarkRecordsAStepDurablyOrFails(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	path := filepath.Join(dir, "pending.json")
+	h := newHarness(t, path)
+	marked := make(chan error, 2)
+	h.runFn = func(_ int, a Action) (string, error) {
+		marked <- h.m.Mark(a.ID, "launch")
+		_ = os.Chmod(dir, 0o500)
+		marked <- h.m.Mark(a.ID, "install")
+		_ = os.Chmod(dir, 0o700)
+		return "ok", nil
+	}
+	req := fold
+	req.Replayable = true
+	a, err := h.m.Add(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.m.Mark(a.ID, "launch"); err == nil {
+		t.Fatal("marked a step of an action that is not running")
+	}
+	close(h.connect)
+	h.start(t)
+	if err := <-marked; err != nil {
+		t.Fatalf("Mark: %v", err)
+	}
+	if err := <-marked; err == nil {
+		t.Fatal("Mark reported success although the store could not be written")
+	}
+	h.report(t)
+	got := newHarness(t, path).m.List()[0]
+	if len(got.Steps) != 1 || got.Steps[0] != "launch" {
+		t.Fatalf("steps on disk = %v, want only the one that was saved", got.Steps)
+	}
+}
+
+// P1.7. An action that becomes ready only as its deadline passes expires
+// instead of running.
+func TestActionReadyAtItsDeadlineExpires(t *testing.T) {
+	h := newHarness(t, filepath.Join(t.TempDir(), "pending.json"))
+	h.m.args.Wait = func(ctx context.Context, _, _ string) error {
+		// The device turns up at the very end of the wait.
+		<-ctx.Done()
+		return nil
+	}
+	req := fold
+	req.When, req.TTL = WhenConnected, time.Second
+	if _, err := h.m.Add(req); err != nil {
+		t.Fatal(err)
+	}
+	h.start(t)
+	if rep := h.report(t); rep.Action.State != StateExpired {
+		t.Fatalf("report %+v", rep.Action)
+	}
+	if n := h.ranCount(); n != 0 {
+		t.Fatalf("an expired action ran %d time(s)", n)
+	}
+}

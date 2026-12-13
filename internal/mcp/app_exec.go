@@ -95,22 +95,10 @@ func (h *Handler) handleAppExecContext(parent context.Context, args map[string]a
 	return h.runScript(ctx, script, params, dur, h.scriptVerbs(ctx))
 }
 
-// verbGuard is asked immediately before a verb acts, inside the device's
-// lifecycle gate when the verb has one, so nothing can change between
-// its answer and the action for want of the gate. A non-nil result is
-// returned to the script instead of running the verb.
-type verbGuard func(ctx context.Context, name string, args map[string]any) *mcpgo.CallToolResult
-
 // scriptVerbs is the verb table as Starlark builtins: every verb runs
 // the same pre-verb checks and lifecycle gate as dispatch, and verbs
 // that can wait end with ctx.
 func (h *Handler) scriptVerbs(ctx context.Context) map[string]toolFunc {
-	return h.guardedScriptVerbs(ctx, nil)
-}
-
-// guardedScriptVerbs is scriptVerbs with guard asked before every verb,
-// after the lifecycle gate is held.
-func (h *Handler) guardedScriptVerbs(ctx context.Context, guard verbGuard) map[string]toolFunc {
 	verbs := h.toolHandlers()
 	// app_exec is not itself a builtin — no nested scripting.
 	delete(verbs, "app_exec")
@@ -126,14 +114,9 @@ func (h *Handler) guardedScriptVerbs(ctx context.Context, guard verbGuard) map[s
 		}
 	}
 	// Builtins call handlers directly; run the same pre-verb checks as
-	// dispatch (power hold, device activity — 🎯T194), after the guard.
+	// dispatch (power hold, device activity — 🎯T194).
 	for name, fn := range verbs {
 		verbs[name] = func(callArgs map[string]any) (*mcpgo.CallToolResult, error) {
-			if guard != nil {
-				if res := guard(ctx, name, callArgs); res != nil {
-					return res, nil
-				}
-			}
 			if res := h.beforeVerb(name, callArgs); res != nil {
 				return res, nil
 			}

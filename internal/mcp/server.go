@@ -74,8 +74,7 @@ type Handler struct {
 	pending       *pending.Manager  // attached by daemon Build; RunPending owns its lifecycle (🎯T313)
 	standing      *standing.Manager // standing orders (🎯T315); RunStanding owns its lifecycle
 	ledger        *buildLedger      // durable record of installed builds (🎯T315); nil-safe
-	// snapshots are the private copies unattended installs send (🎯T315).
-	snapshots    buildSnapshots
+	// snapshotDir holds the private copies unattended installs send (🎯T315).
 	snapshotDir  string
 	snapshotOnce sync.Once
 	snapshotErr  error
@@ -429,36 +428,60 @@ type expansionInstaller interface {
 	InstallExpansion(ctx context.Context, id, apkPath string, files []androidobb.File) ([]string, error)
 }
 
+// installArgs says what installOn installs and where.
+type installArgs struct {
+	// Adapter and ID are the device, already resolved: installOn resolves
+	// nothing.
+	Adapter device.Adapter
+	ID      string
+	// Path is the artifact to send; Parts its explicit OBB files (Android).
+	Path  string
+	Parts []string
+	// BundleID names the app the artifact installs as, for the record of
+	// installed builds; "" derives it from the artifact when it can.
+	BundleID string
+	// Source, when set, says Path is a private copy and names the build
+	// it was taken from: that build is what the ledger records.
+	Source *installedBuild
+	// Abort, when set, abandons the transfer when it ends (a removed
+	// order, a cancelled action). The dispatch context does not: a
+	// caller whose deadline passes mid-install gets its timeout while
+	// the install finishes, as it always has.
+	Abort context.Context
+}
+
 // installOn installs an app as a unit while beating the dispatch
 // watchdog: the artifact, then (Android) its OBB expansion files —
-// the ones listed in parts, or else the ones Unity wrote beside the
+// the ones listed in Parts, or else the ones Unity wrote beside the
 // APK. It returns what it installed: the artifact's name, then each
 // OBB's device path. A failure never uninstalls anything.
-// bundleID names the app the artifact installs as, for the record of
-// installed builds; "" derives it from the artifact when it can.
 //
 // The record of installed builds is written last, once every part is on
 // the device, and it names the bytes that were sent: the build a private
-// copy was taken from (snapshotBuild), or, for a path installed directly,
-// its identity before the transfer, and then only if it is still the same
-// afterwards. A build that changed under the transfer is not recorded as
-// anything. An app that went on without its expansion files is recorded
-// as incomplete, so a standing order installs the build again.
-func (h *Handler) installOn(ctx context.Context, adapter device.Adapter, id, path, bundleID string, parts []string) ([]string, error) {
+// copy was taken from (Source), or, for a path installed directly, its
+// identity (the artifact and its OBB files) before the transfer, and
+// then only if it is still the same afterwards. A build that changed
+// under the transfer is not recorded as anything. An app that went on
+// without its expansion files is recorded as incomplete, so a standing
+// order installs the build again.
+func (h *Handler) installOn(ctx context.Context, a *installArgs) ([]string, error) {
+	adapter, id, path, bundleID := a.Adapter, a.ID, a.Path, a.BundleID
 	var obbs []androidobb.File
 	exp, isAndroid := adapter.(expansionInstaller)
 	if isAndroid {
 		var err error
-		if obbs, err = device.ExpansionParts(path, parts); err != nil {
+		if obbs, err = device.ExpansionParts(path, a.Parts); err != nil {
 			return nil, err
 		}
-	} else if len(parts) > 0 {
+	} else if len(a.Parts) > 0 {
 		return nil, fmt.Errorf("extra parts (OBB files) apply only to Android APKs")
 	}
-	sent, pinned := h.snapshots.source(path)
+	var sent installedBuild
 	var sentErr error
-	if !pinned {
-		sent, sentErr = identifyBuild(path)
+	if a.Source != nil {
+		sent = *a.Source
+	} else {
+		sent, sentErr = identifyBuild(path, a.Parts)
 	}
 	if bundleID == "" {
 		if pf := platformForArtifact(path); pf != "" {
@@ -469,10 +492,14 @@ func (h *Handler) installOn(ctx context.Context, adapter device.Adapter, id, pat
 		h.ops.setInstalling(op, true)
 		defer h.ops.setInstalling(op, false)
 	}
+	abort := a.Abort
+	if abort == nil {
+		abort = context.Background()
+	}
 	stop := h.beatUntilReturned()
 	defer stop()
 	ended := goios.LifecyclePhase(ctx, "install.transfer")
-	err := adapter.InstallApp(id, path)
+	err := device.InstallAppContext(abort, adapter, id, path)
 	ended(err)
 	if err != nil {
 		return nil, err
@@ -481,7 +508,7 @@ func (h *Handler) installOn(ctx context.Context, adapter device.Adapter, id, pat
 	var obbErr error
 	if len(obbs) > 0 {
 		ended = goios.LifecyclePhase(ctx, "install.expansion")
-		written, err := exp.InstallExpansion(ctx, id, path, obbs)
+		written, err := exp.InstallExpansion(abort, id, path, obbs)
 		ended(err)
 		installed = append(installed, written...)
 		if err != nil {
@@ -490,8 +517,8 @@ func (h *Handler) installOn(ctx context.Context, adapter device.Adapter, id, pat
 	}
 	// What was sent is known only if it was a private copy or the path
 	// held still for the whole transfer.
-	if !pinned && sentErr == nil {
-		if after, err := identifyBuild(path); err != nil || after.Fingerprint != sent.Fingerprint {
+	if a.Source == nil && sentErr == nil {
+		if after, err := identifyBuild(path, a.Parts); err != nil || after.Fingerprint != sent.Fingerprint {
 			sentErr = fmt.Errorf("%s changed while it was being installed", filepath.Base(path))
 		}
 	}
@@ -501,7 +528,14 @@ func (h *Handler) installOn(ctx context.Context, adapter device.Adapter, id, pat
 		return installed, obbErr
 	}
 	if obbErr == nil {
-		h.artifacts.noteFingerprint(id, bundleID, sent.Fingerprint)
+		// ensure_session compares against the artifact alone.
+		fp := sent.Fingerprint
+		if a.Source == nil {
+			fp, _ = artifactFingerprint(path)
+		} else if i := strings.Index(fp, obbMark); i >= 0 {
+			fp = fp[:i]
+		}
+		h.artifacts.noteFingerprint(id, bundleID, fp)
 	}
 	if err := h.ledger.record(id, bundleID, sent, obbErr != nil); err != nil {
 		slog.Error("install not recorded in the build ledger", "device", id, "bundle", bundleID, "error", err)
