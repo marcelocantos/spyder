@@ -64,8 +64,8 @@ type wirelessKey struct{}
 // AllowWireless lets unattended commands under ctx reach a device over a
 // verified Wi-Fi attachment when it has no USB attachment (🎯T322). Each
 // such command carries its own on-device identity guard (adbserver.Route).
-// Only pending actions and standing orders set it; other unattended work
-// (the lab power policy, idle halt) stays on USB.
+// Standing orders, pending actions and automatic reservation metadata
+// probes opt in. The lab power policy and idle halt stay on USB.
 func AllowWireless(ctx context.Context) context.Context {
 	return context.WithValue(ctx, wirelessKey{}, true)
 }

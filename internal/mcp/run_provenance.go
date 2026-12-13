@@ -54,7 +54,7 @@ func optTriState(args map[string]any, key string) string {
 }
 
 // runOpenParams assembles provenance for a run opened by reserve.
-func (h *Handler) runOpenParams(dev, canonical, owner, note string, args map[string]any, probe bool) runs.OpenParams {
+func (h *Handler) runOpenParams(ctx context.Context, dev, canonical, owner, note string, args map[string]any, probe bool) runs.OpenParams {
 	p := runs.OpenParams{
 		Device: canonical, Owner: owner, Note: note,
 		App: runs.AppVersion{
@@ -82,7 +82,9 @@ func (h *Handler) runOpenParams(dev, canonical, owner, note string, args map[str
 	if err != nil || adapter == nil {
 		return p
 	}
-	ctx, cancel := context.WithTimeout(device.WithInteractive(context.Background()), provenanceProbeTimeout)
+	// These automatic reads belong to the reservation. Keep its cancellation
+	// and guard every property and package read on the phone that answers.
+	ctx, cancel := context.WithTimeout(device.AllowWireless(device.WithUnattended(ctx)), provenanceProbeTimeout)
 	defer cancel()
 	if pr, ok := adapter.(device.OSVersionProber); ok {
 		if v, err := pr.OSVersion(ctx, id); err == nil {
