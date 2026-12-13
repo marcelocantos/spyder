@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
@@ -697,6 +698,9 @@ type launchAppResult struct {
 }
 
 func (h *Handler) handleLaunchApp(args map[string]any) (*mcpgo.CallToolResult, error) {
+	return h.handleLaunchAppContext(device.WithInteractive(context.Background()), args)
+}
+func (h *Handler) handleLaunchAppContext(ctx context.Context, args map[string]any) (*mcpgo.CallToolResult, error) {
 	dev, err := requireString(args, "device")
 	if err != nil {
 		return nil, err
@@ -707,12 +711,12 @@ func (h *Handler) handleLaunchApp(args map[string]any) (*mcpgo.CallToolResult, e
 	}
 	owner := optString(args, "owner")
 	env := optStringMap(args, "env")
-	deviceID, errRes := h.launchAppLocked(args, dev, bundleID, owner, env)
+	deviceID, errRes := h.launchAppLocked(ctx, args, dev, bundleID, owner, env)
 	if errRes != nil {
 		return errRes, nil
 	}
 	out := launchAppResult{Device: dev, BundleID: bundleID}
-	if s, ok := h.waitForChannelSession(appchannel.AppKey{DeviceID: deviceID, BundleID: bundleID}, time.Time{}, postLaunchSessionWait); ok {
+	if s, ok := h.waitForChannelSessionContext(ctx, appchannel.AppKey{DeviceID: deviceID, BundleID: bundleID}, time.Time{}, postLaunchSessionWait); ok {
 		out.SessionID = s.ID
 		out.ChannelPort = s.Port
 	}
@@ -721,7 +725,7 @@ func (h *Handler) handleLaunchApp(args map[string]any) (*mcpgo.CallToolResult, e
 
 // launchAppLocked resolves/authorizes under h.mu; provider I/O runs outside
 // the shared lock. It returns the id for the post-launch session wait.
-func (h *Handler) launchAppLocked(args map[string]any, dev, bundleID, owner string, env map[string]string) (string, *mcpgo.CallToolResult) {
+func (h *Handler) launchAppLocked(ctx context.Context, args map[string]any, dev, bundleID, owner string, env map[string]string) (string, *mcpgo.CallToolResult) {
 	h.mu.Lock()
 	if res := h.authorize(dev, owner); res != nil {
 		h.mu.Unlock()
@@ -736,7 +740,7 @@ func (h *Handler) launchAppLocked(args map[string]any, dev, bundleID, owner stri
 	if res := h.gateAgentAny(owner, agent.MutLifecycle, dev, id); res != nil {
 		return "", res
 	}
-	if err := h.launchOn(context.Background(), &launchArgs{Adapter: adapter, Platform: platform, ID: id, BundleID: bundleID, Env: env}); err != nil {
+	if err := h.launchOn(ctx, &launchArgs{Adapter: adapter, Platform: platform, ID: id, BundleID: bundleID, Env: env}); err != nil {
 		res, _ := toolErr("launch_app %s on %s: %v", bundleID, dev, err)
 		return "", res
 	}
@@ -764,13 +768,13 @@ type launchArgs struct {
 // ctx, and nothing is launched once ctx has ended.
 func (h *Handler) launchOn(ctx context.Context, a *launchArgs) error {
 	adapter, id, bundleID := a.Adapter, a.ID, a.BundleID
-	var acquired *appchannel.Listener
+	var rollback func()
 	err := device.Mutate(ctx, id, "launch", a.Final, func(pctx context.Context) (device.Staged, error) {
 		// The launch's preparation: the app channel (and its USB
 		// reverse), the player's permissions, then the adapter's own
 		// (the launcher activity; on iOS the app's config, the session
 		// and the launch service). All under pctx.
-		env, err := h.prepareAppChannel(pctx, a.Env, a.Platform, id, bundleID, &acquired)
+		env, err := h.prepareAppChannel(pctx, a.Env, a.Platform, id, bundleID, &rollback)
 		if err != nil {
 			return device.Staged{}, err
 		}
@@ -781,8 +785,8 @@ func (h *Handler) launchOn(ctx context.Context, a *launchArgs) error {
 		return device.StageLaunch(pctx, adapter, id, bundleID, env)
 	})
 	if err != nil {
-		if acquired != nil {
-			acquired.Stop()
+		if rollback != nil {
+			rollback()
 		}
 		return err
 	}
@@ -821,7 +825,7 @@ func (h *Handler) ensureAppChannelEnv(ctx context.Context, env map[string]string
 	return h.prepareAppChannel(ctx, env, platform, deviceID, bundleID, nil)
 }
 
-func (h *Handler) prepareAppChannel(ctx context.Context, env map[string]string, platform, deviceID, bundleID string, acquired **appchannel.Listener) (map[string]string, error) {
+func (h *Handler) prepareAppChannel(ctx context.Context, env map[string]string, platform, deviceID, bundleID string, rollback *func()) (map[string]string, error) {
 	if h.appChannel == nil {
 		return env, nil
 	}
@@ -867,20 +871,35 @@ func (h *Handler) prepareAppChannel(ctx context.Context, env map[string]string, 
 	if err != nil {
 		return nil, fmt.Errorf("appchannel: %w", err)
 	}
-	if acquired != nil && created && device.Unattended(ctx) {
-		*acquired = l
+	if rollback != nil && created && device.Unattended(ctx) {
+		*rollback = l.Stop
 	}
-	if usbAndroid && (created || !device.Unattended(ctx)) {
+	if usbAndroid && !created && device.Unattended(ctx) {
+		// adb restarts lose reverses even when the listener survives.
+		mapped, err := device.HasReverseTCP(ctx, deviceID, l.Port)
+		if err != nil {
+			return nil, fmt.Errorf("appchannel: %w", err)
+		}
+		usbAndroid = !mapped
+	}
+	if usbAndroid {
 		reverse, remove := reverseAppChannel, unreverseAppChannel
 		if err := reverse(ctx, deviceID, l.Port); err != nil {
 			// Never fall back to an exposed LAN socket on a failed USB mapping.
 			return nil, fmt.Errorf("appchannel: USB reverse: %w", err)
 		}
 		h.noteReverse(deviceID, l.Port, true)
-		l.SetCleanup(func() {
+		undo := sync.OnceFunc(func() {
 			h.noteReverse(deviceID, l.Port, false)
-			_ = remove(deviceID, l.Port)
+			if err := remove(deviceID, l.Port); err != nil {
+				slog.Warn("appchannel: remove USB reverse", "device", deviceID, "port", l.Port, "error", err)
+			}
 		})
+		l.SetCleanup(undo)
+		if !created && rollback != nil && device.Unattended(ctx) {
+			// Roll back only this acquisition. The listener predates the launch.
+			*rollback = undo
+		}
 	}
 	if env == nil {
 		env = map[string]string{}
@@ -946,7 +965,7 @@ func (h *Handler) handleIsRunningContext(ctx context.Context, args map[string]an
 }
 
 func (h *Handler) handleTerminateApp(args map[string]any) (*mcpgo.CallToolResult, error) {
-	return h.handleTerminateAppContext(context.Background(), args)
+	return h.handleTerminateAppContext(device.WithInteractive(context.Background()), args)
 }
 
 func (h *Handler) handleTerminateAppContext(ctx context.Context, args map[string]any) (*mcpgo.CallToolResult, error) {
@@ -2178,7 +2197,7 @@ func validateAppPath(path string) (string, error) {
 }
 
 func (h *Handler) handleInstallApp(args map[string]any) (*mcpgo.CallToolResult, error) {
-	return h.handleInstallAppContext(context.Background(), args)
+	return h.handleInstallAppContext(device.WithInteractive(context.Background()), args)
 }
 
 func (h *Handler) handleInstallAppContext(ctx context.Context, args map[string]any) (*mcpgo.CallToolResult, error) {
@@ -2279,7 +2298,7 @@ func (h *Handler) handleDeployApp(args map[string]any) (*mcpgo.CallToolResult, e
 // internal call — the player doesn't use the app channel, so that path
 // skips the session wait.
 func (h *Handler) deployApp(args map[string]any, allowPlayer bool) (*mcpgo.CallToolResult, error) {
-	return h.deployAppContext(context.Background(), args, allowPlayer)
+	return h.deployAppContext(device.WithInteractive(context.Background()), args, allowPlayer)
 }
 
 func (h *Handler) deployAppContext(ctx context.Context, args map[string]any, allowPlayer bool) (*mcpgo.CallToolResult, error) {
@@ -2330,7 +2349,7 @@ func (h *Handler) deployAppContext(ctx context.Context, args map[string]any, all
 // deployAppLocked resolves/authorizes under h.mu, then runs the provider
 // pipeline without blocking unrelated devices on the shared state lock.
 func (h *Handler) deployAppLocked(dev, path, bundleID, owner string, env map[string]string, allowPlayer bool) (deployResult, string, *mcpgo.CallToolResult) {
-	return h.deployAppLockedContext(context.Background(), nil, dev, path, nil, bundleID, owner, env, allowPlayer)
+	return h.deployAppLockedContext(device.WithInteractive(context.Background()), nil, dev, path, nil, bundleID, owner, env, allowPlayer)
 }
 
 // args is the verb's argument map when there is one: inside the device's
@@ -2409,7 +2428,7 @@ func (h *Handler) deployAppLockedContext(ctx context.Context, args map[string]an
 		return fail("deploy_app cancelled: %v", err)
 	}
 	// Step 3: launch.
-	env, err = h.ensureAppChannelEnv(context.Background(), env, platform, id, bundleID)
+	env, err = h.ensureAppChannelEnv(ctx, env, platform, id, bundleID)
 	if err != nil {
 		return fail("deploy_app: launch %s on %s: %v", bundleID, dev, err)
 	}
@@ -2418,7 +2437,7 @@ func (h *Handler) deployAppLockedContext(ctx context.Context, args map[string]an
 	}
 	grantPlayerPermissions(ctx, adapter, id, bundleID)
 	launchedAt := time.Now()
-	if err := adapter.LaunchApp(id, bundleID, env); err != nil {
+	if err := device.LaunchAppContext(ctx, adapter, id, bundleID, env); err != nil {
 		return fail("deploy_app: launch %s on %s: %v", bundleID, dev, err)
 	}
 

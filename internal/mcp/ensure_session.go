@@ -56,7 +56,7 @@ type ensureSessionResult struct {
 }
 
 func (h *Handler) handleEnsureSession(args map[string]any) (*mcpgo.CallToolResult, error) {
-	return h.handleEnsureSessionContext(context.Background(), args)
+	return h.handleEnsureSessionContext(device.WithInteractive(context.Background()), args)
 }
 
 func (h *Handler) handleEnsureSessionContext(ctx context.Context, args map[string]any) (*mcpgo.CallToolResult, error) {
@@ -206,7 +206,7 @@ func (h *Handler) handleEnsureSessionContext(ctx context.Context, args map[strin
 			return res
 		}
 		var eerr error
-		env, eerr = h.ensureAppChannelEnv(context.Background(), env, platform, id, bundleID)
+		env, eerr = h.ensureAppChannelEnv(ctx, env, platform, id, bundleID)
 		if eerr != nil {
 			res, _ := toolErr("ensure_session: %v", eerr)
 			return res
@@ -216,7 +216,7 @@ func (h *Handler) handleEnsureSessionContext(ctx context.Context, args map[strin
 		}
 		launchEnded := goios.LifecyclePhase(ctx, "ensure.launch", "device_id", id)
 		grantPlayerPermissions(ctx, adapter, id, bundleID)
-		lerr := adapter.LaunchApp(id, bundleID, env)
+		lerr := device.LaunchAppContext(ctx, adapter, id, bundleID, env)
 		launchEnded(lerr)
 		if lerr != nil {
 			res, _ := toolErr("ensure_session: launch %s on %s: %v", bundleID, dev, lerr)

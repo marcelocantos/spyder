@@ -173,7 +173,7 @@ func ParseSimRuntimesJSON(data []byte) ([]SimRuntime, error) {
 // name is the human-readable name; deviceTypeID and runtimeID are the
 // full identifier strings from SimDeviceTypes() and SimRuntimes().
 func SimCreate(name, deviceTypeID, runtimeID string) (string, error) {
-	out, err := device.CreateSimulator(context.Background(), name, deviceTypeID, runtimeID)
+	out, err := device.CreateSimulator(device.WithInteractive(context.Background()), name, deviceTypeID, runtimeID)
 	if err != nil {
 		return "", fmt.Errorf("simctl create: %w", err)
 	}
@@ -187,17 +187,17 @@ func SimCreate(name, deviceTypeID, runtimeID string) (string, error) {
 // SimBoot boots a simulator by UDID. Idempotent — booting an already-booted
 // simulator returns an error from simctl which we surface as-is.
 func SimBoot(udid string) error {
-	err := device.BootSimulator(context.Background(), udid, false)
+	err := device.BootSimulator(device.WithInteractive(context.Background()), udid, false)
 	if err != nil {
 		return fmt.Errorf("simctl boot %s: %w", udid, err)
 	}
-	QuietSimAudio(context.Background(), udid)
+	QuietSimAudio(device.WithInteractive(context.Background()), udid)
 	return nil
 }
 
 // SimShutdown shuts down a booted simulator by UDID.
 func SimShutdown(udid string) error {
-	err := device.ShutdownSimulator(context.Background(), udid)
+	err := device.ShutdownSimulator(device.WithInteractive(context.Background()), udid)
 	if err != nil {
 		return fmt.Errorf("simctl shutdown %s: %w", udid, err)
 	}
@@ -206,7 +206,7 @@ func SimShutdown(udid string) error {
 
 // SimDelete deletes a simulator by UDID. The simulator must be shut down first.
 func SimDelete(udid string) error {
-	err := device.DeleteSimulator(context.Background(), udid)
+	err := device.DeleteSimulator(device.WithInteractive(context.Background()), udid)
 	if err != nil {
 		return fmt.Errorf("simctl delete %s: %w", udid, err)
 	}
@@ -317,7 +317,7 @@ func AVDNameForSerial(serial string) string {
 
 // AVDShutdown sends the `emu kill` command via adb to the given emulator serial.
 func AVDShutdown(serial string) error {
-	err := device.ShutdownEmulator(context.Background(), serial)
+	err := device.ShutdownEmulator(device.WithInteractive(context.Background()), serial)
 	if err != nil {
 		return fmt.Errorf("adb emu kill %s: %w", serial, err)
 	}

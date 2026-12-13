@@ -6,7 +6,6 @@
 package device
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -39,7 +38,7 @@ func (a *AndroidAdapter) ForwardTCP(id string, localPort, devicePort int) (PortF
 	}
 	localSpec := "tcp:" + strconv.Itoa(localPort)
 	deviceSpec := "tcp:" + strconv.Itoa(devicePort)
-	out, stderr, err := mutatingAdb(context.Background(), "port forward", "-s", id, "forward", localSpec, deviceSpec)
+	out, stderr, err := mutatingAdb(manualRequest(), "port forward", "-s", id, "forward", localSpec, deviceSpec)
 	if err != nil {
 		msg := string(stderr) + string(out)
 		if isAndroidDeviceNotConnected(msg) {
@@ -79,7 +78,7 @@ func (a *AndroidAdapter) UnforwardTCP(id string, localPort int) error {
 	if _, err := exec.LookPath("adb"); err != nil {
 		return fmt.Errorf("adb not found in PATH: %w", err)
 	}
-	_, stderr, err := mutatingAdb(context.Background(), "port forward", "-s", id, "forward", "--remove", "tcp:"+strconv.Itoa(localPort))
+	_, stderr, err := mutatingAdb(manualRequest(), "port forward", "-s", id, "forward", "--remove", "tcp:"+strconv.Itoa(localPort))
 	if err != nil {
 		msg := string(stderr)
 		if isAndroidDeviceNotConnected(msg) {

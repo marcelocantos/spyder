@@ -142,7 +142,7 @@ func TestSetPostureFoldsAnEmulatorAndWaitsForTheDisplays(t *testing.T) {
 	f := &fakeFoldEmu{t: t}
 	defer SetAndroidAdbForTest(f.adb)()
 	a := NewAndroidAdapter()
-	st, err := a.SetPosture(context.Background(), "emulator-5580", "folded")
+	st, err := a.SetPosture(manualRequest(), "emulator-5580", "folded")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestSetPostureFoldsAnEmulatorAndWaitsForTheDisplays(t *testing.T) {
 	if !slices.Contains(f.calls, "emu fold") {
 		t.Fatalf("no fold sent: %v", f.calls)
 	}
-	st, err = a.SetPosture(context.Background(), "emulator-5580", "open")
+	st, err = a.SetPosture(manualRequest(), "emulator-5580", "open")
 	if err != nil || st.Posture != PostureUnfolded || st.Width != 2208 {
 		t.Fatalf("unfolded: %+v %v", st, err)
 	}
@@ -161,7 +161,7 @@ func TestSetPostureFoldsAnEmulatorAndWaitsForTheDisplays(t *testing.T) {
 func TestSetPostureFailsClosedOnAPhysicalFoldable(t *testing.T) {
 	f := &fakeFoldEmu{t: t}
 	defer SetAndroidAdbForTest(f.adb)()
-	st, err := NewAndroidAdapter().SetPosture(context.Background(), "66211FDDJ000ZX", "folded")
+	st, err := NewAndroidAdapter().SetPosture(manualRequest(), "66211FDDJ000ZX", "folded")
 	if err == nil || !strings.Contains(err.Error(), "cannot be forced on a physical device") || !strings.Contains(err.Error(), "unfolded") {
 		t.Fatalf("err %v", err)
 	}
@@ -179,7 +179,7 @@ func TestSetPostureRefusesANonFoldable(t *testing.T) {
 	defer SetAndroidAdbForTest(func(_ context.Context, args ...string) ([]byte, []byte, error) {
 		return []byte("Committed state: DeviceState{identifier=0, name='DEFAULT', app_accessible=true}\n"), nil, nil
 	})()
-	_, err := NewAndroidAdapter().SetPosture(context.Background(), "emulator-5554", "folded")
+	_, err := NewAndroidAdapter().SetPosture(manualRequest(), "emulator-5554", "folded")
 	if err == nil || !strings.Contains(err.Error(), "not a foldable") || !strings.Contains(err.Error(), "pixel_fold") {
 		t.Fatalf("err %v", err)
 	}

@@ -408,7 +408,7 @@ func TestLaunchViaAppservice_DoesNotTerminateExisting(t *testing.T) {
 		t.Fatal("appserviceTerminateExisting is true; that would kill a running instance on every LaunchApp (CoreDevice --terminate-existing), not foreground the app")
 	}
 	f := &fakeAppserviceLaunch{}
-	pid, err := launchViaAppservice(t.Context(), "test", f, "com.example.app", nil, nil)
+	pid, err := launchViaAppservice(WithInteractive(t.Context()), "test", f, "com.example.app", nil, nil)
 	if err != nil {
 		t.Fatalf("launchViaAppservice: %v", err)
 	}
@@ -454,7 +454,7 @@ func TestLaunchViaAppservice_RetriesCoreDevice10004AfterTerminate(t *testing.T) 
 	// instance has exited. The launch must retry rather than fail.
 	f := &scriptedAppserviceLaunch{errs: []error{coreDevice10004(), coreDevice10004()}}
 	var slept []time.Duration
-	pid, err := launchViaAppserviceRetry(t.Context(), "test", f, "com.example.app", nil, nil,
+	pid, err := launchViaAppserviceRetry(WithInteractive(t.Context()), "test", f, "com.example.app", nil, nil,
 		[]time.Duration{time.Millisecond, 2 * time.Millisecond, 3 * time.Millisecond},
 		func(d time.Duration) { slept = append(slept, d) })
 	if err != nil {
@@ -470,7 +470,7 @@ func TestLaunchViaAppservice_RetriesCoreDevice10004AfterTerminate(t *testing.T) 
 
 func TestLaunchViaAppservice_GivesUpAfterBudgetWithDeviceError(t *testing.T) {
 	f := &scriptedAppserviceLaunch{errs: []error{coreDevice10004(), coreDevice10004(), coreDevice10004()}}
-	_, err := launchViaAppserviceRetry(t.Context(), "test", f, "com.example.app", nil, nil,
+	_, err := launchViaAppserviceRetry(WithInteractive(t.Context()), "test", f, "com.example.app", nil, nil,
 		[]time.Duration{time.Millisecond, time.Millisecond}, func(time.Duration) {})
 	if err == nil {
 		t.Fatal("want error after retry budget is exhausted")
@@ -485,7 +485,7 @@ func TestLaunchViaAppservice_GivesUpAfterBudgetWithDeviceError(t *testing.T) {
 
 func TestLaunchViaAppservice_DoesNotRetryOtherErrors(t *testing.T) {
 	f := &scriptedAppserviceLaunch{errs: []error{errors.New("launchApp: failed to read response: EOF")}}
-	_, err := launchViaAppserviceRetry(t.Context(), "test", f, "com.example.app", nil, nil,
+	_, err := launchViaAppserviceRetry(WithInteractive(t.Context()), "test", f, "com.example.app", nil, nil,
 		[]time.Duration{time.Millisecond}, func(time.Duration) { t.Fatal("must not sleep for a non-transient error") })
 	if err == nil || f.calls != 1 {
 		t.Fatalf("err=%v calls=%d; want immediate failure", err, f.calls)

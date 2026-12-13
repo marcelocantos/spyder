@@ -30,6 +30,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/requester"
 )
 
@@ -603,7 +604,7 @@ func (m *Manager) release(ctx context.Context, id, reason string) (Released, err
 	snap := *l
 	m.mu.Unlock()
 
-	undo, err := m.undo(ctx, snap)
+	undo, err := m.undo(ctx, snap, reason == "expired")
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -627,7 +628,7 @@ func (m *Manager) release(ctx context.Context, id, reason string) (Released, err
 }
 
 // undo reverses l.Action against the simulator's current state.
-func (m *Manager) undo(ctx context.Context, l Lease) (string, error) {
+func (m *Manager) undo(ctx context.Context, l Lease, expired bool) (string, error) {
 	if l.Action == ActionAlreadyRunning {
 		return "left_running", nil
 	}
@@ -649,13 +650,32 @@ func (m *Manager) undo(ctx context.Context, l Lease) (string, error) {
 	if cur == nil {
 		return "already_gone", nil
 	}
+	// Reaping runs outside interactive dispatch. Recheck the exact
+	// lease at each command in case activity renewed it during List.
+	submit := func(op string, send func(context.Context, string) error) error {
+		if !expired {
+			return send(ctx, cur.UDID)
+		}
+		guard := func(ctx context.Context) error {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			now := m.leases[l.ID]
+			if now == nil || now.UDID != l.UDID || now.Name != l.Name || now.Owner != l.Owner || now.Action != l.Action || !now.RenewedAt.Equal(l.RenewedAt) || (!now.Pending && m.now().Before(now.ExpiresAt)) {
+				return errors.New("lease changed before " + op)
+			}
+			return ctx.Err()
+		}
+		return device.Mutate(device.WithUnattended(ctx), cur.UDID, op, guard, func(ctx context.Context) (device.Staged, error) {
+			return device.Staged{}, send(ctx, cur.UDID)
+		})
+	}
 	if cur.State != "Shutdown" {
-		if err := m.sim.Shutdown(ctx, cur.UDID); err != nil {
+		if err := submit("shutdown", m.sim.Shutdown); err != nil {
 			return "", fmt.Errorf("shutdown: %w", err)
 		}
 	}
 	if l.Action == ActionCreated {
-		if err := m.sim.Delete(ctx, cur.UDID); err != nil {
+		if err := submit("delete", m.sim.Delete); err != nil {
 			return "", fmt.Errorf("delete: %w", err)
 		}
 		return "deleted", nil

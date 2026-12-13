@@ -6,6 +6,7 @@ package mcp
 import (
 	"time"
 
+	"github.com/marcelocantos/spyder/internal/goios"
 	"github.com/marcelocantos/spyder/internal/health"
 	"github.com/marcelocantos/spyder/internal/wedge"
 )
@@ -14,10 +15,11 @@ import (
 // the live model snapshot plus doctor/wedge shared finding and in-flight
 // tool calls so `spyder status` can show WHAT is stuck.
 type HealthReport struct {
-	At            time.Time               `json:"at"`
-	Entities      []health.EntitySnapshot `json:"entities"`
-	DoctorFinding wedge.DoctorFinding     `json:"doctor_finding"`
-	InFlight      []InFlightOp            `json:"in_flight"`
+	IOSSetupPressure []goios.SetupPressure   `json:"ios_setup_pressure,omitempty"`
+	At               time.Time               `json:"at"`
+	Entities         []health.EntitySnapshot `json:"entities"`
+	DoctorFinding    wedge.DoctorFinding     `json:"doctor_finding"`
+	InFlight         []InFlightOp            `json:"in_flight"`
 }
 
 // HealthReport builds the unified health surface for REST, status, and health().
@@ -35,10 +37,11 @@ func (h *Handler) HealthReport() HealthReport {
 		ents = []health.EntitySnapshot{}
 	}
 	return HealthReport{
-		At:            snap.At,
-		Entities:      ents,
-		DoctorFinding: wedge.LastDoctorFinding(),
-		InFlight:      ops,
+		IOSSetupPressure: goios.SetupPressures(),
+		At:               snap.At,
+		Entities:         ents,
+		DoctorFinding:    wedge.LastDoctorFinding(),
+		InFlight:         ops,
 	}
 }
 

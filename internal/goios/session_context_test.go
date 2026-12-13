@@ -33,7 +33,7 @@ func TestResolverContext_CancelQueuedWaitDoesNotCancelOwnerOrOtherDevice(t *test
 	var factories atomic.Int32
 	pool := NewServicePool(r, func(ios.DeviceEntry) (int, error) { factories.Add(1); return 1, nil }, func(int) error { return nil }, time.Minute)
 	defer pool.Close()
-	go func() { _, err := pool.AcquireLease(ctx, "one"); waiter <- err }()
+	go func() { _, err := pool.acquireLease(ctx, "one"); waiter <- err }()
 	waitTraceEvent(t, output, "resolver.wait")
 	cancel()
 	select {

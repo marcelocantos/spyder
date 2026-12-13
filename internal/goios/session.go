@@ -385,26 +385,20 @@ func (r *Resolver) resolveWithTimeout(udid string) (ios.DeviceEntry, int, error)
 	return r.resolveWithTimeoutContext(context.Background(), udid)
 }
 
-// Opaque setup may outlive the timeout. Count it until the provider
-// actually returns. No timeout may spawn an unbounded tail of workers.
-const maxResolverSetups = 8
-
-var resolverSetups = make(chan struct{}, maxResolverSetups)
-
 func (r *Resolver) resolveWithTimeoutContext(ctx context.Context, udid string) (ios.DeviceEntry, int, error) {
 	type result struct {
 		dev   ios.DeviceEntry
 		major int
 		err   error
 	}
-	select {
-	case resolverSetups <- struct{}{}:
-	default:
-		return ios.DeviceEntry{}, 0, fmt.Errorf("%w: provider setup slots exhausted", ErrResolveTimeout)
+	release, err := resolverSetups.acquire(udid)
+	if err != nil {
+		r.noteResolve(udid, true)
+		return ios.DeviceEntry{}, 0, err
 	}
 	ch := make(chan result, 1)
 	go func() {
-		defer func() { <-resolverSetups }()
+		defer release()
 		ended := LifecyclePhase(ctx, "resolver.provider_setup", "device_id", udid)
 		dev, major, err := r.resolveFn(udid)
 		ended(err)
@@ -415,7 +409,7 @@ func (r *Resolver) resolveWithTimeoutContext(ctx context.Context, udid string) (
 		switch {
 		case res.err == nil:
 			r.noteResolve(udid, false)
-		case errors.Is(res.err, ErrHandshakeTimeout):
+		case errors.Is(res.err, ErrHandshakeTimeout), errors.Is(res.err, ErrResolveTimeout):
 			// The handshake gave up on its own, before the outer timeout:
 			// the same wedged tunnel, and it counts the same.
 			r.noteResolve(udid, true)
@@ -446,9 +440,39 @@ func sameUDID(a, b string) bool {
 // them.
 var (
 	getDeviceFn = ios.GetDevice
-	getValuesFn = ios.GetValues
-	enrichFn    = func(udid, address string, p ios.RsdHandshakeResponse) (ios.DeviceEntry, error) {
-		return ios.GetDeviceWithAddress(udid, address, p)
+	getValuesFn = func(dev ios.DeviceEntry) (ios.GetAllValuesResponse, error) {
+		conn, err := ios.ConnectLockdownWithSession(dev)
+		if err != nil {
+			return ios.GetAllValuesResponse{}, err
+		}
+		defer conn.Close()
+		if err := conn.Conn().SetDeadline(time.Now().Add(lookupTimeout)); err != nil {
+			return ios.GetAllValuesResponse{}, err
+		}
+		return conn.GetValues()
+	}
+	enrichFn = func(udid, address string, p ios.RsdHandshakeResponse) (ios.DeviceEntry, error) {
+		// Re-read the attachment after the handshake. The go-ios helper
+		// has no read deadline and hides the mux connection.
+		mux, err := ios.NewUsbMuxConnectionSimple()
+		if err != nil {
+			return ios.DeviceEntry{}, err
+		}
+		closeMux := sync.OnceFunc(func() { _ = mux.Close() })
+		defer closeMux()
+		timer := time.AfterFunc(lookupTimeout, closeMux)
+		defer timer.Stop()
+		list, err := mux.ListDevices()
+		if err != nil {
+			return ios.DeviceEntry{}, err
+		}
+		for _, dev := range list.DeviceList {
+			if dev.Properties.SerialNumber == udid {
+				dev.Address, dev.Rsd = address, p
+				return dev, nil
+			}
+		}
+		return ios.DeviceEntry{}, fmt.Errorf("device %s detached during setup", udid)
 	}
 )
 
@@ -591,8 +615,11 @@ func (r *Resolver) resolve(udid string) (ios.DeviceEntry, int, error) {
 	// that path and the bare lockdown DeviceEntry is what the legacy
 	// instruments / installationproxy / screenshotr services need.
 	major := 0
-	if values, gvErr := getValuesFn(dev); gvErr == nil {
+	valuesFn := getValuesFn
+	if values, gvErr := boundedSetup(context.Background(), &lookups, nil, udid, lookupTimeout, func() (ios.GetAllValuesResponse, error) { return valuesFn(dev) }, nil); gvErr == nil {
 		major = ParseIOSMajor(values.Value.ProductVersion)
+	} else if errors.Is(gvErr, ErrResolveTimeout) {
+		return ios.DeviceEntry{}, 0, fail("GetValues", gvErr)
 	}
 	if major != 0 && major < 17 {
 		slog.Info("goios resolve: ok (lockdown-only, no tunnel)",
@@ -639,7 +666,8 @@ func (r *Resolver) resolve(udid string) (ios.DeviceEntry, int, error) {
 			"%w: asked for %s, but the device at %s says it is %s",
 			ErrIdentityMismatch, udid, info.Address, rsdProvider.Udid))
 	}
-	enriched, err := enrichFn(udid, info.Address, rsdProvider)
+	enrich := enrichFn
+	enriched, err := boundedSetup(context.Background(), &lookups, nil, udid, lookupTimeout, func() (ios.DeviceEntry, error) { return enrich(udid, info.Address, rsdProvider) }, nil)
 	if err != nil {
 		return ios.DeviceEntry{}, major, fail("Enrich",
 			fmt.Errorf("goios: enrich device %s: %w", udid, err))

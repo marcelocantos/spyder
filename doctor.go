@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/marcelocantos/spyder/internal/goios"
 	"github.com/marcelocantos/spyder/internal/wedge"
 )
 
@@ -89,6 +91,9 @@ xcrun devicectl's view and go-ios's usbmux view.
 	}
 
 	if !report.UsbmuxWedge {
+		if len(report.IOSSetupPressure) > 0 {
+			os.Exit(2)
+		}
 		return
 	}
 	if !fix {
@@ -126,28 +131,31 @@ xcrun devicectl's view and go-ios's usbmux view.
 
 // doctorReport is the result of one device-stack probe.
 type doctorReport struct {
-	DevicectlUDIDs []string            `json:"devicectl_udids"`
-	UsbmuxUDIDs    []string            `json:"usbmux_udids"`
-	SharedFinding  wedge.DoctorFinding `json:"shared_finding,omitempty"`
-	IOUSBIOSCount  int                 `json:"iousb_ios_count"`
-	MissingFromMux []string            `json:"missing_from_usbmux,omitempty"`
-	UsbmuxWedge    bool                `json:"usbmux_wedge"`
-	IosBinary      string              `json:"ios_binary"`
-	IosBinaryError string              `json:"ios_binary_error,omitempty"`
-	DevicectlError string              `json:"devicectl_error,omitempty"`
-	IOUSBError     string              `json:"iousb_error,omitempty"`
+	IOSSetupPressure []goios.SetupPressure `json:"ios_setup_pressure,omitempty"`
+	DevicectlUDIDs   []string              `json:"devicectl_udids"`
+	UsbmuxUDIDs      []string              `json:"usbmux_udids"`
+	SharedFinding    wedge.DoctorFinding   `json:"shared_finding,omitempty"`
+	IOUSBIOSCount    int                   `json:"iousb_ios_count"`
+	MissingFromMux   []string              `json:"missing_from_usbmux,omitempty"`
+	UsbmuxWedge      bool                  `json:"usbmux_wedge"`
+	IosBinary        string                `json:"ios_binary"`
+	IosBinaryError   string                `json:"ios_binary_error,omitempty"`
+	DevicectlError   string                `json:"devicectl_error,omitempty"`
+	IOUSBError       string                `json:"iousb_error,omitempty"`
 }
 
 // probeDevices runs both `xcrun devicectl list devices` and `bin/ios
 // list`, classifies the result. UsbmuxWedge fires when devicectl
 // sees N>0 connected iOS devices and usbmux sees fewer.
 func probeDevices() doctorReport {
-	r := doctorReport{}
+	r := doctorReport{IOSSetupPressure: daemonSetupPressure()}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 	r.IosBinary = resolveBundledIOSBinary()
 	if r.IosBinary == "" {
 		r.IosBinaryError = "bundled `ios` binary not found (expected next to spyder under bin/ or libexec/spyder/)"
 	} else {
-		out, err := exec.Command(r.IosBinary, "list").Output()
+		out, err := exec.CommandContext(ctx, r.IosBinary, "list").Output()
 		if err != nil {
 			r.IosBinaryError = fmt.Sprintf("ios list failed: %v", err)
 		} else {
@@ -166,7 +174,7 @@ func probeDevices() doctorReport {
 	if terr == nil {
 		defer os.RemoveAll(tmp)
 		path := filepath.Join(tmp, "devices.json")
-		_ = exec.Command("xcrun", "devicectl", "list", "devices", "--quiet", "--json-output", path).Run()
+		_ = exec.CommandContext(ctx, "xcrun", "devicectl", "list", "devices", "--quiet", "--json-output", path).Run()
 		if data, err := os.ReadFile(path); err == nil {
 			var parsed struct {
 				Result struct {
@@ -229,7 +237,24 @@ func probeDevices() doctorReport {
 	return r
 }
 
+func daemonSetupPressure() []goios.SetupPressure {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	raw, err := getHealth(ctx)
+	if err != nil {
+		return nil
+	}
+	var report doctorReport
+	if json.Unmarshal(raw, &report) != nil {
+		return nil
+	}
+	return report.IOSSetupPressure
+}
+
 func printDoctorReport(r doctorReport) {
+	for _, p := range r.IOSSetupPressure {
+		fmt.Printf("⚠ iOS %s setup slots exhausted on %s (%d/%d occupied, %d refused). Check this device's connection.\n", p.Stage, p.Device, p.Active, p.Limit, p.Refusals)
+	}
 	fmt.Printf("ios binary:              %s\n", r.IosBinary)
 	if r.IosBinaryError != "" {
 		fmt.Printf("  (error: %s)\n", r.IosBinaryError)

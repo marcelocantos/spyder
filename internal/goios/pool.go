@@ -102,9 +102,9 @@ type ServiceLease[T any] struct {
 	Invalidate func()
 }
 
-// AcquireContext is AcquireLease with only its connection/release exposed.
+// AcquireContext is acquireLease with only its connection/release exposed.
 func (p *ServicePool[T]) AcquireContext(ctx context.Context, udid string) (T, func(), error) {
-	lease, err := p.AcquireLease(ctx, udid)
+	lease, err := p.OpenLease(ctx, ctx, udid)
 	if err != nil {
 		var zero T
 		return zero, func() {}, err
@@ -112,12 +112,21 @@ func (p *ServicePool[T]) AcquireContext(ctx context.Context, udid string) (T, fu
 	return lease.Conn, lease.Release, nil
 }
 
-// AcquireLease cancels an entry wait without disturbing its current owner.
+// OpenLease limits the wait for a service without shortening a successful
+// lease's lifetime. A late provider cannot hand the lease to an RPC.
+func (p *ServicePool[T]) OpenLease(open, lifetime context.Context, id string) (*ServiceLease[T], error) {
+	r, _ := p.resolver.(*Resolver)
+	return OpenProvider(open, r, id, func() (*ServiceLease[T], error) {
+		return p.acquireLease(lifetime, id)
+	}, func(l *ServiceLease[T]) { l.Release() })
+}
+
+// acquireLease cancels an entry wait without disturbing its current owner.
 // After acquisition, cancellation retires and closes exactly that connection
 // generation to unblock an established RPC read. Resolver/service construction
 // remains upstream synchronous I/O: cancellation is checked around, but cannot
 // interrupt, those opaque setup calls.
-func (p *ServicePool[T]) AcquireLease(ctx context.Context, udid string) (*ServiceLease[T], error) {
+func (p *ServicePool[T]) acquireLease(ctx context.Context, udid string) (*ServiceLease[T], error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err

@@ -276,7 +276,7 @@ func standingMessage(r standing.Report) string {
 		what = r.Order.BundleID
 	}
 	if r.State == standing.StateFailed {
-		next := "It is retried when the device next connects, or when a newer build appears."
+		next := "Spyder retries when the device next connects, when a newer build appears, or after 24 hours."
 		if !r.RetryAt.IsZero() {
 			next = "The connection to the device failed, not the build: it is retried at " + r.RetryAt.Format("15:04") + " while the device stays connected."
 		}

@@ -86,7 +86,7 @@ func exactIOSAppPID(processes []appservice.Process, executable string) (int, err
 }
 
 func (a *IOSAdapter) installedAppExecutableContext(ctx context.Context, id, bundleID string) (string, error) {
-	lease, err := a.ipPool.AcquireLease(ctx, id)
+	lease, err := a.ipPool.OpenLease(ctx, ctx, id)
 	if err != nil {
 		return "", fmt.Errorf("installation_proxy: %w", err)
 	}

@@ -46,7 +46,7 @@ func TestGrantAndroidPermission(t *testing.T) {
 				got = append([]string(nil), args...)
 				return []byte(c.stdout), nil, c.err
 			}
-			err := GrantAndroidPermission(context.Background(), "SERIAL", "com.spyder.player", AndroidLocalNetworkPermission)
+			err := GrantAndroidPermission(manualRequest(), "SERIAL", "com.spyder.player", AndroidLocalNetworkPermission)
 			want := []string{"-s", "SERIAL", "shell", "pm", "grant", "com.spyder.player", "android.permission.ACCESS_LOCAL_NETWORK"}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("adb args = %v, want %v", got, want)

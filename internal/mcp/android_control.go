@@ -149,6 +149,9 @@ func (h *Handler) requireAndroidCap(dev, owner string) (device.Adapter, string, 
 
 // handlePerfFPS measures compositor/UI FPS over a window via gfxinfo.
 func (h *Handler) handlePerfFPS(args map[string]any) (*mcpgo.CallToolResult, error) {
+	return h.handlePerfFPSContext(device.WithInteractive(context.Background()), args)
+}
+func (h *Handler) handlePerfFPSContext(parent context.Context, args map[string]any) (*mcpgo.CallToolResult, error) {
 	dev, err := requireString(args, "device")
 	if err != nil {
 		return nil, err
@@ -172,7 +175,7 @@ func (h *Handler) handlePerfFPS(args map[string]any) (*mcpgo.CallToolResult, err
 	window := time.Duration(windowSec * float64(time.Second))
 	// Local ctx so the wait is cancellable even though toolFunc has no Dispatch
 	// context; bound matches DeadlinePerfFPS (window + margin).
-	ctx, cancel := context.WithTimeout(context.Background(), window+DeadlinePerfFPSMargin)
+	ctx, cancel := context.WithTimeout(parent, window+DeadlinePerfFPSMargin)
 	defer cancel()
 
 	// Authorize + resolve under mu, but do not hold mu across the wait window.

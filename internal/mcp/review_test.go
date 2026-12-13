@@ -507,7 +507,7 @@ func TestDirectInstallOfABuildThatChangedIsNotRecorded(t *testing.T) {
 	ad.stubAdapter.installApp = func(string, string) error {
 		return os.WriteFile(filepath.Join(app, "Info.plist"), []byte("half a build"), 0o644)
 	}
-	installed, err := h.installOn(context.Background(), &installArgs{Adapter: ad, ID: "DEV", Path: app, BundleID: appName})
+	installed, err := h.installOn(device.WithInteractive(t.Context()), &installArgs{Adapter: ad, ID: "DEV", Path: app, BundleID: appName})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -548,7 +548,7 @@ func TestLedgerIsWrittenOnlyAfterEveryPart(t *testing.T) {
 	}
 	ad := &obbAdapter{stubAdapter: &stubAdapter{}, obbErr: errors.New("device not connected")}
 	ad.ledgerAtPush = func() bool { _, ok := h.ledger.last("DEV", appName); return ok }
-	_, err := h.installOn(context.Background(), &installArgs{Adapter: ad, ID: "DEV", Path: apk, BundleID: appName})
+	_, err := h.installOn(device.WithInteractive(t.Context()), &installArgs{Adapter: ad, ID: "DEV", Path: apk, BundleID: appName})
 	if err == nil || !strings.Contains(err.Error(), "OBB push failed") {
 		t.Fatalf("err = %v", err)
 	}
@@ -563,7 +563,7 @@ func TestLedgerIsWrittenOnlyAfterEveryPart(t *testing.T) {
 		t.Fatal("the order does not learn the install was incomplete")
 	}
 	ad.obbErr = nil
-	if _, err := h.installOn(context.Background(), &installArgs{Adapter: ad, ID: "DEV", Path: apk, BundleID: appName}); err != nil {
+	if _, err := h.installOn(device.WithInteractive(t.Context()), &installArgs{Adapter: ad, ID: "DEV", Path: apk, BundleID: appName}); err != nil {
 		t.Fatal(err)
 	}
 	if e, _ := h.ledger.last("DEV", appName); e.Incomplete {
@@ -1176,7 +1176,7 @@ func TestAndroidInstallPreparationIsCancellableAndTheSubmissionIsOneOperation(t 
 	a := device.NewAndroidAdapter()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { _, err := a.StageInstall(ctx, "SERIAL", "/x.apk"); done <- err }()
+	go func() { _, err := a.StageInstall(device.WithInteractive(ctx), "SERIAL", "/x.apk"); done <- err }()
 	time.Sleep(50 * time.Millisecond)
 	cancel()
 	select {
@@ -1870,4 +1870,100 @@ func TestDeferredExpansionStaysIncomplete(t *testing.T) {
 		t.Fatalf("lost deferral: %v", err)
 	}
 	check()
+}
+
+func TestReusedChannelRepairsOnlyMissingReverse(t *testing.T) {
+	for _, mode := range []string{"missing", "present", "conflict", "refused"} {
+		t.Run(mode, func(t *testing.T) {
+			h, _ := newInUseHandler(t)
+			h.appChannel = appchannel.NewManager()
+			key := appchannel.AppKey{DeviceID: "LABSERIAL", BundleID: appName}
+			l, err := h.appChannel.GetOrCreateListener(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec := fmt.Sprintf("tcp:%d", l.Port)
+			var writes, guards []string
+			restore := device.SetAndroidAdbForTest(func(_ context.Context, a ...string) ([]byte, []byte, error) {
+				op := strings.Join(a[2:], " ")
+				switch {
+				case op == "reverse --list":
+					switch mode {
+					case "present":
+						return []byte("UsbFfs " + spec + " " + spec + "\n"), nil, nil
+					case "conflict":
+						return []byte("UsbFfs " + spec + " tcp:9\n"), nil, nil
+					}
+					return nil, nil, nil
+				case strings.Contains(op, "resolve-activity"):
+					return []byte("com.example.app/.Main"), nil, nil
+				default:
+					writes = append(writes, op)
+					return nil, nil, nil
+				}
+			})
+			defer restore()
+			defer h.appChannel.Close()
+			no := errors.New("owner returned")
+			err = h.launchOn(device.WithUnattended(t.Context()), &launchArgs{Adapter: device.NewAndroidAdapter(), Platform: "android", ID: key.DeviceID, BundleID: key.BundleID, Final: func(ctx context.Context) error {
+				op := device.Operation(ctx)
+				guards = append(guards, op)
+				if mode == "refused" && op == "launch" {
+					return no
+				}
+				return nil
+			}})
+			if same, ok := h.appChannel.LookupKeyed(key); !ok || same != l {
+				t.Fatal("discarded shared listener")
+			}
+			switch mode {
+			case "conflict":
+				if err == nil || len(writes) > 0 || len(guards) > 0 {
+					t.Fatalf("took over another reverse: %v %v", err, writes)
+				}
+			case "present":
+				if err != nil || len(writes) != 1 || strings.Join(guards, ",") != "launch" {
+					t.Fatalf("replaced live reverse: %v %v", err, writes)
+				}
+			default:
+				if len(writes) != 2 || writes[0] != "reverse --no-rebind "+spec+" "+spec || strings.Join(guards, ",") != "port reverse,launch" {
+					t.Fatalf("repair: %v %v %v", err, writes, guards)
+				}
+				if mode == "refused" {
+					if !errors.Is(err, no) || writes[1] != "reverse --remove "+spec || len(h.reverses) != 0 {
+						t.Fatalf("failed rollback: %v %v", err, writes)
+					}
+					l.Stop()
+					if len(writes) != 2 {
+						t.Fatalf("duplicate rollback %v", writes)
+					}
+				} else if err != nil || len(h.reverses) != 1 {
+					t.Fatalf("repair lost: %v %v", err, writes)
+				}
+			}
+		})
+	}
+}
+
+func TestInteractiveDispatchAndScriptBoundaries(t *testing.T) {
+	for _, script := range []bool{false, true} {
+		h, ad := newInUseHandler(t)
+		ad.appPID = func(string, string) (int, error) { return 0, nil }
+		for _, manual := range []bool{false, true} {
+			ctx := t.Context()
+			if !manual {
+				ctx = device.WithUnattended(ctx)
+			}
+			var res *mcpgo.CallToolResult
+			var err error
+			if script {
+				res, err = h.handleAppExecContext(ctx, map[string]any{"script": `terminate_app(device="Lab", bundle_id="com.example.app")`})
+			} else {
+				res, err = h.Dispatch(ctx, "terminate_app", map[string]any{"device": "Lab", "bundle_id": appName})
+			}
+			if err != nil || res == nil || res.IsError == manual || len(ad.stoppedApps()) != map[bool]int{false: 0, true: 1}[manual] {
+				t.Fatalf("script=%t manual=%t: %v %+v stopped=%v", script, manual, err, res, ad.stoppedApps())
+			}
+		}
+	}
 }

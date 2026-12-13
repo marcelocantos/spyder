@@ -109,7 +109,7 @@ func TestInputTextContext_ScrubsErrors(t *testing.T) {
 		return nil, []byte("boom while typing " + strings.Join(args, " ")), errors.New("exit status 1 " + strings.Join(args, " "))
 	})
 	defer restore()
-	_, err := (&AndroidAdapter{}).InputTextContext(context.Background(), "SER", "hunter2 pw", TextModeText)
+	_, err := (&AndroidAdapter{}).InputTextContext(manualRequest(), "SER", "hunter2 pw", TextModeText)
 	if err == nil {
 		t.Fatal("want error")
 	}
@@ -127,7 +127,7 @@ func TestInputTextContext_RunsSteps(t *testing.T) {
 		return nil, nil, nil
 	})
 	defer restore()
-	res, err := (&AndroidAdapter{}).InputTextContext(context.Background(), "SER", "a\nb", "")
+	res, err := (&AndroidAdapter{}).InputTextContext(manualRequest(), "SER", "a\nb", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func TestUITreeContext_RetriesIdle(t *testing.T) {
 		return nil, nil, errors.New("unexpected " + strings.Join(args, " "))
 	})
 	defer restore()
-	tree, err := (&AndroidAdapter{}).UITreeContext(context.Background(), "SER")
+	tree, err := (&AndroidAdapter{}).UITreeContext(manualRequest(), "SER")
 	if err != nil || n != 3 || tree.Package != "com.android.settings" {
 		t.Fatalf("n=%d err=%v", n, err)
 	}
@@ -251,7 +251,7 @@ func TestUITreeContext_FileFallback(t *testing.T) {
 		return nil, nil, nil
 	})
 	defer restore()
-	tree, err := (&AndroidAdapter{}).UITreeContext(context.Background(), "SER")
+	tree, err := (&AndroidAdapter{}).UITreeContext(manualRequest(), "SER")
 	if err != nil || len(tree.Nodes) != 1 {
 		t.Fatalf("err=%v seen=%q", err, seen)
 	}

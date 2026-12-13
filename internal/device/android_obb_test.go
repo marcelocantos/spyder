@@ -48,7 +48,7 @@ func TestInstallExpansionPushesAndPrunesStale(t *testing.T) {
 	}
 
 	files := []androidobb.File{{Local: "/b/Game-vc12.main.obb", Kind: androidobb.Main}}
-	written, err := (&AndroidAdapter{}).InstallExpansion(context.Background(), "SER", "/b/Game-vc12.apk", files)
+	written, err := (&AndroidAdapter{}).InstallExpansion(manualRequest(), "SER", "/b/Game-vc12.apk", files)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestInstallExpansionPushFailureNeverUninstalls(t *testing.T) {
 		return nil, nil, nil
 	}
 	files := []androidobb.File{{Local: "/b/g.main.obb", Kind: androidobb.Main}}
-	if _, err := (&AndroidAdapter{}).InstallExpansion(context.Background(), "SER", "/b/g.apk", files); err == nil {
+	if _, err := (&AndroidAdapter{}).InstallExpansion(manualRequest(), "SER", "/b/g.apk", files); err == nil {
 		t.Fatal("push failure not reported")
 	}
 }

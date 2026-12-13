@@ -7,10 +7,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/danielpaulus/go-ios/ios"
+	"github.com/marcelocantos/spyder/internal/goios"
 )
 
 // Usable reports whether a connected device can be driven now: booted
@@ -94,11 +99,62 @@ func iosUsable(ctx context.Context, id string) (bool, string, error) {
 	return true, "", nil
 }
 
-// ConnectionID identifies an attachment, not hardware. A failed probe
-// must not turn a readiness flap or daemon restart into a retry.
+// Transport numbers are unique only for the lifetime of one server.
+// Query the actual listener, including a private adb server used by a lab.
+func transportServer(ctx context.Context, platform string) string {
+	var cmd *exec.Cmd
+	switch platform {
+	case "android":
+		port := os.Getenv("ANDROID_ADB_SERVER_PORT")
+		if port == "" {
+			port = "5037"
+		}
+		if socket := os.Getenv("ADB_SERVER_SOCKET"); socket != "" {
+			address, ok := strings.CutPrefix(socket, "tcp:")
+			if !ok {
+				return ""
+			}
+			host, p, err := net.SplitHostPort(address)
+			if err != nil || (host != "localhost" && host != "127.0.0.1" && host != "::1") {
+				return ""
+			}
+			port = p
+		}
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return ""
+		}
+		cmd = exec.CommandContext(ctx, "lsof", "-nP", "-iTCP:"+port, "-sTCP:LISTEN", "-t")
+	case "ios":
+		cmd = exec.CommandContext(ctx, "pgrep", "-x", "usbmuxd")
+	default:
+		return ""
+	}
+	out, err := cmd.Output()
+	pid := strings.TrimSpace(string(out))
+	if err != nil {
+		return ""
+	}
+	if n, err := strconv.Atoi(pid); err != nil || n <= 0 {
+		return ""
+	}
+	return pid
+}
+
+// ConnectionID identifies an attachment, not hardware. Sample both
+// sides of the census so a concurrent restart cannot mix generations.
 func ConnectionID(parent context.Context, platform, id string) string {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
+	server := transportServer(ctx, platform)
+	if server == "" {
+		return ""
+	}
+	attachment := func(id string) string {
+		if transportServer(ctx, platform) != server {
+			return ""
+		}
+		return platform + ":" + server + ":" + id
+	}
 	switch platform {
 	case "android":
 		raw, _, err := adbProbe(ctx, "devices", "-l")
@@ -112,18 +168,18 @@ func ConnectionID(parent context.Context, platform, id string) string {
 			}
 			for _, s := range f[2:] {
 				if strings.HasPrefix(s, "transport_id:") {
-					return s
+					return attachment(s)
 				}
 			}
 		}
 	case "ios":
-		list, err := bounded(ctx, ios.ListDevices, nil)
+		list, err := goios.AttachmentList(ctx, id, ios.ListDevices)
 		if err != nil {
 			return ""
 		}
 		for _, d := range list.DeviceList {
 			if d.Properties.SerialNumber == id && d.Properties.ConnectionType == "USB" {
-				return fmt.Sprintf("usb:%d", d.DeviceID)
+				return attachment(fmt.Sprintf("usb:%d", d.DeviceID))
 			}
 		}
 	}

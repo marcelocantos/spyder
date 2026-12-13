@@ -67,6 +67,9 @@ type StreamServers interface {
 // and optional server name — injects stream host:port and server name
 // via platform-correct env (🎯T100.3).
 func (h *Handler) handleLaunchPlayer(args map[string]any) (*mcpgo.CallToolResult, error) {
+	return h.handleLaunchPlayerContext(device.WithInteractive(context.Background()), args)
+}
+func (h *Handler) handleLaunchPlayerContext(ctx context.Context, args map[string]any) (*mcpgo.CallToolResult, error) {
 	dev, err := requireString(args, "device")
 	if err != nil {
 		return nil, err
@@ -145,7 +148,7 @@ func (h *Handler) handleLaunchPlayer(args map[string]any) (*mcpgo.CallToolResult
 		}
 		// Install + launch via internal deploy (allowPlayer): public deploy_app
 		// rejects the player package so STREAM_ADDR cannot be skipped.
-		deployRes, derr := h.deployApp(map[string]any{
+		deployRes, derr := h.deployAppContext(ctx, map[string]any{
 			"device":    dev,
 			"path":      path,
 			"bundle_id": bundleID,
@@ -183,13 +186,13 @@ func (h *Handler) handleLaunchPlayer(args map[string]any) (*mcpgo.CallToolResult
 	}
 
 	// No path: launch already-installed player.
-	env, err = h.ensureAppChannelEnv(context.Background(), env, platform, id, bundleID)
+	env, err = h.ensureAppChannelEnv(ctx, env, platform, id, bundleID)
 	if err != nil {
 		h.playerForwards.cleanup(id)
 		return toolErr("launch_player: %v", err)
 	}
-	grantPlayerPermissions(context.Background(), adapter, id, bundleID)
-	if err := adapter.LaunchApp(id, bundleID, env); err != nil {
+	grantPlayerPermissions(ctx, adapter, id, bundleID)
+	if err := device.LaunchAppContext(ctx, adapter, id, bundleID, env); err != nil {
 		h.playerForwards.cleanup(id)
 		return toolErr("launch_player: launch %s on %s: %v", bundleID, dev, err)
 	}

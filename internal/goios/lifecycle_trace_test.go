@@ -99,7 +99,7 @@ func TestLifecycleTrace_ActualFactoryPendingAndLateGenerationCleanup(t *testing.
 	defer pool.Close()
 	ctx, cancel := context.WithCancel(LifecycleOperation(context.Background(), 19, "terminate_app", "fixture"))
 	done := make(chan error, 1)
-	go func() { _, err := pool.AcquireLease(ctx, "fixture"); done <- err }()
+	go func() { _, err := pool.acquireLease(ctx, "fixture"); done <- err }()
 	<-entered
 	log := output.String()
 	if len(traceEvents(t, output, "service.factory", "start")) != 1 || len(traceEvents(t, output, "service.factory", "end")) != 0 {

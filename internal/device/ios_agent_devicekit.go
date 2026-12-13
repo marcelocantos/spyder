@@ -248,7 +248,7 @@ func (h *AutomationHost) launchDeviceKit(id string) (int, error) {
 		}
 	}
 	if alive {
-		ctx, cancel := context.WithTimeout(context.Background(), agentProbeBudget)
+		ctx, cancel := context.WithTimeout(manualRequest(), agentProbeBudget)
 		if err := h.IOS.TerminateAppContext(ctx, id, DeviceKitRunnerBundle); err != nil {
 			slog.Warn("terminate DeviceKit runner", "device", id, "runner_pid", pid, "error", err)
 		}

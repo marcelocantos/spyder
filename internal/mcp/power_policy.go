@@ -286,12 +286,16 @@ func (h *Handler) stopTracked(id string, bundles []launchedApp, reason string, f
 		slog.Warn("power: unstable device identity", "id", id)
 		return
 	}
-	release, err := h.lockDevice(ctx, platform, id)
-	if err != nil {
-		slog.Warn("power: device busy", "device", id, "error", err)
-		return
+	// A critical drain is a one-shot emergency. An install can
+	// hold the lifecycle gate longer than the entire stop deadline.
+	if !foreground {
+		release, err := h.lockDevice(ctx, platform, id)
+		if err != nil {
+			slog.Warn("power: device busy", "device", id, "error", err)
+			return
+		}
+		defer release()
 	}
-	defer release()
 	ctx = device.WithUnattended(ctx)
 	var stopped, failures []string
 	stop := func(candidate launchedApp) {

@@ -7,7 +7,6 @@
 package device
 
 import (
-	"context"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -75,9 +74,9 @@ func (a *AndroidAdapter) applySystemSetting(id, key, value string, restore bool)
 
 		var stderr []byte
 		if restore {
-			_, stderr, err = mutatingAdb(context.Background(), "setting restore", "-s", id, "shell", "settings", "delete", n.Namespace, n.Name)
+			_, stderr, err = mutatingAdb(manualRequest(), "setting restore", "-s", id, "shell", "settings", "delete", n.Namespace, n.Name)
 		} else {
-			_, stderr, err = mutatingAdb(context.Background(), "setting write", "-s", id, "shell", "settings", "put", n.Namespace, n.Name, value)
+			_, stderr, err = mutatingAdb(manualRequest(), "setting write", "-s", id, "shell", "settings", "put", n.Namespace, n.Name, value)
 		}
 		if err != nil {
 			op := "put"

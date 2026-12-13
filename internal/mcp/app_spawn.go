@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/appchannel"
+	"github.com/marcelocantos/spyder/internal/device"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -55,6 +56,9 @@ type spawnDeviceResult struct {
 // handleAppSpawn starts a game session on any medium. See the package
 // comment for the resolution order (factory session vs device launch).
 func (h *Handler) handleAppSpawn(args map[string]any) (*mcpgo.CallToolResult, error) {
+	return h.handleAppSpawnContext(device.WithInteractive(context.Background()), args)
+}
+func (h *Handler) handleAppSpawnContext(ctx context.Context, args map[string]any) (*mcpgo.CallToolResult, error) {
 	if h.appChannel == nil {
 		return toolErr("app channel not configured")
 	}
@@ -87,7 +91,7 @@ func (h *Handler) handleAppSpawn(args map[string]any) (*mcpgo.CallToolResult, er
 		}
 		// 3. Device spawn (🎯T117): launch the installed bundle and wait
 		// for its session.
-		return h.spawnOnDevice(dev, bundleID, args)
+		return h.spawnOnDevice(ctx, dev, bundleID, args)
 	}
 
 	// 4. No target named: unique-live-session fallback (factory).
@@ -123,7 +127,7 @@ func (h *Handler) spawnFromFactory(factory *appchannel.Session, args map[string]
 // installed bundle through the existing adapter plumbing (the exact steps
 // launch_app performs), then a wait for the app-channel session so the
 // caller gets a ready session, not a fire-and-forget launch.
-func (h *Handler) spawnOnDevice(dev, bundleID string, args map[string]any) (*mcpgo.CallToolResult, error) {
+func (h *Handler) spawnOnDevice(ctx context.Context, dev, bundleID string, args map[string]any) (*mcpgo.CallToolResult, error) {
 	if g := optString(args, "game"); g != "" {
 		return toolErr("app_spawn: game=%q names a factory instance, but there is no live factory session for device=%s bundle_id=%s — on a device the bundle_id names the game; omit game", g, dev, bundleID)
 	}
@@ -150,12 +154,12 @@ func (h *Handler) spawnOnDevice(dev, bundleID string, args map[string]any) (*mcp
 	} else if !installed {
 		return toolErr("app_spawn: %s is not installed on %s — deploy_app it first (games(device=%q) lists installed bundles)", bundleID, dev, dev)
 	}
-	env, err = h.ensureAppChannelEnv(context.Background(), env, platform, id, bundleID)
+	env, err = h.ensureAppChannelEnv(ctx, env, platform, id, bundleID)
 	if err != nil {
 		return toolErr("app_spawn %s on %s: %v", bundleID, dev, err)
 	}
-	grantPlayerPermissions(context.Background(), adapter, id, bundleID)
-	if err := adapter.LaunchApp(id, bundleID, env); err != nil {
+	grantPlayerPermissions(ctx, adapter, id, bundleID)
+	if err := device.LaunchAppContext(ctx, adapter, id, bundleID, env); err != nil {
 		return toolErr("app_spawn %s on %s: %v", bundleID, dev, err)
 	}
 	h.recordLaunch(id, bundleID)

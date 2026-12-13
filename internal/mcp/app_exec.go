@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/health"
 	"github.com/marcelocantos/spyder/internal/scriptlib"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
@@ -99,6 +100,7 @@ func (h *Handler) handleAppExecContext(parent context.Context, args map[string]a
 // the same pre-verb checks and lifecycle gate as dispatch, and verbs
 // that can wait end with ctx.
 func (h *Handler) scriptVerbs(ctx context.Context) map[string]toolFunc {
+	ctx = device.WithInteractive(ctx)
 	verbs := h.toolHandlers()
 	// app_exec is not itself a builtin — no nested scripting.
 	delete(verbs, "app_exec")

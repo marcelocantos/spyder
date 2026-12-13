@@ -17,7 +17,7 @@ import (
 
 // InjectTap injects a tap at pixel coordinates (device display pixels).
 func (a *AndroidAdapter) InjectTap(id string, x, y int) error {
-	return a.InjectTapContext(context.Background(), id, x, y)
+	return a.InjectTapContext(manualRequest(), id, x, y)
 }
 
 func (a *AndroidAdapter) InjectTapContext(ctx context.Context, id string, x, y int) error {
@@ -45,7 +45,7 @@ func (a *AndroidAdapter) InjectTapContext(ctx context.Context, id string, x, y i
 // InjectSwipe injects a swipe from (x1,y1) to (x2,y2) lasting durationMs
 // (Android `input swipe` duration; default 300 when durationMs <= 0).
 func (a *AndroidAdapter) InjectSwipe(id string, x1, y1, x2, y2, durationMs int) error {
-	return a.InjectSwipeContext(context.Background(), id, x1, y1, x2, y2, durationMs)
+	return a.InjectSwipeContext(manualRequest(), id, x1, y1, x2, y2, durationMs)
 }
 
 func (a *AndroidAdapter) InjectSwipeContext(ctx context.Context, id string, x1, y1, x2, y2, durationMs int) error {
@@ -77,7 +77,7 @@ func (a *AndroidAdapter) InjectSwipeContext(ctx context.Context, id string, x1, 
 
 // InjectKeyEvent sends a key event via `adb shell input keyevent`.
 func (a *AndroidAdapter) InjectKeyEvent(id string, keyCode int) error {
-	return a.InjectKeyEventContext(context.Background(), id, keyCode)
+	return a.InjectKeyEventContext(manualRequest(), id, keyCode)
 }
 
 func (a *AndroidAdapter) InjectKeyEventContext(ctx context.Context, id string, keyCode int) error {
@@ -119,7 +119,7 @@ func (a *AndroidAdapter) runStatusBarCmd(id string, subcmd string) error {
 	if _, err := exec.LookPath("adb"); err != nil {
 		return fmt.Errorf("adb not found in PATH: %w", err)
 	}
-	_, stderr, err := mutatingAdb(context.Background(), "status bar", "-s", id, "shell", "cmd", "statusbar", subcmd)
+	_, stderr, err := mutatingAdb(manualRequest(), "status bar", "-s", id, "shell", "cmd", "statusbar", subcmd)
 	if err != nil {
 		msg := string(stderr)
 		if isAndroidDeviceNotConnected(msg) {

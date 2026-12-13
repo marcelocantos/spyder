@@ -93,6 +93,12 @@ func ListAppsContext(ctx context.Context, adapter Adapter, id string) ([]AppInfo
 	return apps, err
 }
 
+// LaunchAppContext keeps interactive authority and cancellation on
+// composite requests such as deploy_app and ensure_session.
+func LaunchAppContext(ctx context.Context, adapter Adapter, id, bundle string, env map[string]string) error {
+	return Mutate(ctx, id, "launch", nil, func(ctx context.Context) (Staged, error) { return StageLaunch(ctx, adapter, id, bundle, env) })
+}
+
 // InstallAppContext installs path on id through Mutate, with no guard.
 func InstallAppContext(ctx context.Context, adapter Adapter, id, path string) error {
 	return Mutate(ctx, id, "install", nil, func(ctx context.Context) (Staged, error) { return StageInstall(ctx, adapter, id, path) })

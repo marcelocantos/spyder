@@ -1141,3 +1141,61 @@ func TestRestartIsNotAReconnect(t *testing.T) {
 		}
 	}
 }
+
+func TestFailureHoldHasReconnectAndTimeBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name, initial, next string
+		epoch               int
+		age                 time.Duration
+		want                int
+	}{
+		{"unavailable at failure", "", "transport:2", 2, time.Hour, 2},
+		{"unavailable now", "transport:1", "", 2, time.Hour, 2},
+		{"both unavailable", "", "", 2, time.Hour, 2},
+		{"no reconnect", "", "transport:2", 1, time.Hour, 1},
+		{"recycled transport", "android:11:transport_id:1", "android:12:transport_id:1", 1, time.Hour, 2},
+		{"recycled usbmux", "ios:11:usb:1", "ios:12:usb:1", 1, time.Hour, 2},
+		{"unchanged before ceiling", "same", "same", 1, retryCeiling - time.Hour, 1},
+		{"unchanged after ceiling", "same", "same", 1, retryCeiling + time.Minute, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld()
+			path := filepath.Join(t.TempDir(), "orders.json")
+			args := w.args(path)
+			id := tc.initial
+			args.Connection = func(context.Context, string, string) string { return id }
+			tries := 0
+			args.Install = func(context.Context, Order, DeviceRef, Build, Confirm) (string, error) {
+				tries++
+				return "", errors.New("install failed")
+			}
+			m, err := Open(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			o, err := m.Add(order(lab))
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.checkOrder(t.Context(), o, lab, 1)
+			f := m.records[o.ID].Failures[lab.ID]
+			f.At = time.Now().Add(-tc.age)
+			m.records[o.ID].Failures[lab.ID] = f
+			if err := m.saveLocked(); err != nil {
+				t.Fatal(err)
+			}
+			if raw, err := os.ReadFile(path); err != nil || strings.Contains(strings.Join(strings.Fields(string(raw)), ""), `"Connection":""`) {
+				t.Fatalf("invalid persisted failure %s: %v", raw, err)
+			}
+			m, err = Open(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id = tc.next
+			m.checkOrder(t.Context(), o, lab, tc.epoch)
+			if tries != tc.want {
+				t.Fatalf("attempts = %d, want %d", tries, tc.want)
+			}
+		})
+	}
+}

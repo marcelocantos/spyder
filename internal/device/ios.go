@@ -1101,7 +1101,7 @@ func (a *IOSAdapter) ListAppsContext(ctx context.Context, id string) ([]AppInfo,
 	if id == "" {
 		return nil, errors.New("device identifier is empty")
 	}
-	lease, err := openService(ctx, ctx, a.ipPool, id)
+	lease, err := a.ipPool.OpenLease(ctx, ctx, id)
 	if err != nil {
 		if ctx.Err() == nil {
 			a.goios.InvalidateSession(id)
@@ -1172,7 +1172,7 @@ func (a *IOSAdapter) ResolveExecutable(id, bundleID string) (string, bool, error
 // sandboxed UI apps that never see argv/env (common on physical
 // devices) can still skip the QR path.
 func (a *IOSAdapter) LaunchApp(id, bundleID string, env map[string]string) error {
-	return a.LaunchAppContext(context.Background(), id, bundleID, env)
+	return a.LaunchAppContext(manualRequest(), id, bundleID, env)
 }
 
 // LaunchAppContext is LaunchApp that ends with ctx.
@@ -1182,18 +1182,10 @@ func (a *IOSAdapter) LaunchAppContext(ctx context.Context, id, bundleID string, 
 
 // DDI recovery may mount an image. No unattended service open
 // (including a PID read) can request that side effect.
-// A service open can outlive its timeout only while holding a bounded
-// slot. No successful late lease can reach the RPC that requested it.
-func openService[T any](open, lifetime context.Context, pool *goios.ServicePool[T], id string) (*goios.ServiceLease[T], error) {
-	return bounded(open, func() (*goios.ServiceLease[T], error) {
-		return pool.AcquireLease(lifetime, id)
-	}, func(l *goios.ServiceLease[T]) { l.Release() })
-}
-
 func (a *IOSAdapter) appserviceLease(open, ctx context.Context, id string) (*goios.ServiceLease[*appservice.Connection], error) {
-	lease, err := openService(open, ctx, a.asPool, id)
+	lease, err := a.asPool.OpenLease(open, ctx, id)
 	if err != nil && !Unattended(ctx) && open.Err() == nil && ctx.Err() == nil && a.ddi != nil && isDDIUnavailable(err) && a.ddi.heal(id) {
-		return openService(open, ctx, a.asPool, id)
+		return a.asPool.OpenLease(open, ctx, id)
 	}
 	return lease, err
 }
@@ -1239,7 +1231,7 @@ func (a *IOSAdapter) StageLaunch(ctx context.Context, id, bundleID string, env m
 	}
 	if major != 0 && major < 17 {
 		// The iOS ≤16 path: DTX over lockdown (instruments).
-		pc, err := bounded(octx, func() (*instruments.ProcessControl, error) {
+		pc, err := goios.OpenProvider(octx, a.goios, id, func() (*instruments.ProcessControl, error) {
 			return instruments.NewProcessControl(dev)
 		}, func(p *instruments.ProcessControl) { p.Close() })
 		if err != nil {
@@ -1364,7 +1356,7 @@ func (a *IOSAdapter) writeAppStreamConfig(ctx context.Context, id, bundleID stri
 	if err != nil {
 		return fmt.Errorf("session: %w", err)
 	}
-	client, err := bounded(ctx, func() (*afc.Client, error) { return house_arrest.New(dev, bundleID) }, func(c *afc.Client) { _ = c.Close() })
+	client, err := goios.OpenProvider(ctx, a.goios, id, func() (*afc.Client, error) { return house_arrest.New(dev, bundleID) }, func(c *afc.Client) { _ = c.Close() })
 	if err != nil {
 		return fmt.Errorf("house_arrest: %w", err)
 	}
@@ -1578,7 +1570,7 @@ func wrapMissingDDI(err error) error {
 // uses appservice.KillProcess; iOS ≤16 uses
 // instruments.ProcessControl.KillProcess.
 func (a *IOSAdapter) TerminateApp(id, bundleID string) error {
-	return a.TerminateAppContext(context.Background(), id, bundleID)
+	return a.TerminateAppContext(manualRequest(), id, bundleID)
 }
 
 func (a *IOSAdapter) TerminateAppContext(ctx context.Context, id, bundleID string) (resultErr error) {
@@ -1619,7 +1611,7 @@ func (a *IOSAdapter) TerminateAppContext(ctx context.Context, id, bundleID strin
 		if err != nil {
 			return fmt.Errorf("terminate %s on %s: %w", bundleID, id, err)
 		}
-		pc, err := bounded(ctx, func() (*instruments.ProcessControl, error) { return instruments.NewProcessControl(dev) }, func(pc *instruments.ProcessControl) { pc.Close() })
+		pc, err := goios.OpenProvider(ctx, a.goios, id, func() (*instruments.ProcessControl, error) { return instruments.NewProcessControl(dev) }, func(pc *instruments.ProcessControl) { pc.Close() })
 		if err != nil {
 			if ctx.Err() == nil {
 				a.goios.InvalidateSession(id)
@@ -1957,7 +1949,7 @@ func (a *IOSAdapter) installedAppFolder(id, bundleID string) (string, error) {
 }
 
 func (a *IOSAdapter) installedAppFolderContext(ctx context.Context, id, bundleID string) (string, error) {
-	lease, err := openService(ctx, ctx, a.ipPool, id)
+	lease, err := a.ipPool.OpenLease(ctx, ctx, id)
 	if err != nil {
 		return "", fmt.Errorf("installation_proxy: %w", err)
 	}
@@ -2136,7 +2128,7 @@ func (a *IOSAdapter) Rotate(id, orientation string) error {
 	if !ok {
 		return fmt.Errorf("unsupported orientation %q; valid values: portrait, landscape-left, landscape-right, portrait-upside-down", orientation)
 	}
-	_, err := simChange(context.Background(), nil, "io", id, "rotate", arg)
+	_, err := simChange(manualRequest(), nil, "io", id, "rotate", arg)
 	return err
 }
 
@@ -2159,7 +2151,7 @@ func (a *IOSAdapter) StopRecording(id string, pid int) error {
 // (com.apple.streaming_zip_conduit). zipconduit handles both folder
 // (.app) and archive (.ipa) inputs natively, no zipping step needed.
 func (a *IOSAdapter) InstallApp(id, path string) error {
-	return a.InstallAppContext(context.Background(), id, path)
+	return a.InstallAppContext(manualRequest(), id, path)
 }
 
 // InstallAppContext is InstallApp that ends with ctx: a cancelled ctx
@@ -2190,7 +2182,7 @@ func (a *IOSAdapter) StageInstall(ctx context.Context, id, path string) (Staged,
 	if err != nil {
 		return Staged{}, fmt.Errorf("install: %w", err)
 	}
-	conn, err := bounded(octx, func() (*zipconduit.Connection, error) {
+	conn, err := goios.OpenProvider(octx, a.goios, id, func() (*zipconduit.Connection, error) {
 		return zipconduit.New(dev)
 	}, func(c *zipconduit.Connection) { _ = c.Close() })
 	if err != nil {
@@ -2240,7 +2232,7 @@ func (a *IOSAdapter) UninstallApp(id, bundleID string) error {
 		return fmt.Errorf("installation_proxy on %s: %w", id, err)
 	}
 	defer release()
-	c := command{context.Background(), id, "uninstall", "uninstall"}
+	c := command{manualRequest(), id, "uninstall", "uninstall"}
 	p, err := c.authorize()
 	if err != nil {
 		return err

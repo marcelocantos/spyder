@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/androidobb"
+	"github.com/marcelocantos/spyder/internal/goios"
 )
 
 // Unattended work reaching a device change outside Mutate is refused at
@@ -49,7 +50,7 @@ func TestUnattendedChangesOnlyInsideMutate(t *testing.T) {
 		t.Fatalf("sent = %v", sent)
 	}
 	// An interactive context is not restricted.
-	if err := a.TerminateAppContext(context.Background(), "S", "com.example.app"); err != nil {
+	if err := a.TerminateAppContext(manualRequest(), "S", "com.example.app"); err != nil {
 		t.Fatal(err)
 	}
 	// A read built at run time cannot carry a write.
@@ -163,7 +164,7 @@ func TestHungAcquisitionCannotWriteAfterCancellation(t *testing.T) {
 	writes := make(chan bool, 1)
 	go func() {
 		finished <- Mutate(ctx, "S", "launch", func(context.Context) error { return nil }, func(ctx context.Context) (Staged, error) {
-			_, err := bounded(ctx, func() (int, error) { close(opened); <-release; return 1, nil }, func(int) { close(closed) })
+			_, err := goios.OpenProvider(ctx, nil, "S", func() (int, error) { close(opened); <-release; return 1, nil }, func(int) { close(closed) })
 			if err != nil {
 				return Staged{}, err
 			}
@@ -228,7 +229,14 @@ func TestExpansionRechecksEachWrite(t *testing.T) {
 func TestSubmissionBoundaries(t *testing.T) {
 	const id = "emulator-6458"
 	refusal := errors.New("owner is back")
-	restore := SetAndroidAdbForTest(func(context.Context, ...string) ([]byte, []byte, error) {
+	restore := SetAndroidAdbForTest(func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		if len(args) == 7 && strings.Join(args[2:6], " ") == "shell settings get global" {
+			for _, kv := range installSettings {
+				if args[6] == kv[0] {
+					return []byte(kv[1]), nil, nil
+				}
+			}
+		}
 		t.Fatal("refused command reached adb")
 		return nil, nil, nil
 	})

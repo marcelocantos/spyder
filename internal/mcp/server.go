@@ -502,7 +502,7 @@ func (h *Handler) installOn(ctx context.Context, a *installArgs) ([]string, erro
 	if device.Unattended(ctx) {
 		abort = ctx
 	} else if abort == nil {
-		abort = context.Background()
+		abort = context.WithoutCancel(ctx)
 	}
 	stop := h.beatUntilReturned()
 	defer stop()
@@ -700,6 +700,8 @@ func (h *Handler) Dispatch(ctx context.Context, name string, args map[string]any
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// Both the MCP server and REST adapter enter here.
+	ctx = device.WithInteractive(ctx)
 	started := time.Now()
 	dev := deviceArg(args)
 	slog.Info("mcp dispatch", "tool", name, "device", dev)
@@ -970,10 +972,8 @@ func (h *Handler) dispatch(ctx context.Context, name string, args map[string]any
 	// These handlers own cancellable waits beyond the lifecycle gate.
 	switch name {
 	case "launch_app":
-		// Legacy launch has no context-capable adapter yet. Keep that fact
-		// explicit: this span ends only when the actual handler returns.
-		ended := goios.LifecyclePhase(ctx, "launch.contextless_handler")
-		result, err := h.handleLaunchApp(args)
+		ended := goios.LifecyclePhase(ctx, "launch.handler")
+		result, err := h.handleLaunchAppContext(ctx, args)
 		phaseErr := err
 		if phaseErr == nil && result != nil && result.IsError {
 			phaseErr = fmt.Errorf("launch tool returned failure")
@@ -1004,6 +1004,10 @@ type contextToolFunc func(ctx context.Context, args map[string]any) (*mcpgo.Call
 // for a device or a timer belongs here.
 func (h *Handler) contextHandlers() map[string]contextToolFunc {
 	return map[string]contextToolFunc{
+		"launch_app":         h.handleLaunchAppContext,
+		"perf_fps":           h.handlePerfFPSContext,
+		"launch_player":      h.handleLaunchPlayerContext,
+		"app_spawn":          h.handleAppSpawnContext,
 		"ensure_session":     h.handleEnsureSessionContext,
 		"verify":             h.handleVerifyContext,
 		"is_running":         h.handleIsRunningContext,

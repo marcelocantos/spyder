@@ -57,8 +57,16 @@ func (h *Handler) activityOf(ctx context.Context, adapter device.Adapter, id str
 // its screen on and unlocked. When it cannot tell on a personal device it
 // assumes use.
 func (h *Handler) appInUse(ctx context.Context, adapter device.Adapter, id, bundle string) string {
-	act, err := h.activityOf(ctx, adapter, id)
 	personal := h.isPersonalDaily(id)
+	// Desktop and simulator adapters have no activity signal. Preserve
+	// their lease/idle policy. A failed mobile probe still fails closed.
+	if _, ok := adapter.(device.ActivityProber); !ok && !personal {
+		switch adapter.(type) {
+		case *device.SimulatorAdapter, *device.DesktopAdapter:
+			return ""
+		}
+	}
+	act, err := h.activityOf(ctx, adapter, id)
 	switch {
 	case err != nil && personal:
 		return "cannot tell whether the owner is using this personal device: " + err.Error()

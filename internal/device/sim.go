@@ -37,6 +37,10 @@ func runSimctl(ctx context.Context, args ...string) ([]byte, error) {
 	}
 	switch args[0] {
 	case "list", "listapps":
+	case "get_app_container":
+		if len(args) != 4 || args[1] == "" || args[2] == "" || args[3] != "data" {
+			return nil, ErrOutsideStage
+		}
 	case "spawn":
 		if len(args) != 4 || args[2] != "launchctl" || args[3] != "list" {
 			return nil, ErrOutsideStage
@@ -276,7 +280,7 @@ func (a *SimulatorAdapter) ResolveExecutable(id, bundleID string) (string, bool,
 }
 
 func (a *SimulatorAdapter) LaunchApp(id, bundleID string, env map[string]string) error {
-	_, err := simChange(context.Background(), env, "launch", id, bundleID)
+	_, err := simChange(manualRequest(), env, "launch", id, bundleID)
 	return err
 }
 func (a *SimulatorAdapter) StageLaunch(ctx context.Context, id, bundle string, env map[string]string) (Staged, error) {
@@ -287,7 +291,7 @@ func (a *SimulatorAdapter) StageLaunch(ctx context.Context, id, bundle string, e
 }
 
 func (a *SimulatorAdapter) TerminateApp(id, bundleID string) error {
-	return a.TerminateAppContext(context.Background(), id, bundleID)
+	return a.TerminateAppContext(manualRequest(), id, bundleID)
 }
 func (a *SimulatorAdapter) TerminateAppContext(ctx context.Context, id, bundleID string) error {
 	if _, err := simChange(ctx, nil, "terminate", id, bundleID); err != nil {
@@ -329,7 +333,7 @@ func parseSimLaunchctlPID(list, bundleID string) (int, bool) {
 }
 
 func (a *SimulatorAdapter) InstallApp(id, path string) error {
-	return InstallAppContext(context.Background(), a, id, path)
+	return InstallAppContext(manualRequest(), a, id, path)
 }
 func (a *SimulatorAdapter) StageInstall(ctx context.Context, id, path string) (Staged, error) {
 	if id == "" || path == "" {
@@ -345,10 +349,10 @@ func (a *SimulatorAdapter) StageInstall(ctx context.Context, id, path string) (S
 }
 
 func (a *SimulatorAdapter) UninstallApp(id, bundleID string) error {
-	if err := CheckStage(context.Background(), "uninstall"); err != nil {
+	if err := CheckStage(manualRequest(), "uninstall"); err != nil {
 		return err
 	}
-	_, err := simChange(context.Background(), nil, "uninstall", id, bundleID)
+	_, err := simChange(manualRequest(), nil, "uninstall", id, bundleID)
 	return err
 }
 
@@ -357,7 +361,7 @@ func (a *SimulatorAdapter) Rotate(id, orientation string) error {
 	if !ok {
 		return fmt.Errorf("unknown orientation %q", orientation)
 	}
-	_, err := simChange(context.Background(), nil, "io", id, "rotate", arg)
+	_, err := simChange(manualRequest(), nil, "io", id, "rotate", arg)
 	return err
 }
 

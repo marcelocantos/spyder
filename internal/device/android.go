@@ -332,7 +332,7 @@ func (a *AndroidAdapter) ResolveExecutable(id, bundleID string) (string, bool, e
 // ("unable to resolve Intent … (has extras)"), which is the common
 // deploy_app path because ensureAppChannelEnv always sets env.
 func (a *AndroidAdapter) LaunchApp(id, bundleID string, env map[string]string) error {
-	return a.LaunchAppContext(context.Background(), id, bundleID, env)
+	return a.LaunchAppContext(manualRequest(), id, bundleID, env)
 }
 
 // LaunchAppContext is LaunchApp that ends with ctx.
@@ -434,7 +434,7 @@ func androidLauncherComponent(ctx context.Context, id, bundleID string) (string,
 
 // TerminateApp stops an app via `adb shell am force-stop <pkg>`.
 func (a *AndroidAdapter) TerminateApp(id, bundleID string) error {
-	return a.TerminateAppContext(context.Background(), id, bundleID)
+	return a.TerminateAppContext(manualRequest(), id, bundleID)
 }
 
 func (a *AndroidAdapter) TerminateAppContext(ctx context.Context, id, bundleID string) error {
@@ -508,7 +508,7 @@ func (a *AndroidAdapter) Rotate(id, orientation string) error {
 	// are needed to reach the target orientation from the current one.
 	steps := (target - current + 4) % 4
 	for range steps {
-		_, stderr, err := mutatingAdb(context.Background(), "rotate", "-s", id, "emu", "rotate")
+		_, stderr, err := mutatingAdb(manualRequest(), "rotate", "-s", id, "emu", "rotate")
 		if err != nil {
 			return fmt.Errorf("adb emu rotate: %w\n%s", err, truncate(string(stderr), 160))
 		}
@@ -743,7 +743,7 @@ func (a *AndroidAdapter) StartRecording(id, dest string) (func() error, int, err
 	}
 
 	// Remove stale recording from a previous interrupted session.
-	_, _, _ = mutatingAdb(context.Background(), "recording cleanup", "-s", id, "shell", "rm", "-f", androidDeviceRecordPath)
+	_, _, _ = mutatingAdb(manualRequest(), "recording cleanup", "-s", id, "shell", "rm", "-f", androidDeviceRecordPath)
 
 	cmd := exec.Command("adb", "-s", id, "shell", "screenrecord",
 		"--bit-rate", "4000000",
@@ -760,7 +760,7 @@ func (a *AndroidAdapter) StartRecording(id, dest string) (func() error, int, err
 		// SIGINT the local adb shell; it propagates to screenrecord on device.
 		if sigErr := cmd.Process.Signal(syscall.SIGINT); sigErr != nil && !errors.Is(sigErr, os.ErrProcessDone) {
 			// Fall back to killing screenrecord on device via adb killall.
-			_, _, _ = mutatingAdb(context.Background(), "stop recording", "-s", id, "shell", "killall", "-SIGINT", "screenrecord")
+			_, _, _ = mutatingAdb(manualRequest(), "stop recording", "-s", id, "shell", "killall", "-SIGINT", "screenrecord")
 		}
 		// Wait for the local adb shell to exit.
 		done := make(chan error, 1)
@@ -776,7 +776,7 @@ func (a *AndroidAdapter) StartRecording(id, dest string) (func() error, int, err
 			return fmt.Errorf("adb pull %s → %s: %w", androidDeviceRecordPath, dest, pullErr)
 		}
 		// Clean up on device.
-		_, _, _ = mutatingAdb(context.Background(), "recording cleanup", "-s", id, "shell", "rm", "-f", androidDeviceRecordPath)
+		_, _, _ = mutatingAdb(manualRequest(), "recording cleanup", "-s", id, "shell", "rm", "-f", androidDeviceRecordPath)
 		return nil
 	}
 
@@ -796,7 +796,7 @@ func (a *AndroidAdapter) StopRecording(id string, pid int) error {
 		return fmt.Errorf("adb StopRecording: find process %d: %w", pid, err)
 	}
 	if sigErr := proc.Signal(syscall.SIGINT); sigErr != nil && !errors.Is(sigErr, os.ErrProcessDone) {
-		_, _, _ = mutatingAdb(context.Background(), "stop recording", "-s", id, "shell", "killall", "-SIGINT", "screenrecord")
+		_, _, _ = mutatingAdb(manualRequest(), "stop recording", "-s", id, "shell", "killall", "-SIGINT", "screenrecord")
 	}
 	return nil
 }
@@ -809,7 +809,7 @@ func (a *AndroidAdapter) StopRecording(id string, pid int) error {
 // APK ("Send app for a security check?"). Those dialogs block first
 // launch and show up on every device when agents fan-out deploy.
 func (a *AndroidAdapter) InstallApp(id, path string) error {
-	return a.InstallAppContext(context.Background(), id, path)
+	return a.InstallAppContext(manualRequest(), id, path)
 }
 
 // InstallAppContext is InstallApp that ends with ctx: a cancelled ctx
@@ -834,7 +834,17 @@ func (a *AndroidAdapter) StageInstall(ctx context.Context, id, path string) (Sta
 		return Staged{}, err
 	}
 	// Unattended installs never change device-wide package verification.
-	if !Unattended(ctx) {
+	if Unattended(ctx) {
+		for _, setting := range installSettings {
+			out, _, err := adbProbe(ctx, "-s", id, "shell", "settings", "get", "global", setting[0])
+			if err != nil {
+				return Staged{}, fmt.Errorf("cannot check interactive install setup for %s: %w", id, err)
+			}
+			if strings.TrimSpace(string(out)) != setting[1] {
+				return Staged{}, fmt.Errorf("unattended install on %s may require a prompt: do one interactive install first", id)
+			}
+		}
+	} else {
 		suppressPlayProtectPrompts(ctx, id)
 	}
 	if err := ctx.Err(); err != nil {
@@ -866,6 +876,12 @@ func (a *AndroidAdapter) submitInstall(ctx context.Context, id, path string) err
 	return nil
 }
 
+var installSettings = [][2]string{
+	{"verifier_verify_adb_installs", "0"},
+	{"package_verifier_user_consent", "-1"},
+	{"upload_apk_enable", "0"},
+}
+
 // suppressPlayProtectPrompts writes the global settings that keep
 // Play Protect from nagging on adb sideloads. Best-effort: failures
 // are ignored so a read-only profile still gets a plain adb install.
@@ -874,11 +890,7 @@ func (a *AndroidAdapter) submitInstall(ctx context.Context, id, path string) err
 //   - package_verifier_user_consent=-1 — decline "send unknown apps" (Play Protect)
 //   - upload_apk_enable=0             — don't offer to upload APKs for scanning
 func suppressPlayProtectPrompts(ctx context.Context, id string) {
-	for _, kv := range [][2]string{
-		{"verifier_verify_adb_installs", "0"},
-		{"package_verifier_user_consent", "-1"},
-		{"upload_apk_enable", "0"},
-	} {
+	for _, kv := range installSettings {
 		if ctx.Err() != nil {
 			return
 		}
@@ -894,7 +906,7 @@ func (a *AndroidAdapter) UninstallApp(id, bundleID string) error {
 	if _, err := exec.LookPath("adb"); err != nil {
 		return fmt.Errorf("adb not found in PATH: %w", err)
 	}
-	out, stderr, err := mutatingAdb(context.Background(), "uninstall", "-s", id, "uninstall", bundleID)
+	out, stderr, err := mutatingAdb(manualRequest(), "uninstall", "-s", id, "uninstall", bundleID)
 	combined := string(stderr) + " " + string(out)
 	if isAndroidDeviceNotConnected(combined) {
 		return fmt.Errorf("device not connected: %s", id)
@@ -1038,7 +1050,7 @@ func (a *AndroidAdapter) ClearNetwork(id string) error {
 // console and will return an error.
 func adbEmu(id string, args ...string) error {
 	cmdArgs := append([]string{"-s", id, "emu"}, args...)
-	out, stderr, err := mutatingAdb(context.Background(), "emulator console", cmdArgs...)
+	out, stderr, err := mutatingAdb(manualRequest(), "emulator console", cmdArgs...)
 	if err != nil {
 		combined := string(stderr) + " " + string(out)
 		if isAndroidDeviceNotConnected(combined) {

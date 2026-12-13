@@ -16,6 +16,23 @@ import (
 	"github.com/marcelocantos/spyder/internal/inventory"
 )
 
+type interactiveKey struct{}
+
+// WithInteractive marks an explicit user request. Nested dispatch cannot
+// turn an unattended request or an existing policy into a manual command.
+func WithInteractive(ctx context.Context) context.Context {
+	if Unattended(ctx) || InStage(ctx) {
+		return ctx
+	}
+	return context.WithValue(ctx, interactiveKey{}, true)
+}
+func interactive(ctx context.Context) bool {
+	return !Unattended(ctx) && ctx.Value(interactiveKey{}) == true
+}
+
+// Explicit entry for legacy manual APIs whose signatures predate contexts.
+func manualRequest() context.Context { return WithInteractive(context.Background()) }
+
 type unattendedKey struct{}
 type policyKey struct{}
 type operationKey struct{}
@@ -59,7 +76,7 @@ func CheckStage(ctx context.Context, what string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("%s not sent: %w", what, err)
 	}
-	if Unattended(ctx) && !InStage(ctx) {
+	if !interactive(ctx) && !InStage(ctx) {
 		return fmt.Errorf("%s: %w", what, ErrOutsideStage)
 	}
 	return nil
@@ -137,7 +154,7 @@ func Mutate(ctx context.Context, id, action string, guard func(context.Context) 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if InStage(ctx) || (Unattended(ctx) && (guard == nil || id == "")) {
+	if InStage(ctx) || (!interactive(ctx) && (guard == nil || id == "")) {
 		return ErrOutsideStage
 	}
 	p := &policy{id: id, action: action, guard: guard}
@@ -166,47 +183,6 @@ func Mutate(ctx context.Context, id, action string, guard func(context.Context) 
 		return nil
 	}
 	return s.commit(scoped)
-}
-
-// Only reversible acquisitions may be abandoned. No mutation is run on
-// a detached goroutine. A wedged provider continues to occupy its slot
-// until it returns and any late resource has been closed.
-const maxProviderOpens = 8
-
-var providerOpens = make(chan struct{}, maxProviderOpens)
-
-func bounded[T any](ctx context.Context, call func() (T, error), late func(T)) (T, error) {
-	var zero T
-	select {
-	case providerOpens <- struct{}{}:
-	case <-ctx.Done():
-		return zero, ctx.Err()
-	}
-	type result struct {
-		v   T
-		err error
-	}
-	ch := make(chan result)
-	go func() {
-		defer func() { <-providerOpens }()
-		if ctx.Err() != nil {
-			return
-		}
-		v, err := call()
-		select {
-		case ch <- result{v, err}:
-		case <-ctx.Done():
-			if err == nil && late != nil {
-				late(v)
-			}
-		}
-	}()
-	select {
-	case r := <-ch:
-		return r.v, r.err
-	case <-ctx.Done():
-		return zero, ctx.Err()
-	}
 }
 
 // readAdb runs an adb command built at run time that only reads. It
@@ -315,7 +291,7 @@ func adbProbe(ctx context.Context, args ...string) ([]byte, []byte, error) {
 		}
 	}
 	if len(args) > 2 && args[0] == "-s" {
-		if isMutatingAdbArg(args[2]) || args[2] == "forward" {
+		if (isMutatingAdbArg(args[2]) && !listReverses(args[2:])) || args[2] == "forward" {
 			return nil, nil, ErrOutsideStage
 		}
 		if args[2] == "shell" {
@@ -330,7 +306,12 @@ func adbProbe(ctx context.Context, args ...string) ([]byte, []byte, error) {
 	return c.send(c.ticket())
 }
 
+func listReverses(a []string) bool { return len(a) == 2 && a[0] == "reverse" && a[1] == "--list" }
+
 func allowedProbe(a []string) bool {
+	if listReverses(a) {
+		return true
+	}
 	if len(a) == 7 && a[0] == "logcat" && a[1] == "-d" && a[2] == "-v" && a[3] == "epoch" && a[4] == "-T" && strings.HasPrefix(a[6], "--uid=") {
 		return true
 	}
@@ -343,6 +324,15 @@ func allowedProbe(a []string) bool {
 		return len(a) == 2
 	case "ls":
 		return len(a) == 3 && strings.HasPrefix(last, "/sdcard/Android/obb/") && validPackageName(strings.TrimPrefix(last, "/sdcard/Android/obb/"))
+	case "settings":
+		if len(a) == 5 && a[2] == "get" && a[3] == "global" {
+			for _, setting := range installSettings {
+				if last == setting[0] {
+					return true
+				}
+			}
+		}
+		return false
 	case "getprop":
 		return len(a) == 3 && (last == "ro.build.version.release" || last == "ro.build.id")
 	case "dumpsys":
@@ -366,7 +356,7 @@ func allowedProbe(a []string) bool {
 }
 
 func startRecordingCommand(id string, cmd *exec.Cmd) error {
-	c := command{context.Background(), id, "record", "record"}
+	c := command{manualRequest(), id, "record", "record"}
 	p, err := c.authorize()
 	if err != nil {
 		return err

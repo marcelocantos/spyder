@@ -73,7 +73,7 @@ func TestMeasureFrameStats_CommandBoundary(t *testing.T) {
 	}
 
 	a := NewAndroidAdapter()
-	st, err := a.MeasureFrameStats(context.Background(), "SERIAL", "com.example.app", 2*time.Second)
+	st, err := a.MeasureFrameStats(manualRequest(), "SERIAL", "com.example.app", 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestMeasureFrameStats_ContextCancel(t *testing.T) {
 		return context.Canceled
 	}
 	a := NewAndroidAdapter()
-	_, err := a.MeasureFrameStats(context.Background(), "SERIAL", "com.example.app", time.Second)
+	_, err := a.MeasureFrameStats(manualRequest(), "SERIAL", "com.example.app", time.Second)
 	if err == nil || !strings.Contains(err.Error(), "window wait") {
 		t.Fatalf("want window wait cancel error, got %v", err)
 	}
@@ -127,13 +127,13 @@ func TestMeasureFrameStats_ContextCancel(t *testing.T) {
 
 func TestMeasureFrameStats_Validation(t *testing.T) {
 	a := NewAndroidAdapter()
-	if _, err := a.MeasureFrameStats(context.Background(), "", "pkg", time.Second); err == nil {
+	if _, err := a.MeasureFrameStats(manualRequest(), "", "pkg", time.Second); err == nil {
 		t.Error("empty id")
 	}
-	if _, err := a.MeasureFrameStats(context.Background(), "s", "", time.Second); err == nil {
+	if _, err := a.MeasureFrameStats(manualRequest(), "s", "", time.Second); err == nil {
 		t.Error("empty package")
 	}
-	if _, err := a.MeasureFrameStats(context.Background(), "s", "pkg", 0); err == nil {
+	if _, err := a.MeasureFrameStats(manualRequest(), "s", "pkg", 0); err == nil {
 		t.Error("zero window")
 	}
 }

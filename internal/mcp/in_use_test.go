@@ -265,3 +265,37 @@ func idleFor(a device.Activity, d time.Duration) device.Activity {
 	a.InputIdle, a.InputIdleKnown = d, true
 	return a
 }
+
+func TestBatteryEmergencyDoesNotWaitForDeploy(t *testing.T) {
+	h, ad := newInUseHandler(t)
+	ad.set(withForeground(awake, appName), nil)
+	h.launched.Note("LABSERIAL", appName, time.Now())
+	release := holdGate(t, h, "Lab")
+	defer release()
+	done := make(chan struct{})
+	go func() { defer close(done); h.stopApps("LABSERIAL", []string{appName}, "critical", true) }()
+	select {
+	case <-done:
+		if !slices.Equal(ad.stoppedApps(), []string{appName}) {
+			t.Fatalf("stopped %v", ad.stoppedApps())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("critical step-in blocked on a deploy")
+	}
+}
+
+func TestIdleStopWithoutActivity(t *testing.T) {
+	h, ad := newInUseHandler(t)
+	for _, a := range []device.Adapter{device.NewSimulatorAdapter(), device.NewDesktopAdapter(nil)} {
+		if reason := h.appInUse(t.Context(), a, "LABSERIAL", appName); reason != "" {
+			t.Errorf("%T: %s", a, reason)
+		}
+		if h.appInUse(t.Context(), a, "FOLDSERIAL", appName) == "" {
+			t.Fatal("personal device without an activity signal")
+		}
+	}
+	ad.set(device.Activity{}, context.DeadlineExceeded)
+	if h.appInUse(t.Context(), ad, "LABSERIAL", appName) == "" {
+		t.Fatal("failed mobile probe allowed a stop")
+	}
+}

@@ -60,6 +60,10 @@ var readyPoll = 3 * time.Second
 // failing install into a loop.
 var retryGap = time.Minute
 
+// Retry a hard failure at least once a day even if a provider reuses
+// both identifiers, or an attachment probe stays unavailable.
+const retryCeiling = 24 * time.Hour
+
 // What an install waits for. An order installs only when the owner is
 // away from the device unless it says otherwise.
 const (
@@ -226,7 +230,7 @@ func Deferred(reason string) error { return &Skip{State: StateDeferred, Reason: 
 // the device (a tunnel or session that timed out, a device that dropped
 // off) rather than from the device refusing the build. Such a failure
 // is retried while the device stays connected, on retrySchedule;
-// anything else waits for the next connect or a newer build.
+// other failures wait for a reconnect, a new build or retryCeiling.
 type Transient struct{ Err error }
 
 func (t *Transient) Error() string { return t.Err.Error() }
@@ -254,8 +258,8 @@ type Confirm func(ctx context.Context) error
 // install succeeded or failed. Nothing is reported for a no-op.
 type Report struct {
 	// RetryAt is when a failure of the connection is retried on the same
-	// connection; zero for a failure that waits for the next connect or a
-	// newer build. A report states only the policy that applies.
+	// connection. Other failures wait for a reconnect, a newer build or
+	// retryCeiling. A report states only the policy that applies.
 	RetryAt    time.Time
 	Order      Order
 	Device     DeviceRef
@@ -269,7 +273,7 @@ type Report struct {
 // Args wires a Manager to the daemon.
 type Args struct {
 	// Connection is the provider's attachment generation, stable across
-	// daemon restarts. Unknown is never evidence of a reconnect.
+	// daemon restarts. Unknown falls back to the watcher epoch.
 	Connection func(context.Context, string, string) string
 	Path       string
 	// Wait returns when the device is connected and authorised.
@@ -312,8 +316,8 @@ type Manager struct {
 
 type failure struct {
 	Fingerprint string
-	Epoch       int `json:"-"`
-	Connection  string
+	Epoch       int    `json:"-"`
+	Connection  string `json:"Connection,omitempty"`
 	At          time.Time
 	Status      Status
 	Transient   bool
@@ -915,16 +919,20 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 	var connection string
 	if m.args.Connection != nil && failedBefore {
 		connection = m.args.Connection(ctx, d.Platform, d.ID)
-		same = connection == "" || f.Connection == "" || f.Connection == connection
+		// Without two positive readings, use the watcher’s reconnect epoch.
+		if connection != "" && f.Connection != "" {
+			same = f.Connection == connection
+		}
 	}
-	held := same || time.Since(f.At) < retryGap
+	elapsed := time.Since(f.At)
+	held := same || elapsed < retryGap
 	if failedBefore && f.Transient && same {
 		// A failure of the connection, not of the build: retried on this
 		// connection once its time comes.
 		held = time.Now().Before(f.RetryAt)
 	}
-	if failedBefore && f.Fingerprint == build.Fingerprint && held {
-		// Not retried until the next connect. The order shows what failed
+	if failedBefore && f.Fingerprint == build.Fingerprint && held && elapsed < retryCeiling {
+		// Held until reconnect or the safety ceiling. The order shows what failed
 		// for as long as that holds, even if something in between (a
 		// build directory that could not be read for a moment) put
 		// another status there.
@@ -975,6 +983,7 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 		st.State, st.Error = StateFailed, truncate(err.Error())
 		rep.State, rep.Error = StateFailed, st.Error
 		f := failure{Fingerprint: build.Fingerprint, Epoch: epoch, At: now, Tries: 1, Connection: connection}
+		st.Detail = "Waiting for a reconnect, a newer build or the 24-hour retry."
 		var transient *Transient
 		if errors.As(err, &transient) {
 			m.mu.Lock()

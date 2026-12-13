@@ -802,7 +802,7 @@ func (h *AutomationHost) Launch(id string) (int, error) {
 		return pid, nil
 	}
 	h.stopHold(id)
-	ctx, cancel := context.WithTimeout(context.Background(), agentProbeBudget)
+	ctx, cancel := context.WithTimeout(manualRequest(), agentProbeBudget)
 	_ = h.IOS.TerminateAppContext(ctx, id, alertRunnerBundle)
 	cancel()
 	deadline := time.Now().Add(3 * time.Second)
@@ -1092,7 +1092,7 @@ func (h *AutomationHost) StopAUT(id, bundle string) error {
 	}
 	var err error
 	for attempt := 0; attempt < agentStopAttempts; attempt++ {
-		ctx, cancel := context.WithTimeout(context.Background(), agentProbeBudget)
+		ctx, cancel := context.WithTimeout(manualRequest(), agentProbeBudget)
 		err = h.IOS.TerminateAppContext(ctx, id, bundle)
 		cancel()
 		if err == nil {
@@ -1188,7 +1188,7 @@ func (h *AutomationHost) TapButton(id, button string) error {
 		return fmt.Errorf("resident agent documents: %w", err)
 	}
 	defer afc.Close()
-	ctx := context.Background()
+	ctx := manualRequest()
 	if _, err := afc.Stat("Documents"); err != nil {
 		c := command{ctx, id, "agent", "create Documents"}
 		p, err := c.authorize()

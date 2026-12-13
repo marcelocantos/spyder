@@ -50,7 +50,7 @@ func TestIOSAdapter_LateReadErrorInvalidationPreservesReplacement(t *testing.T) 
 	adapter := NewIOSProcessProbeAdapter(IOSProcessProbe{
 		InstalledExecutable: func(_, _ string) (string, error) { return "/Applications/Fixture.app/Fixture", nil }, MajorVersion: func(string) (int, error) { return 27, nil },
 		AcquireContext: func(ctx context.Context, id string) (IOSProcessListConn, func(), func(), error) {
-			lease, err := pool.AcquireLease(ctx, id)
+			lease, err := pool.OpenLease(ctx, ctx, id)
 			if err != nil {
 				return nil, func() {}, func() {}, err
 			}
