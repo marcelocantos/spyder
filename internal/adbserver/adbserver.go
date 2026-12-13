@@ -26,6 +26,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -59,6 +60,10 @@ type Args struct {
 	OnRestart func(Event)
 	// Evidence lists processes when the server goes away; defaults to ps.
 	Evidence func() string
+	// Idle returns "" when restarting the server disturbs nobody, or
+	// what it would disturb. Nil disables restarting the server to
+	// regain Local Network access (🎯T196.1).
+	Idle func() string
 }
 
 // Supervisor watches and restarts the adb server.
@@ -68,11 +73,13 @@ type Supervisor struct {
 	external  bool
 	onRestart func(Event)
 	evidence  func() string
+	idle      func() string
+	healing   atomic.Bool // the next loss is Spyder's own Local Network restart
 }
 
 // New returns a Supervisor.
 func New(args Args) *Supervisor {
-	s := &Supervisor{adb: args.Adb, addr: args.Addr, onRestart: args.OnRestart, evidence: args.Evidence}
+	s := &Supervisor{adb: args.Adb, addr: args.Addr, onRestart: args.OnRestart, evidence: args.Evidence, idle: args.Idle}
 	if s.addr == "" {
 		s.addr = DefaultAddr
 		// A private adb server can have its own USB selection and port.
@@ -119,6 +126,9 @@ func (s *Supervisor) Run(ctx context.Context) {
 		slog.Info("adb server: cannot track nonlocal or unsupported socket; wireless cache disabled")
 		return
 	}
+	if !s.external && s.idle != nil {
+		go s.heal(ctx)
+	}
 	backoff := retryMin
 	first := true
 	for ctx.Err() == nil {
@@ -160,6 +170,9 @@ func (s *Supervisor) Run(ctx context.Context) {
 }
 
 func (s *Supervisor) restart(ctx context.Context, down time.Time, evidence string) {
+	if s.healing.Swap(false) {
+		evidence = "Spyder stopped it to regain Local Network access\n" + evidence
+	}
 	ev := Event{Down: down, Evidence: evidence}
 	if err := s.start(ctx); err != nil {
 		ev.Err = err

@@ -110,3 +110,24 @@ nextMapping:
 	slog.Info("adb server restart handled", "reverses_restored", restored, "reverses", len(pending), "errors", errs)
 	h.publishNotification(notify.Event{Event: "adb.server_restarted", Data: data})
 }
+
+// ADBIdle reports what restarting the adb server would disturb: held
+// reservations, standing-order checks and device changes under way. ""
+// means nothing (🎯T196.1).
+func (h *Handler) ADBIdle() string {
+	var busy []string
+	if h.reservations != nil {
+		if n := len(h.reservations.List()); n > 0 {
+			busy = append(busy, fmt.Sprintf("%d reservation(s)", n))
+		}
+	}
+	if h.standing != nil {
+		if n := h.standing.Checking(); n > 0 {
+			busy = append(busy, fmt.Sprintf("%d standing-order check(s)", n))
+		}
+	}
+	if n := device.MutationsInFlight(); n > 0 {
+		busy = append(busy, fmt.Sprintf("%d device change(s)", n))
+	}
+	return strings.Join(busy, ", ")
+}

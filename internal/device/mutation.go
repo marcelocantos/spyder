@@ -147,6 +147,12 @@ type Staged struct {
 	cleanup func()
 }
 
+var mutationsInFlight atomic.Int64
+
+// MutationsInFlight counts device changes under way, so host-wide work
+// that would disturb them (restarting the adb server) can wait.
+func MutationsInFlight() int { return int(mutationsInFlight.Load()) }
+
 // Mutate installs the policy, not a blanket grant. Every transport call,
 // including one made during preparation, must obtain its own permit.
 // A rejected policy cannot be swallowed by a best-effort provider.
@@ -157,6 +163,8 @@ func Mutate(ctx context.Context, id, action string, guard func(context.Context) 
 	if InStage(ctx) || (!interactive(ctx) && (guard == nil || id == "")) {
 		return ErrOutsideStage
 	}
+	mutationsInFlight.Add(1)
+	defer mutationsInFlight.Add(-1)
 	p := &policy{id: id, action: action, guard: guard}
 	scoped, cancel := context.WithCancel(context.WithValue(ctx, policyKey{}, p))
 	p.lifetime = scoped

@@ -296,7 +296,7 @@ func discover(ctx context.Context, adb string) []service {
 // plug in a phone that is already enrolled.
 const (
 	rejectUnproven    = "rejected wireless attachment: it did not prove the enrolled identity; reconnect USB to enroll"
-	rejectNoRoute     = "rejected wireless attachment: the adb server has no route to the device although it advertises on this LAN; on macOS the process that started the adb server probably lacks Local Network permission"
+	rejectNoRoute     = "rejected wireless attachment: the adb server has no route to the device although it advertises on this LAN"
 	rejectConnectFail = "rejected wireless attachment: adb connect failed"
 )
 
@@ -354,6 +354,7 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 		}
 		if id != "" {
 			connected[id] = true
+			noteReachable(id, t.Name)
 		}
 	}
 	for _, s := range found {
@@ -381,9 +382,14 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 			}
 		}
 		if !connected[id] {
-			reject(ctx, adb, s.address, connectFailure(out), out)
+			why := connectFailure(out)
+			if why == rejectNoRoute {
+				why = "rejected wireless attachment: " + noteNoRoute(ctx, DefaultAddr, id, s.address)
+			}
+			reject(ctx, adb, s.address, why, out)
 			continue
 		}
+		noteReachable(id, s.address)
 		slog.Info("adb: wireless device connected", "device", id, "endpoint", s.address)
 	}
 }
