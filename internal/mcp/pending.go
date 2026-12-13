@@ -31,10 +31,15 @@ import (
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 )
 
+// pendingQueueWait is how long a pending action without an expiry, or a
+// standing order, keeps its place in the reservation queue.
+const pendingQueueWait = 24 * time.Hour
+
+// standingQueueOwnerPrefix marks the queue places of standing orders
+// (their actions are named order-<id>).
+const standingQueueOwnerPrefix = "pending:order-"
+
 const (
-	// pendingLeaseWait spaces reservation attempts while another owner
-	// holds the device.
-	pendingLeaseWait = 10 * time.Second
 	// pendingWebhookTimeout bounds one webhook POST.
 	pendingWebhookTimeout = 15 * time.Second
 )
@@ -337,34 +342,8 @@ func (h *Handler) runAction(ctx context.Context, a pending.Action, args *actionR
 	if changes {
 		owner := "pending:" + a.ID
 		held := "it expired before it could take the device"
-		for {
-			// The action's deadline covers this wait too, and is asked
-			// before the device is taken: an expired action takes nothing.
-			if expired() {
-				return "", &pending.Expired{Reason: held}
-			}
-			_, err := h.reservations.Acquire(a.Device, owner, maxExecDuration+time.Minute, "pending action "+a.ID)
-			if err == nil {
-				break
-			}
-			if !reservations.IsConflict(err) {
-				return "", fmt.Errorf("reserve %s: %w", a.Device, err)
-			}
-			held = "the device stayed leased: " + err.Error()
-			if args.NoLeaseWait {
-				return "", standing.Deferred(held)
-			}
-			wait := pendingLeaseWait
-			if !a.ExpiresAt.IsZero() {
-				left := time.Until(a.ExpiresAt)
-				if left <= 0 {
-					return "", &pending.Expired{Reason: held}
-				}
-				wait = min(wait, left)
-			}
-			if !pauseCtx(ctx, wait) {
-				return "", ctx.Err()
-			}
+		if err := h.pendingLease(ctx, a, owner, args, expired, &held); err != nil {
+			return "", err
 		}
 		defer func() { _ = h.reservations.Release(a.Device, owner) }()
 
@@ -1069,5 +1048,70 @@ func pendingDefinitions() []mcpgo.Tool {
 		mcpgo.NewTool("pending", mcpgo.WithDescription("List pending actions, newest first, with state (waiting, running, done, failed, expired, cancelled), what each waits for (`when`), why a waiting one has not fired although its device is connected (`blocked`), output, error and whether the report was delivered.")),
 		mcpgo.NewTool("pending_cancel", mcpgo.WithDescription("Cancel a waiting or running pending action. An install under way is abandoned; what it already did on the device stays done."),
 			mcpgo.WithString("id", mcpgo.Required(), mcpgo.Description("Pending action id"))),
+	}
+}
+
+// pendingLease takes the device for a pending action or standing order.
+// When the device is held, or others are queued for it, the action takes
+// a place in the reservation queue (kept: spyder is the caller), so
+// callers polling around it cannot starve it. A pending action waits
+// there for its grant until it expires; a standing order (NoLeaseWait)
+// defers, keeping its place, and is checked again when the device is
+// granted to it.
+func (h *Handler) pendingLease(ctx context.Context, a pending.Action, owner string, args *actionRunArgs, expired func() bool, held *string) error {
+	q := h.resvQueue()
+	key := h.canonicalDevice(a.Device)
+	want := "device " + key
+	ttl := maxExecDuration + time.Minute
+	note := "pending action " + a.ID
+	leave := func() {
+		if w, ok := q.Find(owner, want); ok {
+			if left, ok := q.Leave(w.Ticket); ok && left.Granted != "" && left.Granted != key {
+				_ = h.reservations.Release(left.Granted, owner)
+			}
+		}
+	}
+	for {
+		// The action's deadline covers this wait too, and is asked
+		// before the device is taken: an expired action takes nothing.
+		if expired() {
+			leave()
+			return &pending.Expired{Reason: *held}
+		}
+		_, err := h.reservations.Acquire(a.Device, owner, ttl, note)
+		if err == nil {
+			leave() // served (or it was free): give up the place
+			return nil
+		}
+		if !reservations.IsConflict(err) {
+			leave()
+			return fmt.Errorf("reserve %s: %w", a.Device, err)
+		}
+		*held = "the device stayed leased: " + err.Error()
+		deadline := time.Now().Add(pendingQueueWait)
+		if !a.ExpiresAt.IsZero() && a.ExpiresAt.Before(deadline) {
+			deadline = a.ExpiresAt
+		}
+		w := q.JoinKept(owner, want, note, ttl, time.Until(deadline), []string{key})
+		if args.NoLeaseWait {
+			pos, n := q.Position(w.Ticket)
+			return standing.Deferred(fmt.Sprintf("%s; queued for it, position %d of %d", *held, pos, n))
+		}
+		r, _, werr := h.waitLease(ctx, w, leaseRequest{owner: owner, note: note, ttl: ttl, want: want, pinned: true, keys: []string{key}}, deadline)
+		switch {
+		case r != nil:
+			return nil
+		case errors.Is(werr, errRegranted):
+			continue
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case werr != nil && !errors.Is(werr, errQueueGone):
+			return fmt.Errorf("reserve %s: %w", a.Device, werr)
+		}
+		// Deadline reached, or the place lapsed: loop to the expiry check.
+		if !expired() {
+			leave()
+			return &pending.Expired{Reason: *held}
+		}
 	}
 }

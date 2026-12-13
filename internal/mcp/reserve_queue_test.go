@@ -6,6 +6,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,7 +19,9 @@ import (
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/marcelocantos/spyder/internal/device"
+	"github.com/marcelocantos/spyder/internal/pending"
 	"github.com/marcelocantos/spyder/internal/reservations"
+	"github.com/marcelocantos/spyder/internal/standing"
 )
 
 func shortQueueTimes(t *testing.T) {
@@ -340,5 +343,102 @@ func TestReserveQueue_PersonalRecheckedAtGrant(t *testing.T) {
 	// Naming it is still allowed.
 	if text, isErr, _ := queueCall(h, "reserve", map[string]any{"device": "Lab", "owner": "me-by-name"}); isErr && !strings.Contains(text, "queue") {
 		t.Fatalf("named personal device refused: %s", text)
+	}
+}
+
+// A pending action takes a place in the queue: it is served after the
+// waiter that queued before it and before the one that queued after,
+// and a standing order defers with its position, keeping its place.
+func TestReserveQueue_PendingAndStandingHavePlaces(t *testing.T) {
+	shortQueueTimes(t)
+	h, s := newHandlerWithReservations(t, nil, nil)
+	h.installLeaseHooks()
+	_, _ = s.Acquire("iPad", "holder", time.Hour, "")
+	first := joinQueue(t, h, "first")
+
+	done := make(chan error, 1)
+	go func() {
+		held := ""
+		done <- h.pendingLease(context.Background(), pending.Action{ID: "act-1", Device: "iPad"}, "pending:act-1", &actionRunArgs{}, func() bool { return false }, &held)
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, ok := h.resvQueue().Find("pending:act-1", "device iPad"); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("pending action never queued")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	last := joinQueue(t, h, "last")
+	if pos, n := h.resvQueue().Position(last.Ticket); pos != 3 || n != 3 {
+		t.Fatalf("last waiter at %d of %d, want 3 of 3", pos, n)
+	}
+
+	// Standing order: defers with its position, keeps its place.
+	held := ""
+	err := h.pendingLease(context.Background(), pending.Action{ID: "order-scr", Device: "iPad"}, "pending:order-scr", &actionRunArgs{NoLeaseWait: true}, func() bool { return false }, &held)
+	var skip *standing.Skip
+	if !errors.As(err, &skip) || !strings.Contains(skip.Reason, "position 4 of 4") {
+		t.Fatalf("standing order did not defer with its place: %v", err)
+	}
+
+	serve := func(owner string, ticket string) {
+		t.Helper()
+		text, isErr, _ := queueCall(h, "reserve", map[string]any{"device": "iPad", "owner": owner, "ticket": ticket})
+		if isErr || !strings.Contains(text, `"owner": "`+owner+`"`) {
+			t.Fatalf("%s not served: %s", owner, text)
+		}
+		if _, isErr, _ := queueCall(h, "release", map[string]any{"device": "iPad", "owner": owner}); isErr {
+			t.Fatalf("%s release failed", owner)
+		}
+	}
+	if err := s.Release("iPad", "holder"); err != nil {
+		t.Fatal(err)
+	}
+	serve("first", first.Ticket)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("pending action: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("pending action not served after the first waiter")
+	}
+	if r, ok := s.Get("iPad"); !ok || r.Owner != "pending:act-1" {
+		t.Fatalf("pending action does not hold the device: %+v", r)
+	}
+	if _, ok := h.resvQueue().Find("pending:act-1", "device iPad"); ok {
+		t.Fatal("served pending action still queued")
+	}
+	if err := s.Release("iPad", "pending:act-1"); err != nil {
+		t.Fatal(err)
+	}
+	serve("last", last.Ticket)
+}
+
+// The same selector, its tags and attrs in another order, names the same
+// queue place: a retry is not rejected as a different request.
+func TestReserveQueue_SelectorTicketIsCanonical(t *testing.T) {
+	shortQueueTimes(t)
+	h, s := newHandlerWithReservations(t, nil, &stubAdapter{list: func() ([]device.Info, error) {
+		return []device.Info{{UUID: "LAB1", Platform: "android", Model: "SM-A235F"}}, nil
+	}})
+	inv := `[{"alias": "Lab", "platform": "android", "android_serial": "LAB1", "tags": ["phone", "samsung"], "attrs": {"oem": "samsung", "form": "phone", "soc": "x"}}]`
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".spyder", "inventory.json"), []byte(inv), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = s.Acquire("Lab", "holder", time.Hour, "")
+	text, isErr, _ := queueCall(h, "reserve", map[string]any{"selector": `{"platform":"android","tags":["samsung","phone"],"attrs":{"soc":"x","oem":"samsung","form":"phone"}}`, "owner": "w", "wait_seconds": 60.0})
+	var st queueStatus
+	if isErr || json.Unmarshal([]byte(text), &st) != nil || !st.Queued {
+		t.Fatalf("not queued: %s", text)
+	}
+	for range 5 { // map order varies run to run
+		text, isErr, _ = queueCall(h, "reserve", map[string]any{"selector": `{"attrs":{"form":"phone","oem":"samsung","soc":"x"},"tags":["phone","Samsung"],"platform":"android"}`, "owner": "w", "ticket": st.Ticket})
+		if isErr {
+			t.Fatalf("retry with the same selector rejected: %s", text)
+		}
 	}
 }

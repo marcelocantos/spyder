@@ -14,6 +14,8 @@ package selector
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/marcelocantos/spyder/internal/device"
@@ -71,10 +73,24 @@ func (s Selector) String() string {
 	for _, tag := range s.Tags {
 		parts = append(parts, "tag="+tag)
 	}
-	for k, v := range s.Attrs {
-		parts = append(parts, k+"="+v)
+	for _, k := range slices.Sorted(maps.Keys(s.Attrs)) {
+		parts = append(parts, k+"="+s.Attrs[k])
 	}
 	return "{" + strings.Join(parts, ", ") + "}"
+}
+
+// Canonical is String with tags sorted (attrs are always sorted), so two
+// selectors that match the same devices print the same: it identifies a
+// selector, as a reservation-queue place does.
+func (s Selector) Canonical() string {
+	c := s
+	c.Tags = slices.Clone(s.Tags)
+	for i := range c.Tags {
+		c.Tags[i] = strings.ToLower(c.Tags[i])
+	}
+	slices.Sort(c.Tags)
+	c.Tags = slices.Compact(c.Tags)
+	return c.String()
 }
 
 // Candidate pairs a live device.Info with its inventory.Entry (if any).

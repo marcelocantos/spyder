@@ -1408,48 +1408,21 @@ func (h *Handler) handleRelease(args map[string]any) (*mcpgo.CallToolResult, err
 		return toolErr("%v", &reservations.Conflict{Reservation: held})
 	}
 
-	h.mu.Lock()
 	canonical := h.canonicalDevice(dev)
-	// Stop any active recording owned by this owner before releasing.
-	h.stopRecordingForOwner(canonical, owner)
-	h.mu.Unlock()
-
-	// Clear a network profile this owner applied while it still holds
-	// the device, so the clear finishes before anyone else gets it.
-	// Errors are reported but do not fail the release. If the daemon dies
-	// before release, the emulator keeps the profile until the next
-	// explicit clear or emulator restart (documented in the tool
-	// description).
-	var networkNote string
-	h.mu.Lock()
-	applied, hasProfile := h.networkByDevice[dev]
-	if hasProfile && applied.owner == owner {
-		delete(h.networkByDevice, dev)
-		adapter, _, id, resolveErr := h.resolveAdapter(dev)
-		h.mu.Unlock()
-		if resolveErr == nil {
-			if clearErr := adapter.ClearNetwork(id); clearErr != nil {
-				networkNote = fmt.Sprintf(" (network clear failed: %v — clear manually if needed)", clearErr)
-			}
-		}
-	} else {
-		h.mu.Unlock()
-	}
-
-	// The store holds the device as settling from here; settleDevice
-	// (from the store observer) stops the apps this holder left running
-	// and restores stay-awake before the next holder gets it.
+	// From here the store holds the device as settling, and settleDevice
+	// ends everything this holder left on it (recording, network
+	// profile, player forward, apps, stay-awake) before anyone else gets
+	// it. With no apps to stop it is quick, so the release waits for it
+	// and returns with the device handed on; stopping apps can take tens
+	// of seconds, so then it runs from the store observer.
 	leftRunning := h.launched.OnDevice(h.deviceIDForRef(dev))
 	if err := h.reservations.Release(dev, owner); err != nil {
 		return toolErr("%v", err)
 	}
+	var notes []string
 	if len(leftRunning) == 0 {
-		// Nothing slow to stop: settle now, so the release returns with
-		// stay-awake restored and the device handed on.
-		h.settleDevice(reservations.Reservation{Device: canonical, Owner: owner})
+		notes = h.settleDevice(reservations.Reservation{Device: canonical, Owner: owner})
 	}
-	h.playerForwards.cleanup(canonical)
-	h.playerForwards.cleanup(dev)
 
 	// Close the matching run, if any. Best-effort.
 	if h.runs != nil {
@@ -1460,7 +1433,11 @@ func (h *Handler) handleRelease(args map[string]any) (*mcpgo.CallToolResult, err
 			}
 		}
 	}
-	return toolText(h.stopAfterRelease(dev, owner, fmt.Sprintf("released reservation on %s%s", dev, networkNote)))
+	text := fmt.Sprintf("released reservation on %s", dev)
+	if len(notes) > 0 {
+		text += " (" + strings.Join(notes, "; ") + ")"
+	}
+	return toolText(h.stopAfterRelease(dev, owner, text))
 }
 
 // stopAfterRelease says in the release text which apps spyder launched

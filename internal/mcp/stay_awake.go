@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/health"
 	"github.com/marcelocantos/spyder/internal/notify"
 	"github.com/marcelocantos/spyder/internal/reservations"
@@ -321,6 +322,17 @@ func (h *Handler) allowSleepHolder(serial string) string {
 // own value when the setting no longer covers it (cleared, or narrowed by
 // a rig's `svc power stayon usb`).
 func (h *Handler) stayAwakeCheck(ctx context.Context, serial string) {
+	h.stayAwakeEnsure(ctx, serial, false)
+}
+
+// stayAwakeReset is the settling step: it puts back exactly the device's
+// own value, undoing a holder's widening as well as a clear, so nothing a
+// holder set outlives its lease or is adopted as the device's own.
+func (h *Handler) stayAwakeReset(ctx context.Context, serial string) {
+	h.stayAwakeEnsure(ctx, serial, true)
+}
+
+func (h *Handler) stayAwakeEnsure(ctx context.Context, serial string, exact bool) {
 	s := h.stayAwake()
 	s.mu.Lock()
 	adb, now, loc := s.adb, s.now(), s.loc
@@ -356,7 +368,7 @@ func (h *Handler) stayAwakeCheck(ctx context.Context, serial string) {
 	}
 	st.Value = v
 	want := s.wants[serial]
-	if want != 0 && stayawake.Covers(v, want) {
+	if want != 0 && stayawake.Covers(v, want) && !(exact && v != want) {
 		st.Error, st.Want = "", want
 		s.mu.Unlock()
 		if v != want && h.leaseHolder(serial) == "" {
@@ -437,7 +449,10 @@ func (h *Handler) stayAwakeCheck(ctx context.Context, serial string) {
 
 	name := h.canonicalDevice(serial)
 	what := "cleared"
-	if v != 0 {
+	switch {
+	case v != 0 && stayawake.Covers(v, want):
+		what = fmt.Sprintf("left at %d (wider than its own value) at the end of a lease", v)
+	case v != 0:
 		what = fmt.Sprintf("narrowed to %d", v)
 	}
 	when := ""
@@ -473,12 +488,14 @@ func (h *Handler) stayAwakeCheck(ctx context.Context, serial string) {
 	}
 }
 
-// leaseHolder returns the owner of a live, non-settling lease on serial.
+// leaseHolder returns the owner of a live lease or settling hold on serial.
 func (h *Handler) leaseHolder(serial string) string {
 	if h.reservations == nil {
 		return ""
 	}
-	if r, ok := h.reservations.Get(h.canonicalDevice(serial)); ok && !r.IsSettling() {
+	// Settling counts as held: the last holder's state is still being
+	// cleaned up, and nothing it set may be taken for the owner's.
+	if r, ok := h.reservations.Get(h.canonicalDevice(serial)); ok {
 		return r.Owner
 	}
 	return ""
@@ -568,14 +585,17 @@ func (h *Handler) stayAwakeStatusFor(serial string) *stayawake.Status {
 	return &c
 }
 
-// settleDevice cleans up after a lease on r.Device ended and only then
-// hands the device on: it stops the apps the holder left running, puts
-// stay-awake back, ends the settling hold and serves the queue. It is
-// safe to call more than once; only the first call for a settling hold
-// does the work.
-func (h *Handler) settleDevice(r reservations.Reservation) {
+// settleDevice is the one place a holder's state on a device ends. A
+// lease is not over until its cleanup is: while the device is settling,
+// spyder stops the holder's recording, clears a network profile it
+// applied, tears down its player forward, stops the apps it left
+// running, and resets stay-awake to the device's own value. Only then
+// does it end the settling hold and hand the device on. It returns notes
+// for the release text (cleanup that failed). It is safe to call more
+// than once; only the first call for a settling hold does the work.
+func (h *Handler) settleDevice(r reservations.Reservation) []string {
 	if h.reservations == nil {
-		return
+		return nil
 	}
 	s := h.stayAwake()
 	s.mu.Lock()
@@ -589,18 +609,55 @@ func (h *Handler) settleDevice(r reservations.Reservation) {
 	m.Lock()
 	defer m.Unlock()
 	if cur, ok := h.reservations.Get(r.Device); !ok || !cur.IsSettling() {
-		return // already settled (or never settling)
+		return nil // already settled (or never settling)
 	}
+	var notes []string
+	canonical := h.canonicalDevice(r.Device)
 	id := h.deviceIDForRef(r.Device)
+
+	// Recording and network profile, both keyed by what the holder
+	// called the device.
+	h.mu.Lock()
+	h.stopRecordingForOwner(canonical, r.Owner)
+	type clear struct {
+		ref     string
+		adapter device.Adapter
+		id      string
+	}
+	var clears []clear
+	for ref, applied := range h.networkByDevice {
+		if applied.owner != r.Owner || h.canonicalDevice(ref) != canonical {
+			continue
+		}
+		delete(h.networkByDevice, ref)
+		if adapter, _, rid, err := h.resolveAdapter(ref); err == nil {
+			clears = append(clears, clear{ref, adapter, rid})
+		}
+	}
+	h.mu.Unlock()
+	for _, c := range clears {
+		if err := c.adapter.ClearNetwork(c.id); err != nil {
+			notes = append(notes, fmt.Sprintf("network clear failed: %v — clear manually if needed", err))
+			slog.Warn("settle: network clear failed", "device", canonical, "owner", r.Owner, "error", err)
+		}
+	}
+
+	// The player forward, keyed by platform id.
+	h.playerForwards.cleanup(id)
+	if canonical != id {
+		h.playerForwards.cleanup(canonical)
+	}
+
 	if bundles := h.launched.OnDevice(id); len(bundles) > 0 {
 		h.stopTracked(id, h.launched.candidates(id, bundles), "lease ended: "+r.Owner, false)
 	}
 	if active && h.stayAwakeManaged(id) {
 		ctx, cancel := context.WithTimeout(context.Background(), stayAwakeTimeout)
-		h.stayAwakeCheck(ctx, id)
+		h.stayAwakeReset(ctx, id)
 		cancel()
 	}
 	h.reservations.Settled(r.Device)
+	return notes
 }
 
 // installLeaseHooks turns on settling and attaches the reservation

@@ -42,7 +42,7 @@ func TestQueueServesInOrder(t *testing.T) {
 			order = append(order, w.Owner)
 			free = false
 			return true
-		})
+		}, func(Waiter, string) {})
 	}
 	for range 3 {
 		serve() // device comes free: the head gets it
@@ -72,7 +72,7 @@ func TestQueueSelectorAndPromises(t *testing.T) {
 			return ""
 		}
 		return "held"
-	}, func(w Waiter, k string) bool { got[w.Owner] = k; return true })
+	}, func(w Waiter, k string) bool { got[w.Owner] = k; return true }, func(Waiter, string) {})
 	if got["pin"] != "A23" || got["any"] != "S21" {
 		t.Fatalf("grants %v", got)
 	}
@@ -201,5 +201,30 @@ func TestQueueTouchChecksExpiryFirst(t *testing.T) {
 	}
 	if len(q.Waiters()) != 0 {
 		t.Fatal("expired waiter not removed")
+	}
+}
+
+// A waiter that leaves between the grant being taken and being published
+// leaves no claim behind: Serve undoes it. A waiter that leaves after
+// publication gets the grant back from Leave.
+func TestQueueGrantPublishIsAtomicWithLeave(t *testing.T) {
+	q := NewQueue(nil)
+	w := q.Join("gone", "device A23", true, "", time.Hour, time.Hour, []string{"A23"})
+	var undone []string
+	q.Serve(func(Waiter, string) string { return "" },
+		func(w Waiter, key string) bool {
+			q.Leave(w.Ticket) // the caller goes away mid-grant
+			return true
+		},
+		func(w Waiter, key string) { undone = append(undone, key) })
+	if len(undone) != 1 || undone[0] != "A23" {
+		t.Fatalf("grant to a departed waiter not undone: %v", undone)
+	}
+
+	w = q.Join("late", "device A23", true, "", time.Hour, time.Hour, []string{"A23"})
+	q.Serve(func(Waiter, string) string { return "" }, func(Waiter, string) bool { return true }, func(Waiter, string) {})
+	left, ok := q.Leave(w.Ticket)
+	if !ok || left.Granted != "A23" {
+		t.Fatalf("Leave did not report the grant: %+v", left)
 	}
 }
