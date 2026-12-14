@@ -200,29 +200,27 @@ func Run(ctx context.Context, cfg Config) error {
 			// Start adopts a tunnel the previous daemon recorded and left
 			// for its resident runners (🎯T236), replaces one no daemon
 			// owns, or starts our own (🎯T334).
-			err := tunnelSup.Start(ctx)
-			switch {
-			case err == nil:
+			if err := tunnelSup.Start(ctx); err == nil {
 				ownTunnel = true
-			case tunnelSup.PortBlocked():
+			} else {
 				// Often the outgoing daemon's tunnel during a restart; it
-				// dies with its parent moments later (🎯T193). Take over
-				// once the holder is gone or its daemon has left it to us.
-				slog.Info("iostunnel: registry port held; taking over when its holder goes", "holder", err.Error())
+				// dies with its parent moments later (🎯T193). Whatever
+				// the failure, keep trying: once the holder is gone or its
+				// daemon has left the tunnel to us, Start succeeds, and a
+				// daemon that gave up would run with no tunnel until its
+				// next restart.
+				slog.Warn("iostunnel: no tunnel yet; retrying until this daemon owns one", "error", err.Error())
 				sup := tunnelSup
 				go takeOverTunnel(ctx, sup.PortBlocked, func() error {
 					if err := sup.Start(ctx); err != nil {
 						return err
 					}
-					slog.Info("iostunnel: previous holder went away; this daemon now owns the tunnel")
+					slog.Info("iostunnel: this daemon now owns the tunnel")
 					if mcpHandler != nil {
 						go mcpHandler.Health().Supervise(tunnelCtx, sup, tunnelHealthPolicy, tunnelHealthInterval)
 					}
 					return nil
 				}, tunnelTakeoverPoll)
-			default:
-				slog.Error("iostunnel: start failed; iOS tools degraded", "error", err)
-				tunnelSup = nil
 			}
 		}
 	}
@@ -262,7 +260,7 @@ func Run(ctx context.Context, cfg Config) error {
 		mcpHandler.SetLaunchRegistryPath(filepath.Join(paths.Base(), "launched.json"))
 		go mcpHandler.StartBatterySampler(ctx)
 		if cfg.Guest {
-			slog.Info("daemon: dev build is a guest; not running the wireless, adb server, logcat, stay-awake, LAN probe, idle-halt, power-policy, wedge or host Wi-Fi managers (set SPYDER_OWNER=1 to run them)")
+			slog.Info("daemon: dev build is a guest; not running the wireless, adb server, logcat, stay-awake, LAN probe, idle-halt, power-policy, sim-lease, pigeon, wedge or host Wi-Fi managers (set SPYDER_OWNER=1 to run them)")
 		}
 	}
 	if mcpHandler != nil && !cfg.Guest {
@@ -289,11 +287,12 @@ func Run(ctx context.Context, cfg Config) error {
 		go mcpHandler.StartIdleHalt(ctx)
 		go mcpHandler.StartDevelopmentPolicy(ctx)
 	}
-	if mcpHandler != nil {
+	if mcpHandler != nil && !cfg.Guest {
 		// 🎯T188: release expired simulator leases, including any left
-		// from before this restart. The leases live in this daemon's
-		// own data directory.
+		// from before this restart. A guest leaves simulators alone.
 		go mcpHandler.RunSimLeaseReaper(ctx)
+	}
+	if mcpHandler != nil {
 		// 🎯T99.3: ProgressWatchdog on entity "spyder" (timeout = device-op
 		// deadline) + rate-limited self-restart after grace; dumps before exit.
 		mcpHandler.EnableSelfHeal(0, 5*time.Second) // 0 → DeadlineDeviceOp
@@ -306,7 +305,9 @@ func Run(ctx context.Context, cfg Config) error {
 	// 🎯T93.2: register with the pigeon relay so bound players can reach
 	// this daemon's stream servers. Relay failures are logged and retried;
 	// they never stop the daemon.
-	if pb := mcpHandler.Pigeon(); pb != nil {
+	// A guest does not register: with the default data directory it
+	// would claim the release daemon's pigeon identity at the relay.
+	if pb := mcpHandler.Pigeon(); pb != nil && !cfg.Guest {
 		pigeonDone := make(chan struct{})
 		go func() { pb.Run(ctx); close(pigeonDone) }()
 		defer func() { pb.Close(); <-pigeonDone }()

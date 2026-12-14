@@ -6,6 +6,8 @@ package adbserver
 import (
 	"testing"
 	"time"
+
+	"github.com/marcelocantos/spyder/internal/inventory"
 )
 
 // The Fold on 2026-12-14: something dropped its attachment and spyder
@@ -53,5 +55,39 @@ func TestReconnectGovernor_StableAttachmentsAreNotFlaps(t *testing.T) {
 		}
 		g.connected("FOLD", true, at)
 		g.seen("FOLD", at.Add(5*time.Minute)) // up for five minutes, then gone
+	}
+}
+
+// Plugging the device in resumes reconnects once, even when its
+// enrolment fails, and a device that stays on USB does not keep
+// resetting the governor.
+func TestReconnectGovernor_ResetOnceWhenUSBAppears(t *testing.T) {
+	write := wirelessFixture(t)
+	inv := inventory.New()
+	stop := func() {
+		at := time.Now()
+		for range personalStopAt + 2 {
+			reconnects.connected("PHONE", true, at)
+		}
+		if ok, _ := reconnects.allow("PHONE", at); ok {
+			t.Fatal("governor did not stop the device")
+		}
+	}
+	stop()
+	// An adb that lists the device but answers nothing else, so
+	// enrolment fails.
+	write("adb", "#!/bin/sh\ncase \"$1\" in devices) cat \"$SPYDER_DATA_DIR/devices\";; *) exit 1;; esac\n")
+	write("devices", "PHONE device usb:1 transport_id:1\n")
+	enrolled := enrollAttached(t.Context(), "adb", inv, nil)
+	if len(enrolled) != 0 {
+		t.Fatalf("enrolment should fail: %v", enrolled)
+	}
+	if ok, why := reconnects.allow("PHONE", time.Now()); !ok {
+		t.Fatalf("plug-in did not resume reconnects: %s", why)
+	}
+	stop()
+	enrollAttached(t.Context(), "adb", inv, enrolled)
+	if ok, _ := reconnects.allow("PHONE", time.Now()); ok {
+		t.Fatal("a device still on USB reset the governor again")
 	}
 }

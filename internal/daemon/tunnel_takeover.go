@@ -26,21 +26,23 @@ const tunnelTakeoverPoll = 2 * time.Second
 // "gone", so one slow answer does not start a second tunnel.
 const tunnelTakeoverMisses = 2
 
-// takeOverTunnel waits for a tunnel registry this daemon did not start to
-// stop answering, then calls start (🎯T193). Without it, a daemon that
-// restarts while the previous daemon's tunnel is still exiting is left
-// with no tunnel at all. A failed start is retried on the next miss.
-func takeOverTunnel(ctx context.Context, listening func() bool, start func() error, every time.Duration) {
+// takeOverTunnel waits while blocked reports that another running
+// process holds the tunnel port (🎯T193, 🎯T334), then calls start until
+// it succeeds. Without it, a daemon that restarts while the previous
+// daemon's tunnel is still exiting is left with no tunnel at all. The
+// same failure is logged once, not on every retry.
+func takeOverTunnel(ctx context.Context, blocked func() bool, start func() error, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	misses := 0
+	lastErr := ""
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		}
-		if listening() {
+		if blocked() {
 			misses = 0
 			continue
 		}
@@ -49,7 +51,10 @@ func takeOverTunnel(ctx context.Context, listening func() bool, start func() err
 			continue
 		}
 		if err := start(); err != nil {
-			slog.Error("iostunnel: takeover start failed; will retry", "error", err)
+			if err.Error() != lastErr {
+				slog.Error("iostunnel: takeover start failed; will retry", "error", err)
+				lastErr = err.Error()
+			}
 			misses = 0
 			continue
 		}

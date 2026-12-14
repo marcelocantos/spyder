@@ -89,11 +89,17 @@ func lsofListener(port int) (int, error) {
 	if err != nil && len(out) == 0 {
 		return 0, fmt.Errorf("no listener on port %d found: %w", port, err)
 	}
-	f := strings.Fields(string(out))
-	if len(f) != 1 {
-		return 0, fmt.Errorf("%d listeners on port %d", len(f), port)
+	pids := map[string]bool{}
+	for _, f := range strings.Fields(string(out)) {
+		pids[f] = true
 	}
-	return strconv.Atoi(f[0])
+	if len(pids) != 1 {
+		return 0, fmt.Errorf("%d listeners on port %d", len(pids), port)
+	}
+	for p := range pids {
+		return strconv.Atoi(p)
+	}
+	return 0, nil
 }
 
 type proc struct {
@@ -165,10 +171,17 @@ func (s *Supervisor) readRecord() (ownerRecord, error) {
 	return r, nil
 }
 
+// recordMu serialises the record's writes and removals within this
+// process, so a removal for a tunnel that just exited cannot delete the
+// record a new Start has written meanwhile.
+var recordMu sync.Mutex
+
 func (s *Supervisor) writeRecord(tunnelPID int, binary string) {
 	if s.recordPath == "" {
 		return
 	}
+	recordMu.Lock()
+	defer recordMu.Unlock()
 	b, _ := json.Marshal(ownerRecord{TunnelPID: tunnelPID, DaemonPID: selfPID(), Binary: binary})
 	tmp := s.recordPath + ".tmp"
 	err := os.MkdirAll(filepath.Dir(s.recordPath), 0o755)
@@ -190,6 +203,8 @@ func (s *Supervisor) clearRecord(tunnelPID int) {
 	if s.recordPath == "" {
 		return
 	}
+	recordMu.Lock()
+	defer recordMu.Unlock()
 	if r, err := s.readRecord(); err == nil && r.TunnelPID == tunnelPID {
 		_ = os.Remove(s.recordPath)
 	}
@@ -619,6 +634,18 @@ func stopAdopted(ctx context.Context, pid int) error {
 	}
 	if pidAlive(pid) {
 		_ = signalPID(pid, syscall.SIGKILL)
+		// Wait for it to go, so a tunnel started next can bind the port.
+		killDeadline := time.Now().Add(stopGrace)
+		for time.Now().Before(killDeadline) && pidAlive(pid) {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+		if pidAlive(pid) {
+			return fmt.Errorf("iostunnel: tunnel pid %d survived SIGKILL", pid)
+		}
 		slog.Warn("iostunnel: adopted tunnel ignored SIGTERM; SIGKILLed", "pid", pid)
 		return nil
 	}
