@@ -1,13 +1,13 @@
 {
   "schema_version": 2,
-  "generated_at": "2026-12-14T06:34:33Z",
-  "head_sha": "1858878b47db9717ac3241b497de25ef5c2a5fc9",
+  "generated_at": "2026-12-14T09:38:16Z",
+  "head_sha": "9920bb79fad01c8915cb81dc2e1d9f8e60aba77d",
   "host": "colossus",
   "suites": [
     {
       "name": "go-unit",
-      "cmd": "env -u SPYDER_LIVE_UDID -u SPYDER_LIVE_UDIDS -u SPYDER_LIVE_BUNDLE_ID -u SPYDER_LIVE_WEDGE -u SPYDER_LIVE_ANDROID_SERIAL -u SPYDER_LIVE_WIFI_SERIAL -u SPYDER_LIVE_WIFI_APK -u SPYDER_LIVE_WIFI_RECONNECT -u SPYDER_LIVE_APPRAISE_DEVICE -u SPYDER_LIVE_FOLD_SERIAL -u SPYDER_LIVE_DUO_UDID -u SPYDER_LIVE_AVD_IMAGE -u SPYDER_LIVE_IDLE_AVD -u SPYDER_LIVE_IDLE_SIM_TYPE -u SPYDER_LIVE_IDLE_SIM_RUNTIME go test -json -timeout 2m  ./... github.com/danielpaulus/go-ios/ios/installationproxy",
-      "duration_s": 9,
+      "cmd": "env -u SPYDER_LIVE_UDID -u SPYDER_LIVE_UDIDS -u SPYDER_LIVE_BUNDLE_ID -u SPYDER_LIVE_WEDGE -u SPYDER_LIVE_ANDROID_SERIAL -u SPYDER_LIVE_WIFI_SERIAL -u SPYDER_LIVE_WIFI_APK -u SPYDER_LIVE_WIFI_RECONNECT -u SPYDER_LIVE_APPRAISE_DEVICE -u SPYDER_LIVE_FOLD_SERIAL -u SPYDER_LIVE_DUO_UDID -u SPYDER_LIVE_AVD_IMAGE -u SPYDER_LIVE_IDLE_AVD -u SPYDER_LIVE_IDLE_SIM_TYPE -u SPYDER_LIVE_IDLE_SIM_RUNTIME go test -json -timeout 2m -timeout=30m -p 2 -parallel 4 ./... github.com/danielpaulus/go-ios/ios/installationproxy",
+      "duration_s": 151,
       "status": "pass"
     },
     {
@@ -31,7 +31,7 @@
     {
       "name": "player-wire",
       "cmd": "make check-wire && ./scripts/check-wire-ge-test.sh",
-      "duration_s": 16,
+      "duration_s": 19,
       "status": "pass"
     },
     {
