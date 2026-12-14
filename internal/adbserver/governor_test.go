@@ -86,8 +86,25 @@ func TestReconnectGovernor_ResetOnceWhenUSBAppears(t *testing.T) {
 		t.Fatalf("plug-in did not resume reconnects: %s", why)
 	}
 	stop()
+	// Still on the cable: the same line, an offline poll, a new
+	// transport id. None of these is a plug-in.
+	for _, devices := range []string{
+		"PHONE device usb:1 transport_id:1\n",
+		"PHONE offline usb:1 transport_id:1\n",
+		"PHONE device usb:1 transport_id:7\n",
+	} {
+		write("devices", devices)
+		enrollAttached(t.Context(), "adb", inv, enrolled)
+		if ok, _ := reconnects.allow("PHONE", time.Now()); ok {
+			t.Fatalf("a device still on USB reset the governor again (%q)", devices)
+		}
+	}
+	// Unplugged, then plugged in again.
+	write("devices", "")
 	enrollAttached(t.Context(), "adb", inv, enrolled)
-	if ok, _ := reconnects.allow("PHONE", time.Now()); ok {
-		t.Fatal("a device still on USB reset the governor again")
+	write("devices", "PHONE offline usb:1 transport_id:8\n")
+	enrollAttached(t.Context(), "adb", inv, enrolled)
+	if ok, why := reconnects.allow("PHONE", time.Now()); !ok {
+		t.Fatalf("re-plug did not resume reconnects: %s", why)
 	}
 }

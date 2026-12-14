@@ -109,17 +109,21 @@ func enrollAttached(ctx context.Context, adb string, inv *inventory.Store, previ
 		return nil
 	}
 	enrolled := map[Transport]bool{}
-	attached := map[Transport]bool{}
+	attached := map[string]bool{}
 	for _, t := range ParseTransports(raw) {
-		if !t.Online || !t.USB || !known(inv, t.Name) {
+		if !t.USB || !known(inv, t.Name) {
 			continue
 		}
-		attached[t] = true
-		if !usbAttached[t] {
-			// A fresh USB attachment is the owner's own act: resume
-			// reconnects the governor stopped (🎯T336). A device that
-			// merely stays on USB does not reset them.
+		// A device that appears on USB, online or not, is the owner
+		// plugging it in: resume reconnects the governor stopped
+		// (🎯T336). One that stays on the cable, even through an
+		// offline poll or a new transport id, does not reset them.
+		if !attached[t.Name] && !usbAttached[t.Name] {
 			reconnects.reset(t.Name)
+		}
+		attached[t.Name] = true
+		if !t.Online {
+			continue
 		}
 		if !previous[t] {
 			if _, err := EnrollUSB(ctx, adb, inv, t); err != nil {
@@ -134,6 +138,6 @@ func enrollAttached(ctx context.Context, adb string, inv *inventory.Store, previ
 	return enrolled
 }
 
-// usbAttached is the set of USB transports the last enrolment round saw,
+// usbAttached is the set of serials on USB in the last enrolment round,
 // so a plug-in is noticed once whether or not its enrolment succeeds.
-var usbAttached = map[Transport]bool{}
+var usbAttached = map[string]bool{}

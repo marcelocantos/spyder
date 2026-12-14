@@ -100,7 +100,9 @@ func TestUnattendedInstallChecksPrerequisitesWithoutWriting(t *testing.T) {
 	for _, tc := range []struct {
 		name                    string
 		verify, consent, upload string
-		restrictions            string
+		restrictions            string // the current user's effective list
+		current                 string // "Current user:" (default 0)
+		work, global            string // user 10's effective list; the device-level policy list
 		wantRefusal             string
 	}{
 		{name: "spyder-prepared", verify: "0", consent: "-1", upload: "0"},
@@ -110,6 +112,9 @@ func TestUnattendedInstallChecksPrerequisitesWithoutWriting(t *testing.T) {
 		{name: "verify-unset", verify: "null", consent: "-1", upload: "0", wantRefusal: "verifier_verify_adb_installs=null"},
 		{name: "verify-off-policy-forces", verify: "0", consent: "-1", upload: "0", restrictions: "ensure_verify_apps", wantRefusal: "ensure_verify_apps restriction"},
 		{name: "verify-off-other-restriction", verify: "0", consent: "-1", upload: "0", restrictions: "no_sms"},
+		{name: "work-profile-forces-only-itself", verify: "0", consent: "-1", upload: "0", work: "ensure_verify_apps"},
+		{name: "current-user-is-forced", verify: "0", consent: "-1", upload: "0", current: "10", work: "ensure_verify_apps", wantRefusal: "ensure_verify_apps restriction"},
+		{name: "device-global-policy-forces", verify: "0", consent: "-1", upload: "0", global: "ensure_verify_apps", wantRefusal: "ensure_verify_apps restriction"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reads, writes, guards := 0, 0, 0
@@ -128,11 +133,18 @@ func TestUnattendedInstallChecksPrerequisitesWithoutWriting(t *testing.T) {
 				}
 				if strings.Join(a[2:], " ") == "shell dumpsys user" {
 					reads++
-					r := "none"
-					if tc.restrictions != "" {
-						r = tc.restrictions
+					or := func(v, empty string) string {
+						if v == "" {
+							return empty
+						}
+						return v
 					}
-					return []byte("Users:\n  UserInfo{0:Owner:4c13}\n    Restrictions:\n      none\n    Effective restrictions:\n      " + r + "\n    UserProperties:\n        x=0\nDevice properties:\n  Device policy global restrictions:\n    none\n  Guest restrictions:\n    ensure_verify_apps\n"), nil, nil
+					// The shape of a Pixel Tablet's and a Galaxy S21's
+					// dump on 2026-12-14, with a work profile added.
+					return []byte("Current user: " + or(tc.current, "0") + "\n\nUsers:\n" +
+						"  UserInfo{0:Owner:4c13} serialNo=0 isPrimary=true\n    Restrictions:\n      none\n    Device policy restrictions:\n      null\n    Effective restrictions:\n      " + or(tc.restrictions, "none") + "\n    UserProperties:\n        x=0\n" +
+						"  UserInfo{10:Work profile:1030} serialNo=10\n    Device policy global restrictions:\n      ensure_verify_apps\n    Effective restrictions:\n      " + or(tc.work, "none") + "\n" +
+						"Device properties:\n  Device policy global restrictions:\n    " + or(tc.global, "null") + "\n  Guest restrictions:\n    ensure_verify_apps\n"), nil, nil
 				}
 				// The build is staged, installed from the staging file, and
 				// the staging file removed again.

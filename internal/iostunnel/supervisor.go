@@ -171,17 +171,37 @@ func (s *Supervisor) readRecord() (ownerRecord, error) {
 	return r, nil
 }
 
-// recordMu serialises the record's writes and removals within this
-// process, so a removal for a tunnel that just exited cannot delete the
-// record a new Start has written meanwhile.
+// recordMu and a lock file beside the record serialise its writes and
+// removals, within this process and across daemons, so a removal for a
+// tunnel that just exited (in an outgoing daemon, say) cannot delete
+// the record a new Start has written meanwhile.
 var recordMu sync.Mutex
+
+func (s *Supervisor) lockRecord() func() {
+	recordMu.Lock()
+	if err := os.MkdirAll(filepath.Dir(s.recordPath), 0o755); err != nil {
+		return recordMu.Unlock
+	}
+	f, err := os.OpenFile(s.recordPath+".lock", os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return recordMu.Unlock
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return recordMu.Unlock
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		f.Close()
+		recordMu.Unlock()
+	}
+}
 
 func (s *Supervisor) writeRecord(tunnelPID int, binary string) {
 	if s.recordPath == "" {
 		return
 	}
-	recordMu.Lock()
-	defer recordMu.Unlock()
+	defer s.lockRecord()()
 	b, _ := json.Marshal(ownerRecord{TunnelPID: tunnelPID, DaemonPID: selfPID(), Binary: binary})
 	tmp := s.recordPath + ".tmp"
 	err := os.MkdirAll(filepath.Dir(s.recordPath), 0o755)
@@ -203,8 +223,7 @@ func (s *Supervisor) clearRecord(tunnelPID int) {
 	if s.recordPath == "" {
 		return
 	}
-	recordMu.Lock()
-	defer recordMu.Unlock()
+	defer s.lockRecord()()
 	if r, err := s.readRecord(); err == nil && r.TunnelPID == tunnelPID {
 		_ = os.Remove(s.recordPath)
 	}

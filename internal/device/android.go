@@ -1007,24 +1007,48 @@ const adbVerifySetting = "verifier_verify_adb_installs"
 const ensureVerifyRestriction = "ensure_verify_apps"
 
 // restrictionsInForce returns the restrictions `dumpsys user` lists as
-// in force for any user or globally (each user's "Effective
-// restrictions:" and the "Device policy global restrictions:").
+// in force for the current user, the one `pm install` installs for: that
+// user's "Effective restrictions:" and the device-level "Device policy
+// global restrictions:". Other users' lists (a work profile, a guest)
+// and the guest template do not count. "none" and "null" mean empty.
 func restrictionsInForce(dump string) []string {
+	current := "0"
+	for _, line := range strings.Split(dump, "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "Current user:"); ok {
+			current = strings.TrimSpace(v)
+			break
+		}
+	}
 	var found []string
-	headerIndent := -1
+	user, userIndent := "", -1 // the UserInfo block we are inside, if any
+	headerIndent := -1         // the restriction list we are reading, if any
 	for _, line := range strings.Split(dump, "\n") {
 		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
 		indent := len(line) - len(strings.TrimLeft(line, " \t"))
 		if headerIndent >= 0 {
-			if trimmed != "" && indent > headerIndent {
-				if trimmed != "none" {
+			if indent > headerIndent {
+				if trimmed != "none" && trimmed != "null" {
 					found = append(found, trimmed)
 				}
 				continue
 			}
 			headerIndent = -1
 		}
-		if trimmed == "Effective restrictions:" || trimmed == "Device policy global restrictions:" {
+		if userIndent >= 0 && indent <= userIndent {
+			user, userIndent = "", -1
+		}
+		if rest, ok := strings.CutPrefix(trimmed, "UserInfo{"); ok {
+			user, _, _ = strings.Cut(rest, ":")
+			userIndent = indent
+			continue
+		}
+		switch {
+		case trimmed == "Effective restrictions:" && userIndent >= 0 && user == current:
+			headerIndent = indent
+		case trimmed == "Device policy global restrictions:" && userIndent < 0:
 			headerIndent = indent
 		}
 	}

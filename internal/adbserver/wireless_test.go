@@ -28,12 +28,12 @@ func wirelessFixture(t *testing.T) func(string, string) {
 	chargeOf = func(pid int) (int, string) { return pid, "/test/adb" }
 	resetLocalNetMemory()
 	reconnects = newReconnectGovernor()
-	usbAttached = map[Transport]bool{}
+	usbAttached = map[string]bool{}
 	t.Cleanup(func() {
 		serverPIDOf, chargeOf = oldPID, oldCharge
 		resetLocalNetMemory()
 		reconnects = newReconnectGovernor()
-		usbAttached = map[Transport]bool{}
+		usbAttached = map[string]bool{}
 	})
 	write := func(name, body string) {
 		t.Helper()
