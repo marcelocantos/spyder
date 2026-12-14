@@ -119,6 +119,10 @@ func enrollAttached(ctx context.Context, adb string, inv *inventory.Store, previ
 				continue
 			}
 			slog.Info("adb: enrolled USB device for wireless debugging", "device", t.Name)
+			// A fresh USB attachment is the owner's own act: resume
+			// reconnects the governor stopped (🎯T336). A device that
+			// merely stays on USB does not reset them.
+			reconnects.reset(t.Name)
 		}
 		enrolled[t] = true
 	}

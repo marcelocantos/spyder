@@ -96,6 +96,34 @@ versions (`v0.x` vs `dev`).
 | Test unreleased tree code | keep the LaunchAgent on `:3030`; `bin/spyder serve --addr :3131` |
 | Sanity check | `lsof -nP -iTCP:3030 -sTCP:LISTEN` — exactly **one** spyder, pinned path (`~/.local/libexec/pinned/spyder/bin/spyder`); `launchctl print gui/$(id -u)/com.marcelocantos.spyder` shows `state = running` |
 
+**A dev daemon is a guest (🎯T334–🎯T336).** It shares the adb server,
+the Android devices' wireless attachments, the iOS tunnel on
+`127.0.0.1:60105` and the resident XCTest runners with the release
+daemon. A dev build (`version=dev`) uses them and acts on a device only
+when asked. It runs none of the background managers: wireless
+discovery and enrolment, the adb server supervisor, logcat buffers,
+stay-awake, the LAN probe, idle halt, the power policy, the wedge
+monitor, the host Wi-Fi monitor, resident-agent supervision, tunnel
+grooming and tunnel ownership. Set `SPYDER_OWNER=1` only with the
+release daemon stopped. On 2026-12-14 two dev daemons on the same
+machine took the production tunnel away, and one rejected the owner's
+Fold's wireless attachment every five seconds, so the Fold chimed until
+the daemon was stopped. Give a proof daemon an `inventory.json` that
+lists only the lab devices it tests.
+
+The owner records the tunnel it owns in
+`~/.spyder/iostunnel/owner-60105.json`. The next daemon adopts only the
+tunnel that record names, and only after the daemon that wrote it has
+exited. An unrecorded orphaned `ios tunnel` on the port is stopped and
+replaced. Any other holder makes `Start` fail with the holder's pid and
+command line.
+
+Wireless reconnects back off (🎯T336). When an attachment is dropped
+within two minutes of each reconnect, a lab device's reconnects slow
+from 30 s to 30 min apart. A personal device (`availability:
+personal-daily`) stops being reconnected after four such drops, until it
+is attached by USB again.
+
 After any local serve experiment, stop the tree binary. Do not `brew
 services start spyder` — that loads Homebrew's own launchd job, which
 fights the LaunchAgent for `:3030`.

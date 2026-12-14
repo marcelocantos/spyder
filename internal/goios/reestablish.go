@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/danielpaulus/go-ios/ios/tunnel"
@@ -67,6 +68,9 @@ const deleteTunnelTimeout = 5 * time.Second
 // reuses it rather than duplicating the DELETE/poll dance.
 func (r *Resolver) ReestablishTunnel(udid string) error {
 	r.Invalidate(udid)
+	if tunnelClient.Load() {
+		return ErrTunnelNotOwned
+	}
 	if err := deleteTunnel(r.tunnelHost, r.tunnelPort, udid); err != nil {
 		// A transport failure reaching the daemon is worth logging, but
 		// not fatal on its own: the daemon may still rebuild on its next
@@ -102,8 +106,23 @@ func (r *Resolver) ReestablishTunnel(udid string) error {
 // is folded into success by deleteTunnel.
 func (r *Resolver) DropTunnel(udid string) error {
 	r.Invalidate(udid)
+	if tunnelClient.Load() {
+		return nil
+	}
 	return deleteTunnel(r.tunnelHost, r.tunnelPort, udid)
 }
+
+// tunnelClient is set when this process uses a tunnel registry another
+// daemon owns (🎯T334). It then never force-drops a device's tunnel:
+// that tunnel carries the owner's resident runners.
+var tunnelClient atomic.Bool
+
+// ErrTunnelNotOwned is a re-establish refused because the tunnel belongs
+// to another daemon.
+var ErrTunnelNotOwned = errors.New("goios: the iOS tunnel belongs to another daemon; not re-establishing it from here")
+
+// SetTunnelClient makes this process a guest on the tunnel registry.
+func SetTunnelClient(client bool) { tunnelClient.Store(client) }
 
 // deleteTunnel issues DELETE /tunnel/{udid} to the tunnel daemon,
 // forcing it to stop (and thus, on its next 1s reconcile, rebuild) the

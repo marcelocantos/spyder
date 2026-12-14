@@ -27,7 +27,12 @@ func wirelessFixture(t *testing.T) func(string, string) {
 	serverPIDOf = func(string) int { return 4242 }
 	chargeOf = func(pid int) (int, string) { return pid, "/test/adb" }
 	resetLocalNetMemory()
-	t.Cleanup(func() { serverPIDOf, chargeOf = oldPID, oldCharge; resetLocalNetMemory() })
+	reconnects = newReconnectGovernor()
+	t.Cleanup(func() {
+		serverPIDOf, chargeOf = oldPID, oldCharge
+		resetLocalNetMemory()
+		reconnects = newReconnectGovernor()
+	})
 	write := func(name, body string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0700); err != nil {

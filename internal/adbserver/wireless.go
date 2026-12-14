@@ -330,6 +330,17 @@ func reject(ctx context.Context, adb, endpoint, why, detail string) {
 	slog.Warn("adb: "+why, "endpoint", endpoint, "adb_output", detail, "disconnect_error", err)
 }
 
+// reconnects governs automatic reconnects for the daemon's lifetime.
+var reconnects = newReconnectGovernor()
+
+// now is the clock for reconnect governance; tests replace it.
+var now = time.Now
+
+func personalDevice(inv *inventory.Store, id string) bool {
+	e, ok := inv.Lookup(id)
+	return ok && e.Attrs["availability"] == "personal-daily"
+}
+
 func connect(ctx context.Context, adb string, inv *inventory.Store, found []service) {
 	advertised := map[string]bool{}
 	candidates := map[string]string{}
@@ -376,6 +387,7 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 		}
 		if id != "" {
 			connected[id] = true
+			reconnects.seen(id, now())
 			noteReachable(id, t.Name)
 		}
 	}
@@ -388,6 +400,10 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 		if _, err := loadKey(id); err != nil {
 			slog.Debug("adb: connect USB once to enroll wireless device", "device", id)
 			noteBlocked(id, "it is on Wi-Fi but was never enrolled on this Mac; connect it by USB once to enroll it")
+			continue
+		}
+		if ok, why := reconnects.allow(id, now()); !ok {
+			noteBlocked(id, why)
 			continue
 		}
 		// adb connect can exit zero on failure. Re-read the transport
@@ -414,6 +430,7 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 			continue
 		}
 		noteReachable(id, s.address)
+		reconnects.connected(id, personalDevice(inv, id), now())
 		slog.Info("adb: wireless device connected", "device", id, "endpoint", s.address)
 	}
 }

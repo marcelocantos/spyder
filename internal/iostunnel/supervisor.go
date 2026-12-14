@@ -26,6 +26,7 @@ package iostunnel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -36,6 +37,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -66,14 +68,33 @@ type Supervisor struct {
 	// released means shutdown left the tunnel running for the next
 	// daemon; Stop is then a no-op.
 	released bool
+	// recordPath is the ownership record (🎯T334): which tunnel this
+	// daemon owns, so the next daemon adopts that one and nothing else.
+	recordPath string
 }
 
 // Process seams for tests.
 var (
-	listProcs = psProcs
-	pidAlive  = func(pid int) bool { return pid > 0 && syscall.Kill(pid, 0) == nil }
-	signalPID = func(pid int, sig syscall.Signal) error { return syscall.Kill(pid, sig) }
+	listProcs    = psProcs
+	pidAlive     = func(pid int) bool { return pid > 0 && syscall.Kill(pid, 0) == nil }
+	signalPID    = func(pid int, sig syscall.Signal) error { return syscall.Kill(pid, sig) }
+	portListener = lsofListener
+	selfPID      = os.Getpid
 )
+
+// lsofListener returns the one process listening on 127.0.0.1:port, or
+// an error when there is none or more than one.
+func lsofListener(port int) (int, error) {
+	out, err := exec.Command("lsof", "-nP", "-t", fmt.Sprintf("-iTCP@127.0.0.1:%d", port), "-sTCP:LISTEN").Output()
+	if err != nil && len(out) == 0 {
+		return 0, fmt.Errorf("no listener on port %d found: %w", port, err)
+	}
+	f := strings.Fields(string(out))
+	if len(f) != 1 {
+		return 0, fmt.Errorf("%d listeners on port %d", len(f), port)
+	}
+	return strconv.Atoi(f[0])
+}
 
 type proc struct {
 	PID, PPID int
@@ -102,10 +123,10 @@ func psProcs() ([]proc, error) {
 }
 
 // isOrphanTunnel reports whether p is an `ios tunnel start --userspace`
-// whose parent has exited (reparented to launchd), i.e. one a previous
-// spyder daemon left behind. A tunnel with a live parent belongs to a
-// running daemon (the :3030 daemon, seen from a :3131 dev daemon) and is
-// never taken over.
+// whose parent is launchd. That alone does not make it abandoned: a
+// tunnel a running daemon adopted keeps launchd as its parent for as
+// long as that daemon owns it (🎯T334). Ownership comes from the
+// record, not from the parent.
 func isOrphanTunnel(p proc) bool {
 	if p.PPID != 1 || len(p.Args) < 4 || filepath.Base(p.Args[0]) != "ios" {
 		return false
@@ -122,27 +143,98 @@ func contains(xs []string, x string) bool {
 	return false
 }
 
+// ownerRecord says which tunnel a daemon owns (🎯T334). The daemon
+// writes it when it starts or adopts a tunnel, keeps it when it leaves
+// the tunnel for the next daemon, and removes it when it stops the
+// tunnel.
+type ownerRecord struct {
+	TunnelPID int    `json:"tunnel_pid"`
+	DaemonPID int    `json:"daemon_pid"`
+	Binary    string `json:"binary"`
+}
+
+func (s *Supervisor) readRecord() (ownerRecord, error) {
+	var r ownerRecord
+	b, err := os.ReadFile(s.recordPath)
+	if err != nil {
+		return r, err
+	}
+	if err := json.Unmarshal(b, &r); err != nil {
+		return r, fmt.Errorf("ownership record %s: %w", s.recordPath, err)
+	}
+	return r, nil
+}
+
+func (s *Supervisor) writeRecord(tunnelPID int, binary string) {
+	if s.recordPath == "" {
+		return
+	}
+	b, _ := json.Marshal(ownerRecord{TunnelPID: tunnelPID, DaemonPID: selfPID(), Binary: binary})
+	tmp := s.recordPath + ".tmp"
+	err := os.MkdirAll(filepath.Dir(s.recordPath), 0o755)
+	if err == nil {
+		err = os.WriteFile(tmp, b, 0o644)
+	}
+	if err == nil {
+		err = os.Rename(tmp, s.recordPath)
+	}
+	if err != nil {
+		// Without the record the next daemon replaces this tunnel
+		// instead of adopting it: runners restart, nothing breaks.
+		slog.Warn("iostunnel: could not write the ownership record", "path", s.recordPath, "error", err)
+	}
+}
+
+// clearRecord removes the record if it names tunnelPID.
+func (s *Supervisor) clearRecord(tunnelPID int) {
+	if s.recordPath == "" {
+		return
+	}
+	if r, err := s.readRecord(); err == nil && r.TunnelPID == tunnelPID {
+		_ = os.Remove(s.recordPath)
+	}
+}
+
+// daemonRunning reports whether pid is a running spyder process other
+// than this one.
+func daemonRunning(ps []proc, pid int) bool {
+	if pid <= 0 || pid == selfPID() {
+		return false
+	}
+	for _, p := range ps {
+		if p.PID == pid {
+			return len(p.Args) > 0 && filepath.Base(p.Args[0]) == "spyder"
+		}
+	}
+	return false
+}
+
+func findProc(ps []proc, pid int) (proc, bool) {
+	for _, p := range ps {
+		if p.PID == pid {
+			return p, true
+		}
+	}
+	return proc{}, false
+}
+
 // AdoptOrphan takes over a tunnel a previous daemon left running for
-// its resident runners (🎯T236): exactly one orphaned `ios tunnel start
-// --userspace` with the registry answering. From then on Alive, Start
-// and Stop treat it as this supervisor's tunnel, so an unhealthy one is
-// replaced. Its binary may be an older release's; it stays until it
-// fails or a shutdown with no resident runners stops it.
+// its resident runners (🎯T236), and only that one (🎯T334): the
+// ownership record must name the process listening on the registry
+// port, that process must be an `ios tunnel start --userspace` whose
+// parent is launchd, and the daemon that wrote the record must no
+// longer be running. A tunnel some running daemon owns is never taken,
+// whatever its parent. From then on Alive, Start and Stop treat it as
+// this supervisor's tunnel, so an unhealthy one is replaced.
 func (s *Supervisor) AdoptOrphan() (pid int, ok bool) {
 	if s == nil || !s.RegistryListening() {
 		return 0, false
 	}
-	ps, err := listProcs()
-	if err != nil {
-		return 0, false
-	}
-	var found []proc
-	for _, p := range ps {
-		if isOrphanTunnel(p) {
-			found = append(found, p)
+	pid, why := s.adoptable()
+	if pid == 0 {
+		if why != "" {
+			slog.Info("iostunnel: not adopting the running tunnel", "reason", why)
 		}
-	}
-	if len(found) != 1 {
 		return 0, false
 	}
 	s.mu.Lock()
@@ -150,9 +242,146 @@ func (s *Supervisor) AdoptOrphan() (pid int, ok bool) {
 	if s.cmd != nil || s.adoptedPID != 0 {
 		return 0, false
 	}
-	s.adoptedPID = found[0].PID
-	slog.Info("iostunnel: adopted the previous daemon's tunnel", "pid", found[0].PID, "binary", found[0].Args[0])
-	return found[0].PID, true
+	return s.adoptLocked(pid), true
+}
+
+func (s *Supervisor) adoptLocked(pid int) int {
+	s.adoptedPID = pid
+	bin := ""
+	if ps, err := listProcs(); err == nil {
+		if p, ok := findProc(ps, pid); ok {
+			bin = p.Args[0]
+		}
+	}
+	s.writeRecord(pid, bin)
+	slog.Info("iostunnel: adopted the previous daemon's tunnel", "pid", pid, "binary", bin)
+	return pid
+}
+
+// adoptable returns the recorded tunnel's pid when it may be adopted,
+// or 0 and why not.
+func (s *Supervisor) adoptable() (int, string) {
+	if s.recordPath == "" {
+		return 0, "no ownership record path"
+	}
+	rec, err := s.readRecord()
+	if err != nil {
+		return 0, "no ownership record: " + err.Error()
+	}
+	listener, err := portListener(s.probePort)
+	if err != nil {
+		return 0, err.Error()
+	}
+	if listener != rec.TunnelPID {
+		return 0, fmt.Sprintf("the record names pid %d but pid %d serves the port", rec.TunnelPID, listener)
+	}
+	ps, err := listProcs()
+	if err != nil {
+		return 0, "cannot list processes: " + err.Error()
+	}
+	p, ok := findProc(ps, listener)
+	if !ok || !isOrphanTunnel(p) {
+		return 0, fmt.Sprintf("pid %d is not a tunnel a daemon left behind", listener)
+	}
+	if daemonRunning(ps, rec.DaemonPID) {
+		return 0, fmt.Sprintf("daemon pid %d still owns it", rec.DaemonPID)
+	}
+	return listener, ""
+}
+
+// portState is what this daemon may do about the registry port.
+type portState int
+
+const (
+	portFree    portState = iota // nothing answers: start our own
+	portAdopt                    // a recorded tunnel whose daemon has gone
+	portReplace                  // a tunnel no daemon owns: stop it, start our own
+	portBlocked                  // another running process holds it
+)
+
+// assessPort decides, without changing anything, what to do about the
+// registry port (🎯T334). A recorded tunnel whose daemon has gone is
+// adopted. An unrecorded `ios tunnel` with launchd as its parent
+// belongs to no one (a crashed dev daemon's, or one started outside
+// spyder's record), so it is replaced. A holder with a live parent, or
+// a tunnel a running daemon recorded, is left alone, and the error
+// names it.
+func (s *Supervisor) assessPort() (portState, int, error) {
+	if !s.RegistryListening() {
+		return portFree, 0, nil
+	}
+	if pid, _ := s.adoptable(); pid != 0 {
+		return portAdopt, pid, nil
+	}
+	listener, err := portListener(s.probePort)
+	if err != nil {
+		return portBlocked, 0, fmt.Errorf("iostunnel: %s:%d answers but its holder is unknown (%v); not starting a second tunnel", s.probeHost, s.probePort, err)
+	}
+	ps, err := listProcs()
+	if err != nil {
+		return portBlocked, listener, fmt.Errorf("iostunnel: cannot list processes: %w", err)
+	}
+	p, ok := findProc(ps, listener)
+	if ok && isOrphanTunnel(p) {
+		if rec, rerr := s.readRecord(); rerr == nil && rec.TunnelPID == listener && daemonRunning(ps, rec.DaemonPID) {
+			return portBlocked, listener, fmt.Errorf("iostunnel: %s:%d is held by tunnel pid %d, which running daemon pid %d owns; not starting a second tunnel", s.probeHost, s.probePort, listener, rec.DaemonPID)
+		}
+		return portReplace, listener, nil
+	}
+	holder := "a process not in the process list"
+	if ok {
+		holder = strings.Join(p.Args, " ")
+		if pp, found := findProc(ps, p.PPID); found {
+			holder += fmt.Sprintf(" (parent pid %d: %s)", p.PPID, strings.Join(pp.Args, " "))
+		}
+	}
+	return portBlocked, listener, fmt.Errorf("iostunnel: %s:%d is held by pid %d, %s; not starting a second tunnel", s.probeHost, s.probePort, listener, holder)
+}
+
+// portClaimDisabled is for tests whose fake registry stands in for the
+// tunnel they start: that registry is served by the test process, which
+// Start would otherwise rightly refuse to compete with.
+var portClaimDisabled atomic.Bool
+
+// DisablePortClaimForTest makes Start spawn without checking who serves
+// the registry port, and returns the restore.
+func DisablePortClaimForTest() (restore func()) {
+	old := portClaimDisabled.Swap(true)
+	return func() { portClaimDisabled.Store(old) }
+}
+
+// PortBlocked reports whether another running process holds the
+// registry port, so this daemon can neither adopt nor replace what is
+// there and must wait for it to go (🎯T193, 🎯T334).
+func (s *Supervisor) PortBlocked() bool {
+	st, _, _ := s.assessPort()
+	return st == portBlocked
+}
+
+// claimPort acts on assessPort: it adopts (adopted is then true), stops
+// an unowned tunnel so ours can bind, or returns the blocking holder as
+// an error, so the health model shows who holds the port instead of a
+// stream of bind failures from tunnels that die on start.
+func (s *Supervisor) claimPort(ctx context.Context) (adopted bool, err error) {
+	if portClaimDisabled.Load() {
+		return false, nil
+	}
+	st, pid, err := s.assessPort()
+	switch st {
+	case portAdopt:
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.cmd == nil && s.adoptedPID == 0 {
+			s.adoptLocked(pid)
+		}
+		return true, nil
+	case portReplace:
+		slog.Warn("iostunnel: stopping a tunnel no daemon owns, to run our own", "pid", pid)
+		return false, stopAdopted(ctx, pid)
+	case portBlocked:
+		return false, err
+	}
+	return false, nil
 }
 
 // Release leaves the tunnel running when the daemon exits, because
@@ -186,9 +415,10 @@ func New(binPath, probeHost string, probePort int) *Supervisor {
 		probePort = 60105
 	}
 	return &Supervisor{
-		binPath:   binPath,
-		probeHost: probeHost,
-		probePort: probePort,
+		binPath:    binPath,
+		probeHost:  probeHost,
+		probePort:  probePort,
+		recordPath: filepath.Join(paths.Base(), "iostunnel", fmt.Sprintf("owner-%d.json", probePort)),
 	}
 }
 
@@ -242,10 +472,15 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	if have {
 		_ = s.Stop(ctx)
 	}
+	// Spawning while something else serves the port only makes a tunnel
+	// that dies on bind, which Start would report as success (🎯T334).
+	if adopted, err := s.claimPort(ctx); err != nil || adopted {
+		return err
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.cmd != nil {
+	if s.cmd != nil || s.adoptedPID != 0 {
 		// Another Start won the race.
 		return nil
 	}
@@ -283,6 +518,7 @@ func (s *Supervisor) startLocked(ctx context.Context) error {
 		return fmt.Errorf("iostunnel: start %s: %w", s.binPath, err)
 	}
 	s.cmd = cmd
+	s.writeRecord(cmd.Process.Pid, s.binPath)
 	slog.Info("iostunnel: started", "binary", s.binPath, "pid", cmd.Process.Pid)
 
 	// Reap the process when it exits so we don't leak zombies.
@@ -295,7 +531,11 @@ func (s *Supervisor) startLocked(ctx context.Context) error {
 		if s.cmd == cmd {
 			s.cmd = nil
 		}
+		released := s.released
 		s.mu.Unlock()
+		if !released {
+			s.clearRecord(cmd.Process.Pid)
+		}
 		if err != nil {
 			slog.Error("iostunnel: subprocess exited", "error", err)
 		} else {
@@ -321,11 +561,13 @@ func (s *Supervisor) Stop(ctx context.Context) error {
 	s.adoptedPID = 0
 	s.mu.Unlock()
 	if adopted > 0 {
+		s.clearRecord(adopted)
 		return stopAdopted(ctx, adopted)
 	}
 	if cmd == nil || cmd.Process == nil {
 		return nil
 	}
+	s.clearRecord(cmd.Process.Pid)
 
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		// Already exited, or no permission. Best-effort.

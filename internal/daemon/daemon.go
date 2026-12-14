@@ -76,6 +76,15 @@ type Config struct {
 	Version         string // emitted in serverInfo
 	TunneldAddr     string // Deprecated: tunneld is no longer used; field retained for backward compat.
 	SuperviseAgents bool   // production serve only: own one XCTest agent per tethered iOS device (🎯T163). Unit tests leave this false so Run does not launch a runner.
+	// Guest makes the daemon a guest on state it shares with the
+	// release daemon (🎯T334, 🎯T335, 🎯T336): the adb server and its
+	// wireless attachments, the iOS tunnel on 127.0.0.1:60105 and the
+	// device tunnels in it, resident XCTest runners, and the device
+	// settings and apps the background policies manage. A guest uses
+	// them and acts on devices only when asked; it runs none of the
+	// background managers. `spyder serve` sets it for dev builds unless
+	// SPYDER_OWNER=1.
+	Guest bool
 
 	// PigeonRelay is the pigeon relay players bind through (🎯T93.2); ""
 	// disables the pigeon path. `spyder serve` defaults it to
@@ -172,34 +181,48 @@ func Run(ctx context.Context, cfg Config) error {
 	tunnelCtx, stopTunnelSupervision := context.WithCancel(context.Background())
 	defer stopTunnelSupervision()
 	iosBin := resolveIOSTunnelBinary()
+	if cfg.Guest {
+		goios.SetTunnelClient(true)
+	}
 	if iosBin != "" {
 		tunnelSup = iostunnel.New(iosBin, goios.DefaultTunnelHost, goios.DefaultTunnelPort)
 		switch {
-		case func() bool { _, ok := tunnelSup.AdoptOrphan(); return ok }():
-			// The previous daemon left its tunnel up for its resident
-			// runners (🎯T236). Supervise it as our own.
-			ownTunnel = true
-		case tunnelSup.RegistryListening():
-			// Often the outgoing daemon's tunnel during a restart; it dies
-			// with its parent moments later (🎯T193). Take over then.
-			slog.Info("iostunnel: registry already listening; not spawning a second tunnel until it goes away")
-			sup := tunnelSup
-			go takeOverTunnel(ctx, sup.RegistryListening, func() error {
-				if err := sup.Start(ctx); err != nil {
-					return err
-				}
-				slog.Info("iostunnel: previous registry went away; started our own")
-				if mcpHandler != nil {
-					go mcpHandler.Health().Supervise(tunnelCtx, sup, tunnelHealthPolicy, tunnelHealthInterval)
-				}
-				return nil
-			}, tunnelTakeoverPoll)
+		case cfg.Guest:
+			// One owner per shared tunnel port (🎯T334): a dev build that
+			// started, adopted or stopped it took the release daemon's
+			// tunnel away from its resident runners on 2026-12-14.
+			if tunnelSup.RegistryListening() {
+				slog.Info("iostunnel: dev build; using the running tunnel registry without owning it", "port", goios.DefaultTunnelPort)
+			} else {
+				slog.Warn("iostunnel: dev build and no tunnel registry answers; iOS 17+ device tools will fail until the release daemon runs one (set SPYDER_OWNER=1 to make this daemon own shared state)", "port", goios.DefaultTunnelPort)
+			}
 		default:
-			if err := tunnelSup.Start(ctx); err != nil {
+			// Start adopts a tunnel the previous daemon recorded and left
+			// for its resident runners (🎯T236), replaces one no daemon
+			// owns, or starts our own (🎯T334).
+			err := tunnelSup.Start(ctx)
+			switch {
+			case err == nil:
+				ownTunnel = true
+			case tunnelSup.PortBlocked():
+				// Often the outgoing daemon's tunnel during a restart; it
+				// dies with its parent moments later (🎯T193). Take over
+				// once the holder is gone or its daemon has left it to us.
+				slog.Info("iostunnel: registry port held; taking over when its holder goes", "holder", err.Error())
+				sup := tunnelSup
+				go takeOverTunnel(ctx, sup.PortBlocked, func() error {
+					if err := sup.Start(ctx); err != nil {
+						return err
+					}
+					slog.Info("iostunnel: previous holder went away; this daemon now owns the tunnel")
+					if mcpHandler != nil {
+						go mcpHandler.Health().Supervise(tunnelCtx, sup, tunnelHealthPolicy, tunnelHealthInterval)
+					}
+					return nil
+				}, tunnelTakeoverPoll)
+			default:
 				slog.Error("iostunnel: start failed; iOS tools degraded", "error", err)
 				tunnelSup = nil
-			} else {
-				ownTunnel = true
 			}
 		}
 	}
@@ -207,7 +230,7 @@ func Run(ctx context.Context, cfg Config) error {
 	// XCTest supervision is opt-in (🎯T163). Attach before the usbmux
 	// listener so attach/detach reaches the supervisor. The tick loop
 	// waits out agentTickInterval before the first launch.
-	if cfg.SuperviseAgents && mcpHandler != nil {
+	if cfg.SuperviseAgents && !cfg.Guest && mcpHandler != nil {
 		mcpHandler.AttachIOSAgent(resvStore, iosBin)
 		go superviseIOSAgents(ctx, mcpHandler)
 	}
@@ -223,7 +246,7 @@ func Run(ctx context.Context, cfg Config) error {
 	// re-establish tunnels proactively (🎯T89.2). Only meaningful when
 	// the tunnel daemon is up — its registry is what the listener
 	// grooms. Tied to ctx; exits on shutdown.
-	if tunnelSup != nil && mcpHandler != nil {
+	if tunnelSup != nil && mcpHandler != nil && !cfg.Guest {
 		go mcpHandler.StartDeviceListeners(ctx)
 	}
 
@@ -238,6 +261,11 @@ func Run(ctx context.Context, cfg Config) error {
 		// policy can stop a game left running.
 		mcpHandler.SetLaunchRegistryPath(filepath.Join(paths.Base(), "launched.json"))
 		go mcpHandler.StartBatterySampler(ctx)
+		if cfg.Guest {
+			slog.Info("daemon: dev build is a guest; not running the wireless, adb server, logcat, stay-awake, LAN probe, idle-halt, power-policy, wedge or host Wi-Fi managers (set SPYDER_OWNER=1 to run them)")
+		}
+	}
+	if mcpHandler != nil && !cfg.Guest {
 		// 🎯T260: probe Wi-Fi reachability between the Mac and each
 		// USB-attached Android device, to catch a one-way failure.
 		go mcpHandler.StartLANProbe(ctx)
@@ -257,12 +285,15 @@ func Run(ctx context.Context, cfg Config) error {
 		} else {
 			slog.Info("adb server supervisor: adb not on PATH; not watching")
 		}
-		// 🎯T188: release expired simulator leases, including any left
-		// from before this restart.
-		go mcpHandler.RunSimLeaseReaper(ctx)
 		// 🎯T308: halt emulators and simulators nobody is using.
 		go mcpHandler.StartIdleHalt(ctx)
 		go mcpHandler.StartDevelopmentPolicy(ctx)
+	}
+	if mcpHandler != nil {
+		// 🎯T188: release expired simulator leases, including any left
+		// from before this restart. The leases live in this daemon's
+		// own data directory.
+		go mcpHandler.RunSimLeaseReaper(ctx)
 		// 🎯T99.3: ProgressWatchdog on entity "spyder" (timeout = device-op
 		// deadline) + rate-limited self-restart after grace; dumps before exit.
 		mcpHandler.EnableSelfHeal(0, 5*time.Second) // 0 → DeadlineDeviceOp
@@ -288,12 +319,14 @@ func Run(ctx context.Context, cfg Config) error {
 	// tail of `log stream --process usbmuxd`. On detection, fires a
 	// snapshot and attempts `sudo spyder-killusbmuxd`. Cleanly tied
 	// to ctx — exits on daemon shutdown.
-	go wedge.RunMonitor(ctx)
+	if !cfg.Guest {
+		go wedge.RunMonitor(ctx)
+	}
 
 	// Host Wi-Fi monitor. Uses app-channel staleness (missing dial-back or
 	// ping failure on live sessions) as the primary signal — OS self-dials
 	// can succeed while devices still cannot reach the host over Wi-Fi.
-	if mcpHandler != nil && mcpHandler.HasMobileInventory() {
+	if mcpHandler != nil && !cfg.Guest && mcpHandler.HasMobileInventory() {
 		deps := hostwifi.ProductionDeps(
 			appChanMgr,
 			mcpHandler.LaunchTimesSnapshot,
@@ -330,7 +363,7 @@ func Run(ctx context.Context, cfg Config) error {
 		leftRunners := mcpHandler != nil && mcpHandler.StopAgents()
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer shutdownCancel()
-		if tunnelSup != nil {
+		if tunnelSup != nil && !cfg.Guest {
 			finishTunnel(shutdownCtx, tunnelSup, leftRunners)
 		}
 		stopTunnelSupervision()

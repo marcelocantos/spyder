@@ -57,6 +57,7 @@ func TestTunnelOwnershipModes(t *testing.T) {
 			procs: []proc{tunnelProc(500, 1)},
 			alive: map[int]bool{500: true},
 		})
+		t.Cleanup(DisablePortClaimForTest())
 		s := New(script, "127.0.0.1", port)
 		if err := s.Start(context.Background()); err != nil {
 			t.Fatal(err)
@@ -80,6 +81,7 @@ func TestTunnelOwnershipModes(t *testing.T) {
 			alive: map[int]bool{500: true},
 		})
 		s := New("/nonexistent/ios", "127.0.0.1", port)
+		recordFor(t, s, 500, deadDaemonPID)
 		pid, ok := s.AdoptOrphan()
 		if !ok || pid != 500 {
 			t.Fatalf("AdoptOrphan() = %d, %v; want 500, true", pid, ok)
@@ -99,6 +101,7 @@ func TestTunnelOwnershipModes(t *testing.T) {
 		}
 		installFakeProcs(t, f)
 		s := New("/nonexistent/ios", "127.0.0.1", port)
+		recordFor(t, s, 500, deadDaemonPID)
 		if _, ok := s.AdoptOrphan(); !ok {
 			t.Fatal("did not adopt")
 		}

@@ -234,6 +234,10 @@ func runServe(args []string) {
 	}
 	if err := daemon.Start(daemon.Config{
 		Addr: addr, Version: version, ExplicitAddr: explicit, SuperviseAgents: true,
+		// One owner of shared device state (🎯T334-🎯T336): a dev build
+		// uses the release daemon's adb server, wireless attachments,
+		// iOS tunnel and runners, and manages none of them.
+		Guest:       version == "dev" && os.Getenv("SPYDER_OWNER") != "1",
 		PigeonRelay: pigeonCfg.relay, PigeonRelayCA: pigeonCfg.ca,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "serve: %v\n", err)

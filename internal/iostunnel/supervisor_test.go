@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/health"
+	"github.com/marcelocantos/spyder/internal/paths"
 )
 
 // TestSupervisor_ManagedProcessRestart uses health.Supervisor.Supervise
@@ -65,6 +66,8 @@ done
 	defer srv.Close()
 	port := ln.Addr().(*net.TCPAddr).Port
 
+	t.Setenv(paths.DataDirEnv, t.TempDir())
+	t.Cleanup(DisablePortClaimForTest())
 	s := New(scriptPath, "127.0.0.1", port)
 	m := health.New()
 	sup := health.NewSupervisor(m, health.WithSleep(func(ctx context.Context, d time.Duration) bool {
@@ -134,6 +137,8 @@ while true; do sleep 1; done
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	t.Setenv(paths.DataDirEnv, t.TempDir())
+	t.Cleanup(DisablePortClaimForTest())
 	s := New(scriptPath, "127.0.0.1", port)
 	if err := s.Start(ctx); err != nil {
 		t.Fatal(err)

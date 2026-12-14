@@ -53,6 +53,8 @@ func TestFinishTunnel_KeepsTheTunnelForLeftRunners(t *testing.T) {
 			go func() { _ = srv.Serve(ln) }()
 			defer srv.Close()
 
+			// The fake registry stands in for the fake tunnel.
+			t.Cleanup(iostunnel.DisablePortClaimForTest())
 			sup := iostunnel.New(bin, "127.0.0.1", ln.Addr().(*net.TCPAddr).Port)
 			if err := sup.Start(context.Background()); err != nil {
 				t.Fatal(err)
