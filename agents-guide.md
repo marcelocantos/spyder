@@ -2120,9 +2120,10 @@ beside it but no longer decides anything.
 - **Record.** Each halt is logged, published as `vdev.halted` (kind,
   reason, idle time, last use, CPU, `mem_mb`, `rss_mb`, host pressure,
   who started the device from its `emu_boot` record or simulator lease
-  history, the `launcher` found for an emulator — "started by spyder" or
-  "no launching process found (orphaned…)", also appended to the reason —
-  and `t3_thread`), and appended to `~/.spyder/idle-halts.jsonl`.
+  history, and `t3_thread`), and appended to `~/.spyder/idle-halts.jsonl`.
+  For an emulator the reason ends with the launcher judgment ("started by
+  spyder" or "no launching process found (orphaned…)"), and the audit line
+  also carries it as `launcher`.
 - **Tell the thread.** When the device was started from a T3 Code
   thread (the `emu_boot` or last `sim_acquire` requester, 🎯T307),
   spyder posts the halt to that thread with `t3 thread send`: what was
