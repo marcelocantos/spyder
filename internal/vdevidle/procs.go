@@ -4,6 +4,7 @@
 package vdevidle
 
 import (
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -226,6 +227,68 @@ func descends(procs []Proc, pid, ancestor int) bool {
 		seen[pid] = true
 	}
 	return false
+}
+
+// Launcher says who started an emulator, as far as the process table
+// shows. The zero value means nobody is left: the emulator is an orphan
+// whose launching process has exited (its parent chain ends at launchd).
+type Launcher struct {
+	// Spyder: the chain from the emulator reaches spyder itself, which
+	// started it and may halt it once it is idle.
+	Spyder bool
+	// Proc is the nearest live ancestor that is neither part of the
+	// emulator, spyder nor launchd: another tool that started it and is
+	// still running. Zero PID when there is none.
+	Proc Proc
+}
+
+// Live reports whether another tool that started the emulator is still
+// running. Such an emulator is that tool's, never spyder's to halt.
+func (l Launcher) Live() bool { return !l.Spyder && l.Proc.PID > 0 }
+
+// String says how the watcher judged the launcher, for logs and notices.
+func (l Launcher) String() string {
+	switch {
+	case l.Spyder:
+		return "started by spyder"
+	case l.Proc.PID > 0:
+		cmd := l.Proc.Command
+		if len(cmd) > 100 {
+			cmd = cmd[:100] + "…"
+		}
+		return fmt.Sprintf("started by %s (pid %d), still running", cmd, l.Proc.PID)
+	}
+	return "no launching process found (orphaned, parent chain ends at launchd)"
+}
+
+// findLauncher walks up from the device's root process. Reaching self
+// means spyder started it, whatever shell or wrapper sits between.
+// Otherwise the first ancestor that is not part of the emulator itself
+// (its launcher, SDK helpers) and not launchd is the launching process:
+// a cv job's recipe, a test, a terminal, Android Studio. Only emulators
+// are asked: a simulator's ancestor is always CoreSimulator's own
+// service, which says nothing about who wants it.
+func findLauncher(procs []Proc, root, self int) Launcher {
+	byPID := map[int]Proc{}
+	for _, p := range procs {
+		byPID[p.PID] = p
+	}
+	var out Launcher
+	seen := map[int]bool{root: true}
+	for pid := byPID[root].PPID; pid > 1 && !seen[pid]; pid = byPID[pid].PPID {
+		seen[pid] = true
+		p, ok := byPID[pid]
+		if !ok {
+			break
+		}
+		if self > 0 && pid == self {
+			return Launcher{Spyder: true}
+		}
+		if out.Proc.PID == 0 && !deviceInternal(p) {
+			out.Proc = p
+		}
+	}
+	return out
 }
 
 // selfFamily is self, its ancestors and its descendants.

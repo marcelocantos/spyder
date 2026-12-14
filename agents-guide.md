@@ -2089,7 +2089,13 @@ beside it but no longer decides anything.
     running name (`iPhone 16 Pro`) is not a mention of `iPhone 16`;
   - the owner looking at it: Simulator or Xcode (simulators), Android
     Studio or an emulator window (emulators) frontmost while the keyboard
-    or mouse was used in the last 5 minutes.
+    or mouse was used in the last 5 minutes;
+  - for an emulator, a still-running process that launched it: any
+    ancestor of its qemu process other than the emulator's own launcher,
+    spyder and launchd (a cv job's fixture script, a test, a terminal),
+    whatever pool the job holds and however seldom it calls adb. An
+    emulator spyder started, or an orphan whose launcher has exited
+    (parent chain ends at launchd), is idle by the ordinary rule.
 
   An app running on the device is not use: a headless emulator running a
   game nobody drives or watches is idle. A lab job that neither names the
@@ -2114,7 +2120,9 @@ beside it but no longer decides anything.
 - **Record.** Each halt is logged, published as `vdev.halted` (kind,
   reason, idle time, last use, CPU, `mem_mb`, `rss_mb`, host pressure,
   who started the device from its `emu_boot` record or simulator lease
-  history, and `t3_thread`), and appended to `~/.spyder/idle-halts.jsonl`.
+  history, the `launcher` found for an emulator — "started by spyder" or
+  "no launching process found (orphaned…)", also appended to the reason —
+  and `t3_thread`), and appended to `~/.spyder/idle-halts.jsonl`.
 - **Tell the thread.** When the device was started from a T3 Code
   thread (the `emu_boot` or last `sim_acquire` requester, 🎯T307),
   spyder posts the halt to that thread with `t3 thread send`: what was

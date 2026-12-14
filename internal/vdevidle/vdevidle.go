@@ -8,11 +8,14 @@
 // process started with -avd) and simulator (a launchd_sim process),
 // measures its process tree's CPU and resident memory, and works out when
 // it was last in use. Use is any of: a spyder verb, reservation, lease,
-// boot or app-channel call naming it (the caller supplies those), a cv
-// job in the lab pool whose label names it or whose process tree started
-// it, a live stream session with a connection from inside its process
-// tree, another process whose command line names it (xcodebuild, adb -s,
-// flutter run), and the owner looking at it (Simulator, Xcode, Android
+// boot or app-channel call naming it (the caller supplies those), a live
+// process that launched an emulator (any ancestor of its qemu process
+// that is not the emulator's own launcher, spyder or launchd: a cv
+// job's recipe, a test, a terminal), a cv job in the lab pool whose
+// label names it or whose process tree started it, a live stream
+// session with a connection from inside its process tree, another
+// process whose command line names it (xcodebuild, adb -s, flutter
+// run), and the owner looking at it (Simulator, Xcode, Android
 // Studio or an emulator window frontmost while the keyboard or mouse was
 // touched in the last few minutes). An app running on the device is not
 // use: a headless emulator running a game nobody drives is idle.
@@ -155,8 +158,12 @@ type Halt struct {
 	MemMB     int64     `json:"mem_mb"`
 	Pressure  string    `json:"pressure,omitempty"`
 	StartedBy string    `json:"started_by,omitempty"`
-	Reason    string    `json:"reason"`
-	Error     string    `json:"error,omitempty"`
+	// Launcher is what the watcher found of the process that started
+	// the emulator: spyder, a named live process (which would have
+	// kept it up), or nothing (an orphan). Empty for simulators.
+	Launcher string `json:"launcher,omitempty"`
+	Reason   string `json:"reason"`
+	Error    string `json:"error,omitempty"`
 }
 
 // Keep is a keep-alive on a device.
@@ -217,6 +224,7 @@ type devState struct {
 	status    DeviceStatus
 	serial    string
 	pid       int
+	launcher  string    // Launcher.String of the last tick; "" for simulators
 	failed    time.Time // last failed halt; retried after IdleAfter
 }
 
@@ -402,6 +410,14 @@ func (w *Watcher) Tick(ctx context.Context) {
 				use(at, why)
 			}
 		}
+		st.launcher = ""
+		if d.Kind == KindEmulator {
+			l := findLauncher(procs, d.PID, w.hooks.Self)
+			st.launcher = l.String()
+			if l.Live() {
+				use(now, st.launcher)
+			}
+		}
 		if why, ok := watching[d.Kind]; ok {
 			use(now, why)
 		}
@@ -465,7 +481,11 @@ func (w *Watcher) Tick(ctx context.Context) {
 			h := Halt{
 				At: now, Device: d, IdleFor: ds.IdleFor, LastUse: st.lastUse, LastUseBy: st.lastUseBy,
 				CPU: ds.CPU, RSSMB: ds.RSSMB, MemMB: ds.MemMB,
-				Reason: fmt.Sprintf("idle %s (limit %s) using %.2f cores and %d MB", ds.IdleFor, idleAfter, max(ds.CPU, 0), ds.MemMB),
+				Launcher: st.launcher,
+				Reason:   fmt.Sprintf("idle %s (limit %s) using %.2f cores and %d MB", ds.IdleFor, idleAfter, max(ds.CPU, 0), ds.MemMB),
+			}
+			if st.launcher != "" {
+				h.Reason += "; " + st.launcher
 			}
 			if pressured {
 				h.Pressure = pressureWhy
@@ -777,7 +797,8 @@ func CheckHalt(ctx context.Context, d Device) error {
 		return err
 	}
 	same := false
-	for _, live := range discover(ParsePS(raw)) {
+	procs := ParsePS(raw)
+	for _, live := range discover(procs) {
 		if live.Key() == d.Key() && live.PID == d.PID && live.PID > 1 {
 			same = true
 			break
@@ -785,6 +806,11 @@ func CheckHalt(ctx context.Context, d Device) error {
 	}
 	if !same {
 		return errors.New("virtual device changed before halt")
+	}
+	if d.Kind == KindEmulator {
+		if l := findLauncher(procs, d.PID, w.hooks.Self); l.Live() {
+			return errors.New("virtual device " + l.String())
+		}
 	}
 	if len(DriversOf(raw, d, w.hooks.Self)) > 0 {
 		return errors.New("virtual device has an active driver")
