@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -994,9 +995,41 @@ var installSettings = [][2]string{
 // (Settings.Global.PACKAGE_VERIFIER_INCLUDE_ADB, "Verify apps over USB"
 // in developer options). An install by `pm install` from the shell is
 // such an install. At 0 the package manager skips verification for it,
-// so no verifier dialog can appear, whatever the other Play Protect
-// settings say. Unset ("null") means the platform default, which is 1.
+// so the consent and upload settings never get a verification in which
+// to prompt, unless the ensure_verify_apps user restriction (set by a
+// device policy) forces verification anyway. Unset ("null") means the
+// platform default, which is 1. OEM installers that add their own
+// confirmation (some Samsung and Xiaomi modes) are outside this check.
 const adbVerifySetting = "verifier_verify_adb_installs"
+
+// ensureVerifyRestriction forces verification of adb installs even
+// when adbVerifySetting is 0.
+const ensureVerifyRestriction = "ensure_verify_apps"
+
+// restrictionsInForce returns the restrictions `dumpsys user` lists as
+// in force for any user or globally (each user's "Effective
+// restrictions:" and the "Device policy global restrictions:").
+func restrictionsInForce(dump string) []string {
+	var found []string
+	headerIndent := -1
+	for _, line := range strings.Split(dump, "\n") {
+		trimmed := strings.TrimSpace(line)
+		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+		if headerIndent >= 0 {
+			if trimmed != "" && indent > headerIndent {
+				if trimmed != "none" {
+					found = append(found, trimmed)
+				}
+				continue
+			}
+			headerIndent = -1
+		}
+		if trimmed == "Effective restrictions:" || trimmed == "Device policy global restrictions:" {
+			headerIndent = indent
+		}
+	}
+	return found
+}
 
 // checkSilentADBInstall reads the device's own verification state and
 // returns nil only when an adb install cannot raise a Play Protect
@@ -1014,6 +1047,13 @@ func checkSilentADBInstall(ctx context.Context, id string) error {
 	}
 	v := strings.TrimSpace(string(out))
 	if v == "0" {
+		dump, _, err := adbProbe(ctx, "-s", id, "shell", "dumpsys", "user")
+		if err != nil {
+			return fmt.Errorf("cannot read the user restrictions on %s to tell whether an unattended install would prompt: %w", id, err)
+		}
+		if slices.Contains(restrictionsInForce(string(dump)), ensureVerifyRestriction) {
+			return fmt.Errorf("unattended install on %s refused: a device policy sets the %s restriction, which makes Play Protect verify adb installs (and possibly prompt) although %s=0", id, ensureVerifyRestriction, adbVerifySetting)
+		}
 		return nil
 	}
 	if v == "" {

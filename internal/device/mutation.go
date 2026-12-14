@@ -429,7 +429,7 @@ func allowedProbe(a []string) bool {
 	case "getprop":
 		return len(a) == 3 && (last == "ro.build.version.release" || last == "ro.build.id")
 	case "dumpsys":
-		return len(a) == 4 && a[2] == "package" && validPackageName(last)
+		return (len(a) == 4 && a[2] == "package" && validPackageName(last)) || (len(a) == 3 && a[2] == "user")
 	case "pidof":
 		return len(a) == 3 && validPackageName(last)
 	case "cmd":

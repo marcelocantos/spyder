@@ -100,6 +100,7 @@ func TestUnattendedInstallChecksPrerequisitesWithoutWriting(t *testing.T) {
 	for _, tc := range []struct {
 		name                    string
 		verify, consent, upload string
+		restrictions            string
 		wantRefusal             string
 	}{
 		{name: "spyder-prepared", verify: "0", consent: "-1", upload: "0"},
@@ -107,6 +108,8 @@ func TestUnattendedInstallChecksPrerequisitesWithoutWriting(t *testing.T) {
 		{name: "verify-off-others-unset", verify: "0", consent: "null", upload: "null"},
 		{name: "verify-on", verify: "1", consent: "-1", upload: "0", wantRefusal: "verifier_verify_adb_installs=1"},
 		{name: "verify-unset", verify: "null", consent: "-1", upload: "0", wantRefusal: "verifier_verify_adb_installs=null"},
+		{name: "verify-off-policy-forces", verify: "0", consent: "-1", upload: "0", restrictions: "ensure_verify_apps", wantRefusal: "ensure_verify_apps restriction"},
+		{name: "verify-off-other-restriction", verify: "0", consent: "-1", upload: "0", restrictions: "no_sms"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reads, writes, guards := 0, 0, 0
@@ -122,6 +125,14 @@ func TestUnattendedInstallChecksPrerequisitesWithoutWriting(t *testing.T) {
 						return []byte(tc.upload + "\n"), nil, nil
 					}
 					t.Fatalf("unexpected setting read %v", a)
+				}
+				if strings.Join(a[2:], " ") == "shell dumpsys user" {
+					reads++
+					r := "none"
+					if tc.restrictions != "" {
+						r = tc.restrictions
+					}
+					return []byte("Users:\n  UserInfo{0:Owner:4c13}\n    Restrictions:\n      none\n    Effective restrictions:\n      " + r + "\n    UserProperties:\n        x=0\nDevice properties:\n  Device policy global restrictions:\n    none\n  Guest restrictions:\n    ensure_verify_apps\n"), nil, nil
 				}
 				// The build is staged, installed from the staging file, and
 				// the staging file removed again.
@@ -143,7 +154,7 @@ func TestUnattendedInstallChecksPrerequisitesWithoutWriting(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tc.wantRefusal) || writes != 0 || guards != 0 {
 					t.Fatalf("want refusal naming %q: %v writes=%d guards=%d", tc.wantRefusal, err, writes, guards)
 				}
-			} else if err != nil || reads != 1 || writes != 2 || guards != 2 {
+			} else if err != nil || reads != 2 || writes != 2 || guards != 2 {
 				t.Fatalf("silent-install device: %v reads=%d writes=%d guards=%d", err, reads, writes, guards)
 			}
 		})

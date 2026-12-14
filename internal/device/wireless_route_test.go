@@ -44,6 +44,7 @@ func newWirelessLab(t *testing.T) *wirelessLab {
 	l.write("sha256sum", "#!/bin/sh\nshasum -a 256 \"$@\"\n", 0o700)
 	l.write("getprop", "#!/bin/sh\ncase \"$1\" in ro.serialno) echo \"$DEV\";; sys.boot_completed) echo 1;; esac\n", 0o700)
 	l.write("settings", "#!/bin/sh\ncase \"$3\" in verifier_verify_adb_installs) echo 0;; package_verifier_user_consent) echo -1;; upload_apk_enable) echo 0;; esac\n", 0o700)
+	l.write("dumpsys", "#!/bin/sh\n[ \"$1\" = user ] && printf 'Users:\\n  UserInfo{0:Owner:4c13}\\n    Effective restrictions:\\n      none\\n'\n", 0o700)
 	l.write("pm", "#!/bin/sh\necho \"pm $*\" >> \"$LAB/dev/$DEV/pm.log\"\necho Success\n", 0o700)
 	l.write("am", "#!/bin/sh\necho \"am $*\" >> \"$LAB/dev/$DEV/am.log\"\n", 0o700)
 	l.write("adb", `#!/bin/sh

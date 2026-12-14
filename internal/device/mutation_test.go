@@ -237,6 +237,9 @@ func TestSubmissionBoundaries(t *testing.T) {
 				}
 			}
 		}
+		if strings.Join(args[2:], " ") == "shell dumpsys user" {
+			return []byte("    Effective restrictions:\n      none\n"), nil, nil
+		}
 		t.Fatal("refused command reached adb")
 		return nil, nil, nil
 	})
