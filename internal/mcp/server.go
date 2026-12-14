@@ -75,6 +75,7 @@ type Handler struct {
 	pending       *pending.Manager  // attached by daemon Build; RunPending owns its lifecycle (🎯T313)
 	standing      *standing.Manager // standing orders (🎯T315); RunStanding owns its lifecycle
 	ledger        *buildLedger      // durable record of installed builds (🎯T315); nil-safe
+	apkMemo       apkMemo           // what hashing an installed APK found (🎯T326)
 	// snapshotDir holds the private copies unattended installs send (🎯T315).
 	snapshotDir  string
 	snapshotOnce sync.Once

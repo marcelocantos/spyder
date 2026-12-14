@@ -5,11 +5,7 @@ package mcp
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
-	"io"
-	"os"
 	"strings"
 
 	"github.com/marcelocantos/spyder/internal/device"
@@ -86,48 +82,68 @@ func installedIOS(ctx context.Context, prober device.AppVersionProber, id, bundl
 // matchStanding is asked only when Android reports the candidate version.
 // An APK hash cannot vouch for expansion files. Never let an old reading
 // displace an install made while either digest was being computed.
-func (h *Handler) matchStanding(ctx context.Context, d standing.DeviceRef, b standing.Build, observed *standing.Installed) (func() error, error) {
+//
+// Hashing the APK on the phone and the build on the host is expensive, so
+// each answer is remembered (apkMemo) for as long as neither side has
+// changed: the device's package update time and version, and the build's
+// fingerprint. A failed attempt is not repeated until a backoff ends. With
+// no commit and no error, unproven says why the app cannot be shown to be
+// this build.
+func (h *Handler) matchStanding(ctx context.Context, d standing.DeviceRef, b standing.Build, observed *standing.Installed) (func() error, string, error) {
 	if strings.Contains(b.Fingerprint, obbMark) {
-		return nil, nil
+		return nil, "the build has expansion (OBB) files, which an APK hash cannot vouch for", nil
+	}
+	key := apkKey{device: d.ID, bundle: b.BundleID, version: observed.VersionCode, updated: observed.UpdatedAt.UnixNano(), fingerprint: b.Fingerprint}
+	v, ok := h.apkMemo.get(key)
+	if !ok {
+		v = h.verifyAPK(ctx, d, b, observed)
+		if ctx.Err() != nil {
+			// Shutting down or cancelled says nothing about the device.
+			return nil, "", ctx.Err()
+		}
+		h.apkMemo.put(key, v)
+	}
+	if v.err != nil {
+		return nil, "", v.err
+	}
+	*observed = v.installed
+	if !v.matched {
+		return nil, v.unproven, nil
 	}
 	before, _ := h.ledger.last(d.ID, b.BundleID)
-	ctx, cancel := context.WithTimeout(ctx, standingProbeTimeout)
-	defer cancel()
-	st, err := device.AndroidAPKState(ctx, d.ID, b.BundleID)
-	if err != nil {
-		return nil, err
-	}
-	if !st.Present || st.VersionCode != observed.VersionCode || !st.UpdatedAt.Equal(observed.UpdatedAt) {
-		return nil, errors.New("the installed app changed during verification")
-	}
-	*observed = installedPackage(st)
-	if st.APKSHA256 == "" {
-		return nil, errors.New("cannot verify a split or unreadable APK")
-	}
-	file, err := os.Open(b.Path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	sum := sha256.New()
-	if _, err = io.Copy(sum, file); err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	after, err := identifyBuild(b.Path, nil)
-	if err != nil || after.Fingerprint != b.Fingerprint {
-		return nil, errBuildMoving
-	}
-	if hex.EncodeToString(sum.Sum(nil)) != st.APKSHA256 {
-		return nil, nil
-	}
-	entry := ledgerEntry{Device: d.ID, BundleID: b.BundleID, Path: b.Path, BuiltAt: b.BuiltAt, Fingerprint: b.Fingerprint, InstalledAt: observed.UpdatedAt, VerifiedSHA256: st.APKSHA256}
+	entry := ledgerEntry{Device: d.ID, BundleID: b.BundleID, Path: b.Path, BuiltAt: b.BuiltAt, Fingerprint: b.Fingerprint, InstalledAt: v.installed.UpdatedAt, VerifiedSHA256: v.installed.APKSHA256}
 	return func() error {
 		if h.ledger == nil {
 			return errors.New("no build ledger to record the verified APK")
 		}
 		return h.ledger.reconcile(before, entry)
-	}, nil
+	}, "", nil
+}
+
+// verifyAPK makes the trip to the device and reads the build.
+func (h *Handler) verifyAPK(ctx context.Context, d standing.DeviceRef, b standing.Build, observed *standing.Installed) apkVerdict {
+	ctx, cancel := context.WithTimeout(ctx, standingProbeTimeout)
+	defer cancel()
+	st, err := device.AndroidAPKState(ctx, d.ID, b.BundleID)
+	if err != nil {
+		return apkVerdict{err: err}
+	}
+	if !st.Present || st.VersionCode != observed.VersionCode || !st.UpdatedAt.Equal(observed.UpdatedAt) {
+		return apkVerdict{err: errors.New("the installed app changed during verification")}
+	}
+	got := installedPackage(st)
+	if st.APKSHA256 == "" {
+		return apkVerdict{installed: got, unproven: "the installed app is a split install or its APK cannot be read, so it cannot be hashed", retryAfter: apkUnreadableRetry}
+	}
+	sum, err := h.apkMemo.hostDigest(ctx, b)
+	if err != nil {
+		return apkVerdict{err: err}
+	}
+	if err := ctx.Err(); err != nil {
+		return apkVerdict{err: err}
+	}
+	if sum != st.APKSHA256 {
+		return apkVerdict{installed: got, unproven: "the installed APK differs from this build's"}
+	}
+	return apkVerdict{installed: got, matched: true}
 }

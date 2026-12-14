@@ -263,7 +263,7 @@ func transientDeviceError(err error) bool {
 func (h *Handler) reportStanding(ctx context.Context, r standing.Report) error {
 	var errs []error
 	if r.State == standing.ReportStarved {
-		h.publishNotification(notify.Event{Event: "order.starved", DeviceID: r.Device.ID, Data: map[string]string{"order": r.Order.ID, "bundle_id": r.Order.BundleID, "reason": r.Error, "deferred_since": r.DeferredSince.Format(time.RFC3339)}})
+		h.publishNotification(notify.Event{Event: "order.starved", DeviceID: r.Device.ID, Data: map[string]string{"order": r.Order.ID, "bundle_id": r.Order.BundleID, "reason": r.Error, "deferred_since": r.DeferredSince.Format(time.RFC3339), "holding": r.Holding}})
 	}
 	if r.Order.T3Thread != "" {
 		if err := t3ThreadSend(r.Order.T3Thread, standingMessage(r)); err != nil {
@@ -282,6 +282,10 @@ func standingMessage(r standing.Report) string {
 	what := r.Order.Name
 	if what == "" {
 		what = r.Order.BundleID
+	}
+	if r.State == standing.ReportStarved && r.Holding == standing.StateBlocked {
+		return fmt.Sprintf("spyder: standing order %s has been blocked on %s for %s (since %s) and will not update it by itself (%s): %s",
+			r.Order.ID, r.Device.Alias, time.Since(r.DeferredSince).Round(time.Second), r.DeferredSince.Format("15:04"), what, r.Error)
 	}
 	if r.State == standing.ReportStarved {
 		return fmt.Sprintf("spyder: standing order %s has held %s on %s (%s) back since %s (%s): %s\nSpyder never installs over an app that is recording or playing, or over a lease, by itself. If that session is stuck, end it (close the app, release the lease) and the install follows at the next check.",

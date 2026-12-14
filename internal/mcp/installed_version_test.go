@@ -80,18 +80,22 @@ func TestStandingVerifiesAPKBeforeRecording(t *testing.T) {
 		return []byte("pm=ok\npackage:" + appName + "\nPackage [" + appName + "]\nversionCode=7\nversionName=seven\nprobe=done\napk=" + answer + "  -\n"), nil, nil
 	})()
 	st := standing.Installed{Present: true, VersionCode: "7"}
+	// Each reading is a fresh question: the memo answers a repeat.
 	for _, answer = range []string{"", strings.Repeat("0", 64), "invalid"} {
-		if commit, err := h.matchStanding(t.Context(), d, b, &st); commit != nil || (err == nil) != (answer == strings.Repeat("0", 64)) {
-			t.Fatalf("unexpected result for %q: %v", answer, err)
+		h.apkMemo = apkMemo{}
+		commit, why, err := h.matchStanding(t.Context(), d, b, &st)
+		if commit != nil || err != nil || why == "" {
+			t.Fatalf("unexpected result for %q: %v %q", answer, err, why)
 		}
 	}
 	answer = digest
+	h.apkMemo = apkMemo{}
 	obb := b
 	obb.Fingerprint += obbMark + "main"
-	if commit, err := h.matchStanding(t.Context(), d, obb, &st); err != nil || commit != nil {
+	if commit, why, err := h.matchStanding(t.Context(), d, obb, &st); err != nil || commit != nil || why == "" {
 		t.Fatal("APK alone confirmed OBB")
 	}
-	commit, err := h.matchStanding(t.Context(), d, b, &st)
+	commit, _, err := h.matchStanding(t.Context(), d, b, &st)
 	if err != nil || commit == nil {
 		t.Fatal("no proof", err)
 	}
@@ -101,7 +105,7 @@ func TestStandingVerifiesAPKBeforeRecording(t *testing.T) {
 	if commit() == nil {
 		t.Fatal("overwrote concurrent install")
 	}
-	commit, err = h.matchStanding(t.Context(), d, b, &st)
+	commit, _, err = h.matchStanding(t.Context(), d, b, &st)
 	if err != nil || commit == nil {
 		t.Fatal("no new proof", err)
 	}

@@ -39,7 +39,8 @@ import (
 
 const (
 	// DefaultInterval is how often a usable device is re-checked for a
-	// newer build. Checks probe the device even during retry backoff.
+	// newer build. A check asks the device what it holds, but never
+	// while a failed install of the same build is held (checkOrder).
 	DefaultInterval = 30 * time.Second
 	maxOrders       = 64
 	maxOutputBytes  = 2000
@@ -292,8 +293,11 @@ type Report struct {
 	Output     string
 	Error      string
 	WebhookURL string
-	// DeferredSince is, for ReportStarved, when the deferrals began.
+	// DeferredSince is, for ReportStarved, when the run began, and
+	// Holding the state (StateDeferred or StateBlocked) that kept the
+	// order back for it.
 	DeferredSince time.Time
+	Holding       string
 }
 
 // Args wires a Manager to the daemon.
@@ -315,8 +319,12 @@ type Args struct {
 	// Probe asks the device what it holds of the app.
 	Probe func(ctx context.Context, d DeviceRef, bundleID string) (Installed, error)
 	// Match checks an equal-version Android build by content. Only an
-	// exact match returns a commit, run while removal is excluded.
-	Match func(context.Context, DeviceRef, Build, *Installed) (commit func() error, err error)
+	// exact match returns a commit, run while removal is excluded. With
+	// no commit and no error, unproven says why the device's app cannot
+	// be shown to be this build (an expansion-file build, a split APK,
+	// different bytes); the answer is the implementer's to remember, so
+	// it is not asked of the device again until something changes.
+	Match func(context.Context, DeviceRef, Build, *Installed) (commit func() error, unproven string, err error)
 	// Last returns what spyder last installed of the app on the device.
 	Last func(d DeviceRef, bundleID string) (Ledger, bool)
 	// Busy returns a reason when something else is about to install the
@@ -811,6 +819,21 @@ func (m *Manager) checkDevice(ctx context.Context, d DeviceRef, epoch int) {
 	}
 }
 
+// sameVersionBlock is what an order says when the device holds the same
+// version as the build, spyder cannot show it is this build, and nothing
+// says the build is newer. It never waits in silence: it names what the
+// owner can do, and reportStarving tells the order's thread if it lasts.
+func sameVersionBlock(b Build, inst Installed, unproven, decided string) string {
+	msg := "the device holds version " + quoteVersion(inst.VersionCode) + ", the same as this build, but spyder cannot show it is this build"
+	if unproven != "" {
+		msg += " (" + unproven + ")"
+	}
+	if decided != "" {
+		msg += "; " + decided
+	}
+	return msg + ". Owner action: give the build a higher versionCode, or put it on the device yourself with install_app (spyder then records it). Spyder installs nothing over an app it cannot prove is not newer"
+}
+
 // Decide says whether the device needs the build. It never installs
 // over an app it cannot prove is not newer, and there is no exception:
 //
@@ -949,7 +972,7 @@ func (m *Manager) assess(ctx context.Context, o Order, d DeviceRef, build Build)
 		_, failed := m.records[o.ID].Failures[d.ID]
 		m.mu.Unlock()
 		if failed || !recorded || inst.UpdatedAt.After(lp.InstalledAt) || (lp.VerifiedSHA256 != "" && !inst.UpdatedAt.Equal(lp.InstalledAt)) {
-			commit, err := m.args.Match(ctx, d, build, &inst)
+			commit, unproven, err := m.args.Match(ctx, d, build, &inst)
 			if err != nil {
 				return "", fmt.Errorf("verify installed APK: %w", err)
 			}
@@ -965,7 +988,7 @@ func (m *Manager) assess(ctx context.Context, o Order, d DeviceRef, build Build)
 				return "", &Skip{State: StateUpToDate, Reason: "the installed APK matches this build by SHA-256", Confirmed: true, Observed: &inst}
 			}
 			if !install {
-				return "", &Skip{State: StateBlocked, Reason: "the installed version is the same but the APK is unverified or different; no newer build is established", Observed: &inst}
+				return "", &Skip{State: StateBlocked, Reason: sameVersionBlock(build, inst, unproven, why), Observed: &inst}
 			}
 		} else if lp.VerifiedSHA256 != "" {
 			why = "the install record was verified by APK SHA-256"
@@ -1080,7 +1103,7 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 				m.mu.Unlock()
 			}
 			m.setStatus(o.ID, d, Status{State: skip.State, Detail: skip.Reason, Build: build.Path, Observed: skip.Observed})
-			if skip.State == StateDeferred {
+			if skip.State == StateDeferred || skip.State == StateBlocked {
 				m.reportStarving(ctx, o, d, build, skip.Reason)
 			}
 		default:
@@ -1088,15 +1111,19 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 		}
 		return true
 	}
-	why, err := m.assess(ctx, o, d, build)
-	// Backoff holds the install, not observation. Only independent
-	// evidence can retire a failure before its next retry.
-	if ctx.Err() != nil {
+	if holdInstall {
+		// Held until reconnect or the safety ceiling. The order shows what
+		// failed for as long as that holds, even if something in between
+		// (a build directory that could not be read for a moment) put
+		// another status there. A held order makes no trip to the device:
+		// not for the package, not for a hash. Whatever the device holds
+		// is looked at when the hold ends, and an install is confirmed
+		// against the device again before it replaces anything.
+		m.showFailure(o.ID, d, f.Status)
 		return
 	}
-	var skip *Skip
-	if holdInstall && (!errors.As(err, &skip) || !skip.Confirmed) {
-		m.showFailure(o.ID, d, f.Status)
+	why, err := m.assess(ctx, o, d, build)
+	if ctx.Err() != nil {
 		return
 	}
 	if err != nil {
@@ -1168,9 +1195,10 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 	}
 }
 
-// reportStarving reports, once per run of deferrals, an order that has
-// been deferred on the device for StarveAfter, with what holds it back.
-// It installs nothing: what it reports is for the owner to judge.
+// reportStarving reports, once per run of one state, an order that has
+// been deferred or blocked on the device for StarveAfter, with what holds
+// it back. A blocked order's reason names what the owner can do. It
+// installs nothing: what it reports is for the owner to judge.
 func (m *Manager) reportStarving(ctx context.Context, o Order, d DeviceRef, build Build, reason string) {
 	m.mu.Lock()
 	r, ok := m.records[o.ID]
@@ -1179,7 +1207,7 @@ func (m *Manager) reportStarving(ctx context.Context, o Order, d DeviceRef, buil
 		return
 	}
 	st := r.Status[d.Alias]
-	if st.State != StateDeferred || st.DeferredSince == nil || st.StarveReported || time.Since(*st.DeferredSince) < m.args.StarveAfter {
+	if (st.State != StateDeferred && st.State != StateBlocked) || st.DeferredSince == nil || st.StarveReported || time.Since(*st.DeferredSince) < m.args.StarveAfter {
 		m.mu.Unlock()
 		return
 	}
@@ -1190,7 +1218,7 @@ func (m *Manager) reportStarving(ctx context.Context, o Order, d DeviceRef, buil
 	m.persistLocked()
 	m.mu.Unlock()
 	slog.Warn("standing order: deferred for a long time", "order", o.ID, "device", d.Alias, "since", since, "reason", reason)
-	m.deliver(ctx, o.ID, d, Report{Order: o, Device: d, Build: build, State: ReportStarved, Error: truncate(reason), DeferredSince: since})
+	m.deliver(ctx, o.ID, d, Report{Order: o, Device: d, Build: build, State: ReportStarved, Holding: st.State, Error: truncate(reason), DeferredSince: since})
 }
 
 // deliver reports an outcome with retries and records whether it got there.
@@ -1279,10 +1307,11 @@ func (m *Manager) setStatus(id string, d DeviceRef, st Status) {
 	if st.State != StateFailed && st.State != StateInstalled && !(old.State == StateFailed && st.State == StateUpToDate) {
 		st.Reported, st.ReportError = old.Reported, old.ReportError
 	}
-	// A run of deferrals keeps the time it began; anything else ends it.
-	if st.State == StateDeferred {
+	// A run of deferrals, or of a block, keeps the time it began;
+	// anything else ends it.
+	if st.State == StateDeferred || st.State == StateBlocked {
 		st.DeferredSince, st.StarveReported = old.DeferredSince, old.StarveReported
-		if old.State != StateDeferred || st.DeferredSince == nil {
+		if old.State != st.State || st.DeferredSince == nil {
 			now := time.Now()
 			st.DeferredSince, st.StarveReported = &now, false
 		}

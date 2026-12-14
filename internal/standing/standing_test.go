@@ -1420,37 +1420,25 @@ func TestWaitingDeviceSaysWhyWiFiCannotBeUsed(t *testing.T) {
 	eventually(t, "install once connected", func() bool { return w.count() == 1 })
 }
 
-func TestFailureHoldAllowsProofButNeverAnInstall(t *testing.T) {
-	for _, kind := range []string{"unknown", "exact", "newer", "removed", "cancelled", "save failed"} {
+// A held failure is the order's whole answer for the build: it makes no
+// trip to the device, for the package or for a hash, however often it is
+// checked. When the hold ends, the device is asked and outside evidence
+// retires the failure without an install.
+func TestFailureHoldMakesNoTripToTheDevice(t *testing.T) {
+	for _, kind := range []string{"exact", "newer", "unproven"} {
 		t.Run(kind, func(t *testing.T) {
 			w := newWorld()
 			w.failNext = true
 			args := w.args(filepath.Join(t.TempDir(), "orders.json"))
-			commits := 0
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			var m *Manager
-			args.Match = func(_ context.Context, d DeviceRef, b Build, st *Installed) (func() error, error) {
-				switch kind {
-				case "unknown":
-					return nil, nil
-				case "removed":
-					if _, err := m.Remove(m.List()[0].ID); err != nil {
-						t.Fatal(err)
-					}
-				case "cancelled":
-					cancel()
+			matches := 0
+			args.Match = func(_ context.Context, d DeviceRef, b Build, st *Installed) (func() error, string, error) {
+				matches++
+				if kind != "exact" {
+					return nil, "different bytes", nil
 				}
-				return func() error {
-					if kind == "save failed" {
-						return errors.New("disk full")
-					}
-					commits++
-					return nil
-				}, nil
+				return func() error { return nil }, "", nil
 			}
-			var err error
-			m, err = Open(args)
+			m, err := Open(args)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1458,7 +1446,7 @@ func TestFailureHoldAllowsProofButNeverAnInstall(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			m.checkOrder(ctx, o, fold, 1)
+			m.checkOrder(t.Context(), o, fold, 1)
 			if m.List()[0].Status[fold.Alias].State != StateFailed {
 				t.Fatal("expected install failure")
 			}
@@ -1467,29 +1455,37 @@ func TestFailureHoldAllowsProofButNeverAnInstall(t *testing.T) {
 				version = "2"
 			}
 			w.installed[fold.ID] = Installed{Present: true, VersionCode: version, UpdatedAt: t0.Add(time.Minute)}
-			w.sounding = "dictation"
-			m.checkOrder(ctx, o, fold, 1)
-			if len(w.reports) != 1 || len(w.installs) != 0 || (commits == 1) != (kind == "exact") {
-				t.Fatalf("reports=%v installs=%v commits=%d", w.reports, w.installs, commits)
+			probes := w.probes[fold.ID]
+			matches = 0
+			for range 5 {
+				m.checkOrder(t.Context(), o, fold, 1)
 			}
-			reopened, err := Open(args)
-			if err != nil {
-				t.Fatal(err)
+			if w.probes[fold.ID] != probes || matches != 0 || len(w.installs) != 0 {
+				t.Fatalf("held order went to the device: probes %d->%d matches=%d installs=%v", probes, w.probes[fold.ID], matches, w.installs)
 			}
-			if kind == "removed" {
-				if len(reopened.List()) != 0 {
-					t.Fatal("removed order came back")
+			if st := m.List()[0].Status[fold.Alias]; st.State != StateFailed {
+				t.Fatalf("the held failure was replaced: %+v", st)
+			}
+			// The hold ends with the connection (a new epoch) and the gap.
+			defer func(g time.Duration) { retryGap = g }(retryGap)
+			retryGap = 0
+			m.checkOrder(t.Context(), o, fold, 2)
+			if w.probes[fold.ID] != probes+1 || len(w.installs) != 0 {
+				t.Fatalf("after the hold: probes %d->%d installs=%v", probes, w.probes[fold.ID], w.installs)
+			}
+			_, failed := m.records[o.ID].Failures[fold.ID]
+			st := m.List()[0].Status[fold.Alias]
+			switch kind {
+			case "unproven":
+				// Nothing proved the failure over, so it stays on show (a
+				// block never replaces it) and nothing is installed.
+				if st.State != StateFailed || !failed {
+					t.Fatalf("unproven: %+v failed=%v", st, failed)
 				}
-				return
-			}
-			st := reopened.List()[0].Status[fold.Alias]
-			_, failed := reopened.records[o.ID].Failures[fold.ID]
-			if kind == "exact" || kind == "newer" {
-				if failed || st.State != StateUpToDate || st.Installs != 0 || st.InstalledAt != nil || st.Observed == nil || st.Observed.VersionCode != version {
-					t.Fatalf("still failed=%v status=%+v", failed, st)
+			default:
+				if failed || st.State != StateUpToDate || st.Installs != 0 {
+					t.Fatalf("%s: failed=%v status=%+v", kind, failed, st)
 				}
-			} else if !failed || st.State != StateFailed {
-				t.Fatalf("unproved recovery: %+v", st)
 			}
 		})
 	}
