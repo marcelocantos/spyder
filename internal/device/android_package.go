@@ -77,7 +77,7 @@ func androidPackageState(ctx context.Context, id, bundleID string, digest bool) 
 func androidPackageScript(bundleID string) string {
 	return `echo "tz=$(date +%z)"; ` +
 		`if list=$(pm list packages ` + bundleID + ` 2>/dev/null); then echo "pm=ok"; echo "$list"; else echo "pm=fail"; fi; ` +
-		`echo "path=$(pm path ` + bundleID + ` 2>/dev/null | tr '\n' ' ')"; ` +
+		`echo "path=$(pm path ` + bundleID + ` 2>/dev/null)"; ` +
 		`dumpsys package ` + bundleID + ` | grep -E "^ *(Package \[|versionCode=|versionName=|lastUpdateTime=)"; ` +
 		`echo "probe=done"`
 }
