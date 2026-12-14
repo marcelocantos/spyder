@@ -45,6 +45,7 @@ type ledgerEntry struct {
 	BuiltAt        time.Time `json:"built_at"`
 	InstalledAt    time.Time `json:"installed_at,omitzero"`
 	VerifiedSHA256 string    `json:"verified_sha256,omitempty"` // APK observed independently on the device
+	VerifiedPath   string    `json:"verified_path,omitempty"`   // where the device kept that APK
 	// Incomplete marks an install whose app went on but whose expansion
 	// files did not: the device holds the app, and the build still has to
 	// be installed again.

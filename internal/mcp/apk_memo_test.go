@@ -6,8 +6,11 @@ package mcp
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +25,9 @@ import (
 
 const memoDevice = "R5CR112X76K"
 
+// memoPath is what memoPhone reports as the install path by default.
+var memoPath = "package:/data/app/~~first/" + appName + "-first/base.apk"
+
 // memoPhone is an adb stub for a phone that holds appName at version 7,
 // installed at memoUpdated. digest is what hashing its APK says: a hex
 // string, "" for an APK it cannot read (a split install), or fail for a
@@ -33,6 +39,8 @@ type memoPhone struct {
 	probes  atomic.Int32 // package questions
 	hashes  atomic.Int32 // the dear ones: they hash the APK on the phone
 	updated string
+	path    string // the install's directory; "" means a default one
+	noPath  bool   // an adb that prints no path at all
 }
 
 func (p *memoPhone) install(t *testing.T) {
@@ -49,7 +57,15 @@ func (p *memoPhone) install(t *testing.T) {
 		if p.fail {
 			return nil, []byte("offline"), errors.New("offline")
 		}
-		out := "tz=+0000\npm=ok\npackage:" + appName + "\nPackage [" + appName + "]\nversionCode=7\nversionName=seven\nlastUpdateTime=" + p.updated + "\nprobe=done\n"
+		path := p.path
+		if path == "" {
+			path = "package:/data/app/~~first/" + appName + "-first/base.apk"
+		}
+		pathLine := "path=" + path + "\n"
+		if p.noPath {
+			pathLine = ""
+		}
+		out := "tz=+0000\npm=ok\npackage:" + appName + "\n" + pathLine + "Package [" + appName + "]\nversionCode=7\nversionName=seven\nlastUpdateTime=" + p.updated + "\nprobe=done\n"
 		if hash {
 			out += "apk=" + p.digest + "  -\n"
 		}
@@ -94,7 +110,7 @@ func TestMatchStandingHashesAnUncertifiableAppOnce(t *testing.T) {
 			b, _ := memoBuild(t)
 			d := standing.DeviceRef{Platform: "android", ID: memoDevice}
 			for i := range 5 {
-				st := standing.Installed{Present: true, VersionCode: "7", UpdatedAt: time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)}
+				st := standing.Installed{Present: true, VersionCode: "7", APKPath: memoPath, UpdatedAt: time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)}
 				commit, why, err := h.matchStanding(t.Context(), d, b, &st)
 				if err != nil || commit != nil || !strings.Contains(why, tc.unproven) {
 					t.Fatalf("check %d: commit=%v why=%q err=%v", i, commit != nil, why, err)
@@ -104,7 +120,7 @@ func TestMatchStandingHashesAnUncertifiableAppOnce(t *testing.T) {
 				t.Fatalf("the phone hashed its APK %d times in 5 checks, want 1", got)
 			}
 			// A reinstall moves the package's update time: ask again.
-			st := standing.Installed{Present: true, VersionCode: "7", UpdatedAt: time.Date(2026, 12, 14, 2, 0, 0, 0, time.UTC)}
+			st := standing.Installed{Present: true, VersionCode: "7", APKPath: memoPath, UpdatedAt: time.Date(2026, 12, 14, 2, 0, 0, 0, time.UTC)}
 			p.set(func() { p.updated = "2026-12-14 02:00:00" })
 			if _, _, err := h.matchStanding(t.Context(), d, b, &st); err != nil || p.hashes.Load() != 2 {
 				t.Fatalf("reinstall not noticed: hashes=%d err=%v", p.hashes.Load(), err)
@@ -131,7 +147,7 @@ func TestMatchStandingUnreadableAPKIsAskedAgainAfterAWhile(t *testing.T) {
 	b, _ := memoBuild(t)
 	d := standing.DeviceRef{Platform: "android", ID: memoDevice}
 	ask := func() {
-		st := standing.Installed{Present: true, VersionCode: "7", UpdatedAt: time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)}
+		st := standing.Installed{Present: true, VersionCode: "7", APKPath: memoPath, UpdatedAt: time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)}
 		if _, _, err := h.matchStanding(t.Context(), d, b, &st); err != nil {
 			t.Fatal(err)
 		}
@@ -158,7 +174,7 @@ func TestMatchStandingBacksOffAFailingDevice(t *testing.T) {
 	b, _ := memoBuild(t)
 	d := standing.DeviceRef{Platform: "android", ID: memoDevice}
 	ask := func() error {
-		st := standing.Installed{Present: true, VersionCode: "7", UpdatedAt: time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)}
+		st := standing.Installed{Present: true, VersionCode: "7", APKPath: memoPath, UpdatedAt: time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)}
 		_, _, err := h.matchStanding(t.Context(), d, b, &st)
 		return err
 	}
@@ -186,7 +202,7 @@ func TestMatchStandingIsNotRememberedAcrossACancelledContext(t *testing.T) {
 	p.install(t)
 	b, _ := memoBuild(t)
 	d := standing.DeviceRef{Platform: "android", ID: memoDevice}
-	st := standing.Installed{Present: true, VersionCode: "7", UpdatedAt: time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)}
+	st := standing.Installed{Present: true, VersionCode: "7", APKPath: memoPath, UpdatedAt: time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, _, err := h.matchStanding(ctx, d, b, &st); !errors.Is(err, context.Canceled) {
@@ -348,5 +364,133 @@ func TestStandingMatchingAPKIsRecordedOnceAndNotHashedAgain(t *testing.T) {
 	got, ok := openBuildLedger(ledgerPath).last(memoDevice, appName)
 	if !ok || got.VerifiedSHA256 != digest || got.Fingerprint != b.Fingerprint {
 		t.Fatalf("ledger: %+v", got)
+	}
+}
+
+// lastUpdateTime has one-second resolution. An app replaced within the
+// second the last answer was read in keeps its key's time, but Android
+// gives every install a directory of its own, and that is in the key.
+func TestMatchStandingNoticesAReplacementWithinTheSameSecond(t *testing.T) {
+	h := newTestHandler(t)
+	b, digest := memoBuild(t)
+	d := standing.DeviceRef{Platform: "android", ID: memoDevice}
+	updated := time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)
+	second := "package:/data/app/~~second/" + appName + "-second/base.apk"
+	ask := func(path string) (bool, string) {
+		st := standing.Installed{Present: true, VersionCode: "7", UpdatedAt: updated, APKPath: path}
+		commit, why, err := h.matchStanding(t.Context(), d, b, &st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return commit != nil, why
+	}
+	// A other than the build is read first, then B (the build) replaces it
+	// in the same second: B must be recognised, not hidden by A's verdict.
+	p := &memoPhone{digest: strings.Repeat("0", 64), updated: "2026-12-14 01:00:00"}
+	p.install(t)
+	if ok, _ := ask(memoPath); ok {
+		t.Fatal("different bytes certified")
+	}
+	p.set(func() { p.digest, p.path = digest, second })
+	if ok, why := ask(second); !ok {
+		t.Fatalf("the replacement (same second, new install path) was not recognised: %q", why)
+	}
+	// And the other way: a proof of A must not vouch for B.
+	h = newTestHandler(t)
+	p.set(func() { p.digest, p.path = digest, "" })
+	if ok, _ := ask(memoPath); !ok {
+		t.Fatal("matching APK not recognised")
+	}
+	p.set(func() { p.digest, p.path = strings.Repeat("0", 64), second })
+	if ok, _ := ask(second); ok {
+		t.Fatal("A's proof vouched for B")
+	}
+}
+
+// A device that gives no install path or no install time cannot tell one
+// install from another, so what it said stands only briefly.
+func TestMatchStandingWithoutAnInstallIdentityDoesNotRememberLong(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		noPath  bool
+		updated string
+	}{{"no path", true, "2026-12-14 01:00:00"}, {"no install time", false, ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHandler(t)
+			now := time.Now()
+			h.apkMemo.now = func() time.Time { return now }
+			p := &memoPhone{digest: strings.Repeat("0", 64), updated: tc.updated, noPath: tc.noPath}
+			p.install(t)
+			b, _ := memoBuild(t)
+			d := standing.DeviceRef{Platform: "android", ID: memoDevice}
+			ask := func() {
+				st := standing.Installed{Present: true, VersionCode: "7"}
+				if !tc.noPath {
+					st.APKPath = memoPath
+				}
+				if tc.updated != "" {
+					st.UpdatedAt = time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)
+				}
+				if _, _, err := h.matchStanding(t.Context(), d, b, &st); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ask()
+			ask()
+			if p.hashes.Load() != 1 {
+				t.Fatalf("asked %d times in a row", p.hashes.Load())
+			}
+			now = now.Add(apkShortRetry + time.Second)
+			ask()
+			if p.hashes.Load() != 2 {
+				t.Fatalf("an unidentified install stood too long: %d", p.hashes.Load())
+			}
+		})
+	}
+}
+
+// Different bytes on the phone do not stop a build that is newer than the
+// phone's install from going on: the same version is not a block when the
+// build is the later one.
+func TestStandingSameVersionNewerBuildStillInstallsWhenUncertifiable(t *testing.T) {
+	for _, tc := range []struct{ name, digest string }{{"different bytes", strings.Repeat("0", 64)}, {"split or unreadable", ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHandler(t)
+			h.ledger = openBuildLedger(filepath.Join(t.TempDir(), "ledger.json"))
+			p := &memoPhone{digest: tc.digest, updated: "2026-12-13 12:00:00"} // before the build
+			p.install(t)
+			b, _ := memoBuild(t)
+			o := runOrderOnPhone(t, h, b, p, time.Hour)
+			deadline := time.Now().Add(10 * time.Second)
+			for o.installs.Load() == 0 {
+				if time.Now().After(deadline) {
+					t.Fatalf("never installed; status %+v", o.m.List()[0].Status["Fold"])
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		})
+	}
+}
+
+// The webhook de-duplicates on event_id: a block after a deferral is a
+// different report and must not be taken for a retry of the first.
+func TestStarvedWebhookIDsDifferByWhatHeldTheOrderBack(t *testing.T) {
+	ids := map[string]bool{}
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			EventID string `json:"event_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		ids[body.EventID] = true
+	}))
+	defer hook.Close()
+	for _, holding := range []string{standing.StateDeferred, standing.StateBlocked} {
+		r := standing.Report{Order: standing.Order{ID: "so-1"}, Device: standing.DeviceRef{ID: "D"}, Build: standing.Build{Fingerprint: "fp"}, State: standing.ReportStarved, Holding: holding, WebhookURL: hook.URL}
+		if err := postStandingWebhook(t.Context(), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(ids) != 2 {
+		t.Fatalf("event ids collide: %v", ids)
 	}
 }

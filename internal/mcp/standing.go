@@ -82,7 +82,7 @@ func (h *Handler) standingIdle(ctx context.Context, d standing.DeviceRef, bundle
 
 func (h *Handler) lastInstalled(d standing.DeviceRef, bundleID string) (standing.Ledger, bool) {
 	e, ok := h.ledger.last(d.ID, bundleID)
-	return standing.Ledger{Fingerprint: e.Fingerprint, BuiltAt: e.BuiltAt, Incomplete: e.Incomplete, VerifiedSHA256: e.VerifiedSHA256, InstalledAt: e.InstalledAt}, ok
+	return standing.Ledger{Fingerprint: e.Fingerprint, BuiltAt: e.BuiltAt, Incomplete: e.Incomplete, VerifiedSHA256: e.VerifiedSHA256, VerifiedPath: e.VerifiedPath, InstalledAt: e.InstalledAt}, ok
 }
 
 // --- finding the latest build ------------------------------------------
@@ -308,7 +308,7 @@ func standingMessage(r standing.Report) string {
 
 func postStandingWebhook(ctx context.Context, r standing.Report) error {
 	body, err := json.Marshal(map[string]any{
-		"event_id": r.Order.ID + ":" + r.Device.ID + ":" + r.Build.Fingerprint + ":" + r.State,
+		"event_id": r.Order.ID + ":" + r.Device.ID + ":" + r.Build.Fingerprint + ":" + r.State + ":" + r.Holding,
 		"event":    "order." + r.State, "order": r.Order.ID, "device": r.Device.Alias, "build": r.Build.Path, "error": r.Error, "output": r.Output, "retry_at": retryAtJSON(r.RetryAt),
 	})
 	if err != nil {

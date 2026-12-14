@@ -1479,7 +1479,7 @@ func TestFailureHoldMakesNoTripToTheDevice(t *testing.T) {
 			case "unproven":
 				// Nothing proved the failure over, so it stays on show (a
 				// block never replaces it) and nothing is installed.
-				if st.State != StateFailed || !failed {
+				if st.State != StateFailed || !failed || !strings.Contains(st.Detail, "Owner action") || strings.Contains(st.Detail, "24-hour retry") {
 					t.Fatalf("unproven: %+v failed=%v", st, failed)
 				}
 			default:
@@ -1514,5 +1514,39 @@ func TestRecheckAfterAnInstallReplacesInstalledWithUpToDate(t *testing.T) {
 	st := m.List()[0].Status["Fold"]
 	if st.State == StateInstalled || st.Installs != 1 || st.InstalledAt == nil || w.count() != 1 {
 		t.Fatalf("after recheck: %+v installs=%d", st, w.count())
+	}
+}
+
+// A recorded proof belongs to one install. The ledger names the APK path
+// it was read at; another path is another install and is read again, even
+// when the device reports the same install time.
+func TestVerifiedLedgerIsReadAgainWhenTheInstallPathChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		matches    int
+	}{{"same install", "/data/app/a/base.apk", 0}, {"another install", "/data/app/b/base.apk", 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld()
+			w.installed[fold.ID] = Installed{Present: true, VersionCode: "1", UpdatedAt: t0.Add(time.Minute), APKPath: tc.path}
+			w.ledger[fold.ID] = Ledger{Fingerprint: "fp1", BuiltAt: t0, InstalledAt: t0.Add(time.Minute), VerifiedSHA256: "abc", VerifiedPath: "/data/app/a/base.apk"}
+			args := w.args(filepath.Join(t.TempDir(), "orders.json"))
+			matches := 0
+			args.Match = func(context.Context, DeviceRef, Build, *Installed) (func() error, string, error) {
+				matches++
+				return nil, "different bytes", nil
+			}
+			m, err := Open(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			o, err := m.Add(order(fold))
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.checkOrder(t.Context(), o, fold, 1)
+			if matches != tc.matches || len(w.installs) != 0 {
+				t.Fatalf("matches=%d installs=%v", matches, w.installs)
+			}
+		})
 	}
 }

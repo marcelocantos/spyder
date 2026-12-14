@@ -14,7 +14,7 @@ import (
 )
 
 func installedPackage(st device.PackageState) standing.Installed {
-	return standing.Installed{Present: st.Present, VersionCode: st.VersionCode, VersionName: st.VersionName, UpdatedAt: st.UpdatedAt.UTC(), APKSHA256: st.APKSHA256}
+	return standing.Installed{Present: st.Present, VersionCode: st.VersionCode, VersionName: st.VersionName, UpdatedAt: st.UpdatedAt.UTC(), APKSHA256: st.APKSHA256, APKPath: st.APKPath}
 }
 
 // The query is read-only. Even with no standing order, report exactly
@@ -93,7 +93,10 @@ func (h *Handler) matchStanding(ctx context.Context, d standing.DeviceRef, b sta
 	if strings.Contains(b.Fingerprint, obbMark) {
 		return nil, "the build has expansion (OBB) files, which an APK hash cannot vouch for", nil
 	}
-	key := apkKey{device: d.ID, bundle: b.BundleID, version: observed.VersionCode, updated: observed.UpdatedAt.UnixNano(), fingerprint: b.Fingerprint}
+	key := apkKey{device: d.ID, bundle: b.BundleID, version: observed.VersionCode, path: observed.APKPath, fingerprint: b.Fingerprint}
+	if !observed.UpdatedAt.IsZero() {
+		key.updated = observed.UpdatedAt.UnixNano()
+	}
 	v, ok := h.apkMemo.get(key)
 	if !ok {
 		v = h.verifyAPK(ctx, d, b, observed)
@@ -111,7 +114,7 @@ func (h *Handler) matchStanding(ctx context.Context, d standing.DeviceRef, b sta
 		return nil, v.unproven, nil
 	}
 	before, _ := h.ledger.last(d.ID, b.BundleID)
-	entry := ledgerEntry{Device: d.ID, BundleID: b.BundleID, Path: b.Path, BuiltAt: b.BuiltAt, Fingerprint: b.Fingerprint, InstalledAt: v.installed.UpdatedAt, VerifiedSHA256: v.installed.APKSHA256}
+	entry := ledgerEntry{Device: d.ID, BundleID: b.BundleID, Path: b.Path, BuiltAt: b.BuiltAt, Fingerprint: b.Fingerprint, InstalledAt: v.installed.UpdatedAt, VerifiedSHA256: v.installed.APKSHA256, VerifiedPath: v.installed.APKPath}
 	return func() error {
 		if h.ledger == nil {
 			return errors.New("no build ledger to record the verified APK")
@@ -128,7 +131,7 @@ func (h *Handler) verifyAPK(ctx context.Context, d standing.DeviceRef, b standin
 	if err != nil {
 		return apkVerdict{err: err}
 	}
-	if !st.Present || st.VersionCode != observed.VersionCode || !st.UpdatedAt.Equal(observed.UpdatedAt) {
+	if !st.Present || st.VersionCode != observed.VersionCode || !st.UpdatedAt.Equal(observed.UpdatedAt) || st.APKPath != observed.APKPath {
 		return apkVerdict{err: errors.New("the installed app changed during verification")}
 	}
 	got := installedPackage(st)

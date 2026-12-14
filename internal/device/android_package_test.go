@@ -4,6 +4,7 @@
 package device
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -45,5 +46,23 @@ func TestAFailedPackageProbeIsNotAnAbsentApp(t *testing.T) {
 		if err == nil {
 			t.Errorf("%s: read as %+v, want an error", name, st)
 		}
+	}
+}
+
+// The install path tells two installs apart within the one-second
+// resolution of lastUpdateTime. A split install lists several paths.
+func TestParseAndroidPackageStateReadsTheInstallPath(t *testing.T) {
+	const pkg = "com.example.app"
+	out := "tz=+0000\npm=ok\npackage:" + pkg + "\npath=package:/data/app/~~x/" + pkg + "-y/base.apk \nPackage [" + pkg + "]\nversionCode=7\nlastUpdateTime=2026-12-14 01:00:00\nprobe=done\n"
+	st, err := parseAndroidPackageState(out, pkg)
+	if err != nil || st.APKPath != "package:/data/app/~~x/"+pkg+"-y/base.apk" {
+		t.Fatalf("path %q: %v", st.APKPath, err)
+	}
+	if !strings.Contains(androidPackageScript(pkg), `pm path `+pkg) {
+		t.Fatal("the script never asks for the path")
+	}
+	st, err = parseAndroidPackageState(strings.Replace(out, "path=package:/data/app/~~x/"+pkg+"-y/base.apk \n", "path=\n", 1), pkg)
+	if err != nil || st.APKPath != "" {
+		t.Fatalf("empty path: %q %v", st.APKPath, err)
 	}
 }

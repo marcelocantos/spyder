@@ -29,13 +29,18 @@ const (
 	// apkUnreadableRetry is how long "split or unreadable" stands before
 	// it is asked again: a read that failed once may be a passing fault.
 	apkUnreadableRetry = time.Hour
+	// apkShortRetry bounds a verdict that must not stand long: a match
+	// (it is acted on at once), and anything read from an install the
+	// device cannot tell apart from another (no install path, or no
+	// install time, so a same-second replacement would share its key).
+	apkShortRetry = 2 * time.Minute
 )
 
 // apkKey is everything a verdict depends on. A reinstall of the app moves
 // updated (and may move version); a new build moves fingerprint.
 type apkKey struct {
-	device, bundle, version, fingerprint string
-	updated                              int64
+	device, bundle, version, path, fingerprint string
+	updated                                    int64
 }
 
 // apkVerdict is one remembered answer.
@@ -102,6 +107,8 @@ func (m *apkMemo) put(key apkKey, v apkVerdict) {
 		v.failures++
 		wait := apkErrorRetry << min(v.failures-1, 4)
 		v.until = now.Add(min(wait, apkErrorRetryMax))
+	case key.path == "" || key.updated == 0 || v.matched:
+		v.until = now.Add(apkShortRetry)
 	case v.retryAfter > 0:
 		v.until = now.Add(v.retryAfter)
 	default:

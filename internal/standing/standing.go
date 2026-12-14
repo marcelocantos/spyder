@@ -218,6 +218,7 @@ type Installed struct {
 	VersionCode string `json:"version_code,omitempty"`
 	VersionName string `json:"version_name,omitempty"`
 	APKSHA256   string `json:"apk_sha256,omitempty"`
+	APKPath     string `json:"apk_path,omitempty"` // Android: which install this is
 	// UpdatedAt is when the device last installed or updated the app;
 	// zero when the platform cannot say (iOS).
 	UpdatedAt time.Time `json:"updated_at,omitzero"`
@@ -226,9 +227,12 @@ type Installed struct {
 // Ledger is what spyder last installed on a device.
 type Ledger struct {
 	VerifiedSHA256 string
-	InstalledAt    time.Time
-	Fingerprint    string
-	BuiltAt        time.Time
+	// VerifiedPath is the installed APK's path when VerifiedSHA256 was
+	// read: another install has another path.
+	VerifiedPath string
+	InstalledAt  time.Time
+	Fingerprint  string
+	BuiltAt      time.Time
 	// Incomplete says the app went on but its expansion files did not.
 	Incomplete bool
 }
@@ -971,7 +975,7 @@ func (m *Manager) assess(ctx context.Context, o Order, d DeviceRef, build Build)
 		m.mu.Lock()
 		_, failed := m.records[o.ID].Failures[d.ID]
 		m.mu.Unlock()
-		if failed || !recorded || inst.UpdatedAt.After(lp.InstalledAt) || (lp.VerifiedSHA256 != "" && !inst.UpdatedAt.Equal(lp.InstalledAt)) {
+		if failed || !recorded || inst.UpdatedAt.After(lp.InstalledAt) || (lp.VerifiedSHA256 != "" && (!inst.UpdatedAt.Equal(lp.InstalledAt) || inst.APKPath != lp.VerifiedPath)) {
 			commit, unproven, err := m.args.Match(ctx, d, build, &inst)
 			if err != nil {
 				return "", fmt.Errorf("verify installed APK: %w", err)
@@ -1301,7 +1305,17 @@ func (m *Manager) setStatus(id string, d DeviceRef, st Status) {
 	if (st.State == StateWaiting || st.State == StateBlocked) && old.State == StateFailed {
 		now := time.Now()
 		old.CheckedAt = &now
+		// A block found after the hold ended says what the owner can do;
+		// the failure's own "waiting for a reconnect..." no longer holds.
+		changed := st.State == StateBlocked && st.Detail != "" && old.Detail != st.Detail
+		if changed {
+			old.Detail = st.Detail
+		}
 		r.Status[d.Alias] = old
+		if changed {
+			m.records[id] = r
+			m.persistLocked()
+		}
 		return
 	}
 	if st.State != StateFailed && st.State != StateInstalled && !(old.State == StateFailed && st.State == StateUpToDate) {

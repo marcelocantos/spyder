@@ -17,6 +17,10 @@ type PackageState struct {
 	VersionCode string
 	VersionName string
 	APKSHA256   string // only for one intact APK, never a split install
+	// APKPath is the package manager's path to the installed APK. Android
+	// gives every install its own directory, so a new path means a new
+	// install even within the second lastUpdateTime has no finer than.
+	APKPath string
 	// UpdatedAt is when the device last installed or updated the app.
 	UpdatedAt time.Time
 }
@@ -24,6 +28,7 @@ type PackageState struct {
 var (
 	packageVersionCode = regexp.MustCompile(`(?m)^\s*versionCode=(\d+)`)
 	packageVersionName = regexp.MustCompile(`(?m)^\s*versionName=([^\r\n]+)`)
+	packagePath        = regexp.MustCompile(`(?m)^path=(\S.*?)\s*$`)
 	packageDigest      = regexp.MustCompile(`(?m)^apk=([0-9a-f]{64})  -\r?$`)
 	packageUpdated     = regexp.MustCompile(`(?m)^\s*lastUpdateTime=(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)`)
 	packageDeviceTZ    = regexp.MustCompile(`(?m)^tz=([+-]\d{4})$`)
@@ -72,6 +77,7 @@ func androidPackageState(ctx context.Context, id, bundleID string, digest bool) 
 func androidPackageScript(bundleID string) string {
 	return `echo "tz=$(date +%z)"; ` +
 		`if list=$(pm list packages ` + bundleID + ` 2>/dev/null); then echo "pm=ok"; echo "$list"; else echo "pm=fail"; fi; ` +
+		`echo "path=$(pm path ` + bundleID + ` 2>/dev/null | tr '\n' ' ')"; ` +
 		`dumpsys package ` + bundleID + ` | grep -E "^ *(Package \[|versionCode=|versionName=|lastUpdateTime=)"; ` +
 		`echo "probe=done"`
 }
@@ -103,12 +109,16 @@ func parseAndroidPackageState(out, bundleID string) (PackageState, error) {
 		return PackageState{}, nil
 	}
 	tz := packageDeviceTZ.FindStringSubmatch(out)
+	path := packagePath.FindStringSubmatch(out)
 	_, out, found := strings.Cut(out, "Package ["+bundleID+"]")
 	if !found {
 		return PackageState{}, fmt.Errorf("%s is installed but the device did not describe it", bundleID)
 	}
 	out, _, _ = strings.Cut(out, "Package [")
 	st := PackageState{Present: true}
+	if path != nil {
+		st.APKPath = path[1]
+	}
 	if m := packageVersionName.FindStringSubmatch(out); m != nil {
 		st.VersionName = strings.TrimSpace(m[1])
 	}

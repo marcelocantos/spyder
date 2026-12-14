@@ -176,8 +176,9 @@ build installs only when the device is older:
     off, in which case it is finished).
   - For the same Android version, Spyder can recognise an external
     install by matching the SHA-256 of the single installed APK to the
-    build. It records a match without warning, installing or launching,
-    even during retry backoff. Otherwise a different build must be newer
+    build. It records a match without warning, installing or launching.
+    A held install failure asks the device nothing, so a match is
+    recorded once the hold ends (reconnect or 24 hours). Otherwise a different build must be newer
     than the app's lastUpdateTime. A split or unreadable APK cannot
     establish a match. An APK alone never proves an OBB arrived.
   - same version, iOS (no install time): install if the build is newer
