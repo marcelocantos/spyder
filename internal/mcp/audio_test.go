@@ -182,6 +182,8 @@ func TestStandingOrderThroughTheRealAndroidAdapter(t *testing.T) {
 			return []byte("state=" + state + "\npid=4242\nat=1\n\nrunning=4242\n"), nil, nil
 		case strings.Contains(line, "dumpsys package"):
 			return []byte("tz=+0000\npm=ok\nprobe=done\n"), nil, nil // not installed
+		case strings.Contains(line, "dumpsys user"):
+			return []byte("Effective restrictions: none\n"), nil, nil
 		case strings.Contains(line, "settings get global package_verifier_user_consent"):
 			return []byte("-1\n"), nil, nil
 		case strings.Contains(line, "settings get global"):
