@@ -150,6 +150,12 @@ func TestIdleHalt_Live(t *testing.T) {
 	if !strings.Contains(emu.StartedBy, "emu_boot by idle-live-test") {
 		t.Errorf("halt does not say who started the emulator: %q", emu.StartedBy)
 	}
+	// The emulator is a child of this process, which is the watcher's
+	// spyder: the halt says so instead of treating the test as a live
+	// foreign launcher (🎯T332).
+	if emu.Launcher != "started by spyder" || !strings.Contains(emu.Reason, emu.Launcher) {
+		t.Errorf("halt does not record the launcher it found: launcher %q, reason %q", emu.Launcher, emu.Reason)
+	}
 	if _, ok := halted[vdevidle.KindSimulator+":"+idleSim]; !ok {
 		t.Fatalf("idle simulator not halted: %+v", w.Status())
 	}
