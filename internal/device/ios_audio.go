@@ -80,7 +80,10 @@ func (a *IOSAdapter) iosAudioUse(ctx context.Context, id string, u AudioUse) Aud
 	case err != nil:
 		u.Detail += "; cannot verify process absence: " + err.Error()
 	default:
-		u.Detail += fmt.Sprintf("; the app is running (pid %d)", pid)
+		// A running app with no current claim holds the install: spyder
+		// cannot tell, and says what ends the wait instead of waiting in
+		// silence. A locked screen changes nothing for a background app.
+		u.Detail += fmt.Sprintf("; the app is running (pid %d). Owner action: close the app on the device, or have it keep %s current, and the update follows at the next check", pid, BusyFile)
 	}
 	return u
 }

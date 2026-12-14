@@ -6600,24 +6600,6 @@ targets:
     context: 'Seen 2026-12-13 on v0.128.0 under the lab drain (owner spyder-0.128-switch): both flag orders exited 10 immediately with the holder''s note.'
     origin: manual
     discovered: 2026-12-14
-  T327:
-    name: An iOS install-only update can complete safely before the first launch of the installed app
-    status: identified
-    value: 0.0
-    cost: 0.0
-    acceptance:
-    - On a paired iPad, install a development build without launching it, then queue an install-only update. Spyder installs the second build once when safe or reports the specific owner action needed without indefinite retries.
-    - The update never launches the app or interrupts active playback, recording or owner use. Missing or unreliable audio evidence cannot be treated as proof of silence.
-    context: |-
-      On 2026-12-14 Pippa installed Jevons with pa-vaill2iiom. Update pa-dgbc6h63jp remained waiting with no completed step because the app had never published spyder-busy. The usable condition needs an unlocked device while the fallback for missing iOS audio evidence needs a locked device. See internal/pending/pending.go and internal/mcp/in_use.go. Repeated waiting alone gives the owner no route forward.
-
-      Correction from live evidence: the same order completed one install on check 17 at 09:21:19 AEDT. The worker neither launched the app nor changed the order. The event permitting completion is unknown. The original prediction of an indefinite block is unproven. Verify whether updates can reliably complete before first launch and whether the owner has to do anything before changing behaviour.
-    tags:
-    - ios
-    - pending
-    - install
-    origin: manual
-    discovered: 2026-12-14
   T326:
     name: Spyder reports the installed app build and recognises verified out-of-band Android updates without reinstalling
     status: achieved
@@ -6632,6 +6614,8 @@ targets:
       The Fold received a newer APK over Wi-Fi outside its standing order. Stale records led to a needless request to plug it in.
 
       Achieved 2026-12-14: Local branch installed-evidence at 8fd2a6a0. CV 3163 passed make bullseye on a clean tree and TestInstalledVersion_Live on a new private Android emulator. The CLI identified the out-of-band replacement despite the prior ledger. The order reconciled SHA-256 while PID 2606 survived with zero installs or reports. Its separate report stage failed on two intermittent tests and missing Opus. CV 3167 passed all five enabled report suites with pinned Opus and -p=4, including guarded Wi-Fi, mismatch, failure hold, cancellation, OBB and concurrent-write regressions. Optional live tiers were off. No physical Android or iOS verification.
+
+      Review follow-up 2026-12-14 (Mythos review of 45f1a09b..dbb76160): a same-version APK spyder could not certify was hashed on the phone and the host at every 30 s check, over Wi-Fi too and through the 24 h failure hold (5 checks, 5 hashes, 0 installs). Fixed on top of the branch: each hash answer is kept by device package update time, version and build fingerprint (internal/mcp/apk_memo.go), failures back off from 1 to 16 minutes, a split or unreadable APK is asked again after an hour, and a held failure makes no trip to the device at all. A same-version order that cannot be certified (different bytes, split APK, OBB build, a device clock ahead of the host) is blocked with an Owner action line and reported once to its thread after the starvation window. A device-side proof that arrives during a failure hold is therefore noticed when the hold ends, not before.
     origin: manual
     discovered: 2026-12-14
     achieved: 2026-12-14
@@ -6653,7 +6637,11 @@ targets:
 
       Spyder logged 16 deferrals because Jevons had no spyder-busy file. On attempt 17 it waited six seconds for the Orthograph standing order so-swna6aaa. No launch step was requested or logged for Jevons. Neither the final lock state nor the audio verdict was recorded. The owner wants a reliably stopped app to count as audio-idle independently of screen state. Verify on a disposable lab iOS fixture only.
 
-      CV 3197 passed the local gate for c83315db. CV 3226 exercised that code once on the approved paired Jevons iPad under an exclusive lease. Build 1 was stopped. The pending update installed build 2 on attempt 1 with only an install step, and build 2 was stopped. The standing order installed build 3 once. A separate device check found build 3 installed with no fixture process. CV 3226 failed its additional check on the standing order because the test left the default guarded launch enabled. The iOS foreground guard withheld the launch. The test verified fixture removal and lease release. The test now requests launch and relaunch false explicitly, verified through the CLI and isolated daemon offline. The one-time iPad run was not repeated.
+      CV 3197 passed the local gate for c83315db. CV 3226 exercised that code once on the approved paired Jevons iPad under an exclusive lease, using a test overlay that is not in the repository. Build 1 was stopped. The pending update installed build 2 on attempt 1 with only an install step, and build 2 was stopped. The standing order installed build 3 once. A separate device check found build 3 installed with no fixture process. The test then failed its additional check on the standing order, and the device had in fact updated.
+
+      Correction (2026-12-14, after review): an earlier version of this ledger said the failed check came from the test leaving the default guarded launch on, which the iOS foreground guard withheld. That is unproven and the code does not support it: a withheld launch does not change the install outcome. The likelier cause is the test's poll. The install runs under a device lease; releasing it makes the daemon recheck every order at once (internal/mcp/notifications.go, Manager.Recheck), and the recheck finds the ledger naming the build and replaces "installed" with "up to date" within moments. The test waited for State=installed with Installs=1, which a 500 ms poll can miss for good. 0dead1c3 made the test accept either state and request an install-only order, which is correct whatever the cause. TestRecheckAfterAnInstallReplacesInstalledWithUpToDate (internal/standing) pins the recheck behaviour offline; the cause was found by reading the code and has not been reproduced on the iPad, whose run was not repeated.
+
+      The offline test behind cv 3230 (TestT327InstallOnlyOrderOffline) lived only in an overlay file; it is now in internal/daemon/ios_install_live_test.go. cv 3181 ran the full journey on the lab iPhone at c83315db and passed (the poll caught "installed" there). Behaviour change accepted knowingly: an iOS app that is still running with a missing or stale busy claim holds the install even when the device is locked. That hold now names the owner action (close the app, or have it keep spyder-busy current), and a pending action ends visibly at its expiry.
     tags:
     - ios
     - pending

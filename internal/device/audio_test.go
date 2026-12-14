@@ -163,6 +163,11 @@ func TestIOSAudioProcessEvidence(t *testing.T) {
 			if got.Kind != tc.want || got.Package != pkg || got.Detail == "" {
 				t.Fatalf("got %+v, want %s", got, tc.want)
 			}
+			// A running app that cannot vouch for itself holds the
+			// install, and the hold names what ends it.
+			if running := tc.name == "background missing" || tc.name == "background stale"; running != strings.Contains(got.Detail, "Owner action: close the app") {
+				t.Fatalf("%s: detail %q", tc.name, got.Detail)
+			}
 		})
 	}
 	probe := identityProbe(stopped)

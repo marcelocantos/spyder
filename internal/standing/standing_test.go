@@ -1490,3 +1490,29 @@ func TestFailureHoldMakesNoTripToTheDevice(t *testing.T) {
 		})
 	}
 }
+
+// The install runs under a device lease; releasing it makes the daemon
+// recheck every order at once (Manager.Recheck). That recheck finds the
+// ledger naming the build and replaces "installed" with "up to date"
+// within moments, so a caller polling for StateInstalled can miss it for
+// good. The durable facts are one install and an up-to-date order. (The
+// iOS live journey once waited for "installed" and timed out on a
+// device that had in fact updated: 🎯T327.)
+func TestRecheckAfterAnInstallReplacesInstalledWithUpToDate(t *testing.T) {
+	w := newWorld()
+	w.set(func() { w.connected["FOLD"], w.usable["FOLD"] = true, true })
+	m, _ := start(t, w)
+	if _, err := m.Add(order(fold)); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "first install", func() bool { return w.count() == 1 })
+	for range 5 {
+		m.Recheck() // a lease on the device ended
+		time.Sleep(5 * time.Millisecond)
+	}
+	eventually(t, "the recheck to settle", func() bool { return m.List()[0].Status["Fold"].State == StateUpToDate })
+	st := m.List()[0].Status["Fold"]
+	if st.State == StateInstalled || st.Installs != 1 || st.InstalledAt == nil || w.count() != 1 {
+		t.Fatalf("after recheck: %+v installs=%d", st, w.count())
+	}
+}

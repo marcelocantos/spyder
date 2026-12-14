@@ -195,3 +195,49 @@ func TestIOSInstallBeforeLaunch_Live(t *testing.T) {
 	t.Logf("deliberate launch after both updates: pid=%d, %s", pid, uses[0].Detail)
 	cli("terminate-app", alias, bundle)
 }
+
+// TestT327InstallOnlyOrderOffline runs without a device: the real CLI and
+// an isolated daemon must store an install-only order (no launch, no
+// relaunch) exactly as the live journey asks for it. It starts no
+// scheduler, so it never touches a device.
+func TestT327InstallOnlyOrderOffline(t *testing.T) {
+	const alias = "OfflineFixture"
+	const bundle = "com.marcelocantos.spyder.idlefixture"
+	third := filepath.Join(t.TempDir(), "3.app") // an order only stores its glob
+	if _, err := os.Stat("../../bin/spyder"); err != nil {
+		t.Skip("needs bin/spyder (make build)")
+	}
+	t.Setenv(paths.DataDirEnv, t.TempDir())
+	t.Setenv(requester.ThreadEnv, "")
+	raw, err := json.Marshal([]inventory.Entry{{Alias: alias, Platform: "ios", IOSUUID: "OFFLINE-T327-NO-DEVICE"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.InventoryPath(), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	mux, _, _, logs, channels := Build(Config{Background: &wg})
+	defer logs.Close()
+	defer channels.Close()
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	t.Setenv("SPYDER_DAEMON_URL", server.URL)
+	hook := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer hook.Close()
+	cli := func(args ...string) []byte {
+		out, err := exec.CommandContext(t.Context(), "../../bin/spyder", args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v", out, err)
+		}
+		return out
+	}
+	cli("order", "add", "--device", alias, "--bundle-id", bundle, "--glob", third, "--when", "usable",
+		"--launch", "false", "--relaunch", "false", "--webhook-url", hook.URL)
+	var orders []standing.Order
+	out := cli("order", "list")
+	if err := json.Unmarshal(out, &orders); err != nil || len(orders) != 1 || orders[0].Launch || orders[0].Relaunch || orders[0].BundleID != bundle || orders[0].When != "usable" {
+		t.Fatalf("bad order: %s", out)
+	}
+	t.Log("Real CLI and isolated daemon persisted launch=false relaunch=false when=usable; no scheduler started")
+}
