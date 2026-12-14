@@ -94,19 +94,34 @@ func TestUnmarkedCommandCannotAuthorizeItself(t *testing.T) {
 }
 
 func TestUnattendedInstallChecksPrerequisitesWithoutWriting(t *testing.T) {
-	for _, missing := range []string{"verifier_verify_adb_installs", "package_verifier_user_consent", "upload_apk_enable", ""} {
-		t.Run("missing-"+missing, func(t *testing.T) {
+	// The device's ADB verification setting alone decides (🎯T333): the
+	// Fold's real values on 2026-12-14 were verify=0, consent=-1,
+	// upload=1, and its adb installs were silent.
+	for _, tc := range []struct {
+		name                    string
+		verify, consent, upload string
+		wantRefusal             string
+	}{
+		{name: "spyder-prepared", verify: "0", consent: "-1", upload: "0"},
+		{name: "fold-2026-12-14", verify: "0", consent: "-1", upload: "1"},
+		{name: "verify-off-others-unset", verify: "0", consent: "null", upload: "null"},
+		{name: "verify-on", verify: "1", consent: "-1", upload: "0", wantRefusal: "verifier_verify_adb_installs=1"},
+		{name: "verify-unset", verify: "null", consent: "-1", upload: "0", wantRefusal: "verifier_verify_adb_installs=null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			reads, writes, guards := 0, 0, 0
 			restore := SetAndroidAdbForTest(func(_ context.Context, a ...string) ([]byte, []byte, error) {
 				if len(a) == 7 && strings.Join(a[2:6], " ") == "shell settings get global" {
 					reads++
-					if a[6] == missing {
-						return []byte("null"), nil, nil
+					switch a[6] {
+					case "verifier_verify_adb_installs":
+						return []byte(tc.verify + "\n"), nil, nil
+					case "package_verifier_user_consent":
+						return []byte(tc.consent + "\n"), nil, nil
+					case "upload_apk_enable":
+						return []byte(tc.upload + "\n"), nil, nil
 					}
-					if a[6] == "package_verifier_user_consent" {
-						return []byte("-1\n"), nil, nil
-					}
-					return []byte("0\n"), nil, nil
+					t.Fatalf("unexpected setting read %v", a)
 				}
 				// The build is staged, installed from the staging file, and
 				// the staging file removed again.
@@ -124,12 +139,12 @@ func TestUnattendedInstallChecksPrerequisitesWithoutWriting(t *testing.T) {
 			err := Mutate(WithUnattended(t.Context()), "SERIAL", "install", func(context.Context) error { guards++; return nil }, func(ctx context.Context) (Staged, error) {
 				return NewAndroidAdapter().StageInstall(ctx, "SERIAL", "demo.apk")
 			})
-			if missing != "" {
-				if err == nil || !strings.Contains(err.Error(), "do one interactive install first") || writes != 0 || guards != 0 {
-					t.Fatalf("missing %q: %v writes=%d guards=%d", missing, err, writes, guards)
+			if tc.wantRefusal != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantRefusal) || writes != 0 || guards != 0 {
+					t.Fatalf("want refusal naming %q: %v writes=%d guards=%d", tc.wantRefusal, err, writes, guards)
 				}
-			} else if err != nil || reads != 3 || writes != 2 || guards != 2 {
-				t.Fatalf("prepared device: %v reads=%d writes=%d guards=%d", err, reads, writes, guards)
+			} else if err != nil || reads != 1 || writes != 2 || guards != 2 {
+				t.Fatalf("silent-install device: %v reads=%d writes=%d guards=%d", err, reads, writes, guards)
 			}
 		})
 	}

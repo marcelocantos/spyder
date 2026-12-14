@@ -845,16 +845,12 @@ func (a *AndroidAdapter) StageInstall(ctx context.Context, id, path string) (Sta
 	if err := CheckStage(ctx, "install preparation"); err != nil {
 		return Staged{}, err
 	}
-	// Unattended installs never change device-wide package verification.
+	// Unattended installs never change device-wide package verification;
+	// they read it, and go ahead only when the device says no prompt can
+	// appear.
 	if Unattended(ctx) {
-		for _, setting := range installSettings {
-			out, _, err := adbProbe(ctx, "-s", id, "shell", "settings", "get", "global", setting[0])
-			if err != nil {
-				return Staged{}, fmt.Errorf("cannot check interactive install setup for %s: %w", id, err)
-			}
-			if strings.TrimSpace(string(out)) != setting[1] {
-				return Staged{}, fmt.Errorf("unattended install on %s may require a prompt: do one interactive install first", id)
-			}
+		if err := checkSilentADBInstall(ctx, id); err != nil {
+			return Staged{}, err
 		}
 	} else {
 		suppressPlayProtectPrompts(ctx, id)
@@ -991,6 +987,39 @@ var installSettings = [][2]string{
 	{"verifier_verify_adb_installs", "0"},
 	{"package_verifier_user_consent", "-1"},
 	{"upload_apk_enable", "0"},
+}
+
+// adbVerifySetting is the global setting that decides whether the
+// package verifier (Play Protect) sees installs that come through adb
+// (Settings.Global.PACKAGE_VERIFIER_INCLUDE_ADB, "Verify apps over USB"
+// in developer options). An install by `pm install` from the shell is
+// such an install. At 0 the package manager skips verification for it,
+// so no verifier dialog can appear, whatever the other Play Protect
+// settings say. Unset ("null") means the platform default, which is 1.
+const adbVerifySetting = "verifier_verify_adb_installs"
+
+// checkSilentADBInstall reads the device's own verification state and
+// returns nil only when an adb install cannot raise a Play Protect
+// prompt. It never writes. The refusal names what the device reported,
+// so the caller knows what to change rather than guessing.
+//
+// Before 🎯T333 this demanded that all three installSettings carry the
+// values an interactive install writes, which refused the owner's Fold:
+// ADB verification was off there (so installs were silent) but
+// upload_apk_enable was 1, which only matters when verification runs.
+func checkSilentADBInstall(ctx context.Context, id string) error {
+	out, _, err := adbProbe(ctx, "-s", id, "shell", "settings", "get", "global", adbVerifySetting)
+	if err != nil {
+		return fmt.Errorf("cannot read %s on %s to tell whether an unattended install would prompt: %w", adbVerifySetting, id, err)
+	}
+	v := strings.TrimSpace(string(out))
+	if v == "0" {
+		return nil
+	}
+	if v == "" {
+		v = "null"
+	}
+	return fmt.Errorf("unattended install on %s refused: the device verifies adb installs (%s=%s), so Play Protect may prompt; one interactive install turns that off, or switch off \"Verify apps over USB\" in developer options", id, adbVerifySetting, v)
 }
 
 // suppressPlayProtectPrompts writes the global settings that keep
