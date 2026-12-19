@@ -76,14 +76,26 @@ bin/spyder: $(shell find . -name '*.go' -not -path './bin/*' -not -path './cmd/*
 	PKG_CONFIG_PATH="$$(./scripts/sodium-pkgconfig.sh)" CGO_ENABLED=1 go build -ldflags "-X main.version=dev $(STAMP_LDFLAGS)" -o "$$tmp" . && \
 	./scripts/atomic-install.sh "$$tmp" bin/spyder
 
-# sign attaches a stable Developer ID Application (or fallback Apple
-# Development) identity and reverse-DNS identifiers so keychain ACLs do not
-# churn across rebuilds (🎯T133.1). Required before secret import / fastlane.
-sign: bin/spyder bin/ios bin/spyder-killusbmuxd
-	@./scripts/codesign-spyder.sh bin/spyder com.marcelocantos.spyder
-	@./scripts/codesign-spyder.sh bin/ios com.marcelocantos.spyder.ios
-	@./scripts/codesign-spyder.sh bin/spyder-killusbmuxd com.marcelocantos.spyder.killusbmuxd
-	@if [ -f bin/player ]; then ./scripts/codesign-spyder.sh bin/player com.marcelocantos.spyder.player; fi
+# sign builds each binary into a staging directory, signs all of them, and
+# only then publishes. A signer failure leaves the existing binaries in place
+# (🎯T133.1). Required before secret import / fastlane.
+sign:
+	@set -eu; \
+	mkdir -p bin; \
+	stage=$$(mktemp -d "$(CURDIR)/bin/.sign.XXXXXX"); \
+	trap 'rm -rf "$$stage"' EXIT; \
+	PKG_CONFIG_PATH="$$(./scripts/sodium-pkgconfig.sh)" CGO_ENABLED=1 go build -ldflags "-X main.version=dev $(STAMP_LDFLAGS)" -o "$$stage/spyder" .; \
+	go build -mod=mod -o "$$stage/ios" github.com/danielpaulus/go-ios; \
+	go build -o "$$stage/spyder-killusbmuxd" ./cmd/spyder-killusbmuxd; \
+	if [ -f "$(CURDIR)/bin/player" ]; then cp -p "$(CURDIR)/bin/player" "$$stage/player"; fi; \
+	SPYDER_SIGNING_STAGE=1 SPYDER_SIGN_ID=com.marcelocantos.spyder ./scripts/codesign-spyder.sh "$$stage/spyder"; \
+	SPYDER_SIGNING_STAGE=1 SPYDER_SIGN_ID=com.marcelocantos.spyder.ios ./scripts/codesign-spyder.sh "$$stage/ios"; \
+	SPYDER_SIGNING_STAGE=1 SPYDER_SIGN_ID=com.marcelocantos.spyder.killusbmuxd ./scripts/codesign-spyder.sh "$$stage/spyder-killusbmuxd"; \
+	if [ -f "$$stage/player" ]; then SPYDER_SIGNING_STAGE=1 SPYDER_SIGN_ID=com.marcelocantos.spyder.player ./scripts/codesign-spyder.sh "$$stage/player"; fi; \
+	./scripts/atomic-install.sh "$$stage/spyder" "$(CURDIR)/bin/spyder"; \
+	./scripts/atomic-install.sh "$$stage/ios" "$(CURDIR)/bin/ios"; \
+	./scripts/atomic-install.sh "$$stage/spyder-killusbmuxd" "$(CURDIR)/bin/spyder-killusbmuxd"; \
+	if [ -f "$$stage/player" ]; then ./scripts/atomic-install.sh "$$stage/player" "$(CURDIR)/bin/player"; fi
 
 # bin/spyder-killusbmuxd is a single-purpose helper for the doctor's
 # --fix path. It runs `killall usbmuxd` and exits. Built as a
