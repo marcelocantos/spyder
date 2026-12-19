@@ -293,6 +293,11 @@ func (h *Handler) noticeSink() notice.Sink {
 	return h.agentSink
 }
 
+// agentHealthPriorName sits beside agent-health.json. The running
+// daemon writes it before an upgrade so the first start, which has no
+// agent-health.json yet, still knows which devices are waiting on consent.
+const agentHealthPriorName = "agent-health.prior.json"
+
 type agentHealthFile struct {
 	Devices map[string]agentHealthRec `json:"devices"`
 }
@@ -380,8 +385,18 @@ func (h *Handler) restoreAgentHealth() {
 	if err != nil {
 		if !os.IsNotExist(err) {
 			slog.Warn("agent health read", "error", err)
+			return
 		}
-		return
+		// The first start after an upgrade has no agent-health.json.
+		// The previous daemon's blockers were exported beside it.
+		prior := filepath.Join(filepath.Dir(path), agentHealthPriorName)
+		raw, err = os.ReadFile(prior)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				slog.Warn("agent health prior read", "error", err)
+			}
+			return
+		}
 	}
 	var file agentHealthFile
 	if err := json.Unmarshal(raw, &file); err != nil {
