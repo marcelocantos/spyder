@@ -899,6 +899,18 @@ func (a *AndroidAdapter) StageInstall(ctx context.Context, id, path string) (Sta
 // stagingAPKRE is the only name a staged build may have on the device.
 var stagingAPKRE = regexp.MustCompile(`^/data/local/tmp/spyder-[0-9a-f]{16}\.apk$`)
 
+type apkDowngradeKey struct{}
+
+// WithAPKDowngrade allows Android to accept a lower version if its
+// package manager permits it. Unattended installs cannot use it.
+func WithAPKDowngrade(ctx context.Context) context.Context {
+	return context.WithValue(ctx, apkDowngradeKey{}, true)
+}
+
+func APKDowngradeAllowed(ctx context.Context) bool {
+	return interactive(ctx) && ctx.Value(apkDowngradeKey{}) == true
+}
+
 func newStagingAPK() (string, error) {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -915,8 +927,12 @@ const cleanupFailedMarker = "spyder-staging-cleanup-failed"
 
 // pmInstallScript installs a staged build and removes it, keeping the
 // install's exit status.
-func pmInstallScript(staging string) string {
-	return "pm install -r " + staging + "; s=$?; rm -f " + staging + " || echo " + cleanupFailedMarker + " >&2; exit $s"
+func pmInstallScript(staging string, allowDowngrade bool) string {
+	flags := "-r"
+	if allowDowngrade {
+		flags += " -d"
+	}
+	return "pm install " + flags + " " + staging + "; s=$?; rm -f " + staging + " || echo " + cleanupFailedMarker + " >&2; exit $s"
 }
 
 func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -958,7 +974,8 @@ func (a *AndroidAdapter) submitInstall(ctx context.Context, id, staging string) 
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("%w: %w", errNotSubmitted, err)
 	}
-	out, stderr, err := mutatingAdb(ctx, "install", "-s", id, "shell", pmInstallScript(staging))
+	script := pmInstallScript(staging, APKDowngradeAllowed(ctx))
+	out, stderr, err := mutatingAdb(ctx, "install", "-s", id, "shell", script)
 	if refusedBeforeSending(ctx, err) {
 		return err
 	}

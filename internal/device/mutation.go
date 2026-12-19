@@ -331,7 +331,7 @@ func matchesWrite(what string, args []string) bool {
 			return false
 		}
 		staging, _, _ := strings.Cut(strings.TrimPrefix(args[1], "pm install -r "), ";")
-		return stagingAPKRE.MatchString(staging) && args[1] == pmInstallScript(staging)
+		return stagingAPKRE.MatchString(staging) && args[1] == pmInstallScript(staging, false)
 	case "APK staging":
 		return len(args) == 3 && prefix("push") && stagingAPKRE.MatchString(args[2])
 	case "staged APK removal":

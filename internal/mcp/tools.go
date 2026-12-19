@@ -2304,6 +2304,9 @@ func (h *Handler) handleInstallAppContext(ctx context.Context, args map[string]a
 	if err != nil {
 		return toolErr("%v", err)
 	}
+	if optBoolArg(args, "allow_downgrade", false) {
+		ctx = device.WithAPKDowngrade(ctx)
+	}
 	installed, err := h.installOn(ctx, &installArgs{Adapter: adapter, ID: id, Path: path, Parts: parts})
 	if err != nil {
 		return toolErr("install_app on %s: %v", dev, err)
@@ -2462,6 +2465,19 @@ func (h *Handler) deployAppLockedContext(ctx context.Context, args map[string]an
 			bundleID)
 	}
 
+	if optBoolArg(args, "allow_downgrade", false) {
+		ctx = device.WithAPKDowngrade(ctx)
+	}
+	install := &installArgs{Adapter: adapter, ID: id, Path: path, BundleID: bundleID, Parts: parts}
+	check, err := androidInstallCheck(ctx, install)
+	if err == nil && check != nil {
+		err = check(ctx)
+		install.APKCheck = check
+	}
+	if err != nil {
+		return fail("deploy_app: %v", err)
+	}
+
 	// replaced: best-effort pre-install presence check (🎯T121). A
 	// ListApps failure must not fail the deploy — it only degrades the
 	// replaced signal to false.
@@ -2492,7 +2508,7 @@ func (h *Handler) deployAppLockedContext(ctx context.Context, args map[string]an
 		return fail("deploy_app cancelled: %v", err)
 	}
 	// Step 2: install (fail fast on error).
-	installed, err := h.installOn(ctx, &installArgs{Adapter: adapter, ID: id, Path: path, BundleID: bundleID, Parts: parts})
+	installed, err := h.installOn(ctx, install)
 	if err != nil {
 		return fail("deploy_app: install %s on %s: %v", filepath.Base(path), dev, err)
 	}
@@ -2723,7 +2739,7 @@ func iosBundleVersionFromApp(appPath string) string {
 }
 
 // androidBundleIDFromAPK extracts the package name from an APK via
-// `aapt dump badging`. Falls back to a clear error when aapt is absent.
+// aapt. Returns a clear error when aapt is absent.
 func androidBundleIDFromAPK(apkPath string) (string, error) {
 	ident, err := device.ReadAPKIdentity(apkPath)
 	if err != nil {

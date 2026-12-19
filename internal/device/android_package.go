@@ -42,6 +42,11 @@ func AndroidPackageState(ctx context.Context, id, bundleID string) (PackageState
 	return androidPackageState(ctx, id, bundleID, false)
 }
 
+// PackageState reads the installed version for the shared install gate.
+func (a *AndroidAdapter) PackageState(ctx context.Context, id, bundleID string) (PackageState, error) {
+	return AndroidPackageState(ctx, id, bundleID)
+}
+
 // AndroidAPKState also hashes the one installed APK, if readable. Hashing
 // can be expensive, so ordinary order checks use AndroidPackageState.
 func AndroidAPKState(ctx context.Context, id, bundleID string) (PackageState, error) {

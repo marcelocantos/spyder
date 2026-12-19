@@ -62,7 +62,11 @@ func readArtifactIdentity(path string) (buildIdentity, error) {
 		if err != nil {
 			return buildIdentity{}, err
 		}
-		return buildIdentity{BundleID: a.Package, VersionCode: a.VersionCode}, nil
+		version := a.LongVersionCode
+		if version == "" {
+			version = a.VersionCode
+		}
+		return buildIdentity{BundleID: a.Package, VersionCode: version}, nil
 	case "ios":
 		bundle, err := iosBundleIDFromApp(path)
 		if err != nil {

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -439,6 +440,50 @@ type expansionInstaller interface {
 	InstallExpansion(ctx context.Context, id, apkPath string, files []androidobb.File) ([]string, error)
 }
 
+type androidPackageProber interface {
+	PackageState(ctx context.Context, id, bundleID string) (device.PackageState, error)
+}
+
+// androidInstallCheck binds the version check to the artifact about to
+// be sent, independently of any bundle id supplied by a caller.
+func androidInstallCheck(ctx context.Context, a *installArgs) (func(context.Context) error, error) {
+	prober, ok := a.Adapter.(androidPackageProber)
+	if !ok || device.APKDowngradeAllowed(ctx) {
+		return nil, nil
+	}
+	build, err := describeBuild(a.Path, a.Parts)
+	if err != nil {
+		return nil, fmt.Errorf("refused: cannot read the APK being installed: %w", err)
+	}
+	incoming, err := strconv.ParseUint(build.VersionCode, 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("refused: %s has no comparable APK versionCode (%q)", filepath.Base(a.Path), build.VersionCode)
+	}
+	return func(ctx context.Context) error {
+		current, err := identifyBuild(a.Path, a.Parts)
+		if err != nil || current.Fingerprint != build.Fingerprint {
+			return fmt.Errorf("refused: %s changed while preparing the install", filepath.Base(a.Path))
+		}
+		probeCtx, cancel := context.WithTimeout(ctx, standingProbeTimeout)
+		defer cancel()
+		state, err := prober.PackageState(probeCtx, a.ID, build.BundleID)
+		if err != nil {
+			return fmt.Errorf("refused: cannot check installed versionCode for %s: %w", build.BundleID, err)
+		}
+		if !state.Present {
+			return nil
+		}
+		installed, err := strconv.ParseUint(state.VersionCode, 10, 64)
+		if err != nil {
+			return fmt.Errorf("refused: %s has no comparable installed versionCode (%q)", build.BundleID, state.VersionCode)
+		}
+		if incoming < installed {
+			return fmt.Errorf("refused APK downgrade for %s: APK versionCode %s is older than installed versionCode %s", build.BundleID, build.VersionCode, state.VersionCode)
+		}
+		return nil
+	}, nil
+}
+
 // installArgs says what installOn installs and where.
 type installArgs struct {
 	// Adapter and ID are the device, already resolved: installOn resolves
@@ -454,6 +499,9 @@ type installArgs struct {
 	// Source, when set, says Path is a private copy and names the build
 	// it was taken from: that build is what the ledger records.
 	Source *installedBuild
+	// APKCheck is prepared before a deploy stops the app, so submission
+	// rechecks the same artifact that the preflight approved.
+	APKCheck func(context.Context) error
 	// Abort, when set, abandons the preparation or the transfer when it
 	// ends (a removed order, a cancelled action). The dispatch context
 	// does not: a caller whose deadline passes mid-install gets its
@@ -517,10 +565,32 @@ func (h *Handler) installOn(ctx context.Context, a *installArgs) ([]string, erro
 	}
 	stop := h.beatUntilReturned()
 	defer stop()
+	check := a.APKCheck
+	if check == nil {
+		var err error
+		check, err = androidInstallCheck(abort, a)
+		if err != nil {
+			return nil, err
+		}
+	}
+	final := a.Final
+	if check != nil {
+		final = func(ctx context.Context) error {
+			if device.Operation(ctx) == "install" {
+				if err := check(ctx); err != nil {
+					return err
+				}
+			}
+			if a.Final != nil {
+				return a.Final(ctx)
+			}
+			return nil
+		}
+	}
 	// Each expansion write revalidates independently of the APK transfer.
 	installed := []string{filepath.Base(path)}
 	var obbErr error
-	if err := device.InstallGuarded(abort, ctx, adapter, id, path, a.Final); err != nil {
+	if err := device.InstallGuarded(abort, ctx, adapter, id, path, final); err != nil {
 		if !errors.Is(err, device.ErrInstalledCleanup) {
 			return nil, err
 		}
@@ -1450,6 +1520,9 @@ func allBaseDefinitions() []mcpgo.Tool {
 				mcpgo.Required(),
 				mcpgo.Description("Absolute or relative path to the .app/.ipa (iOS) or .apk (Android) to install"),
 			),
+			mcpgo.WithBoolean("allow_downgrade",
+				mcpgo.Description("Explicitly allow a lower Android versionCode if the package manager permits it. Default false."),
+			),
 			mcpgo.WithArray("parts",
 				mcpgo.Description("Android only, optional: every other file the app needs, listed explicitly (its .obb expansion files). Omit it and spyder installs the OBBs Unity wrote beside the APK (`<name>.main.obb`, `<name>.patch.obb`) automatically — callers don't need to know an app has more than one part."),
 				mcpgo.Items(map[string]any{"type": "string"}),
@@ -1525,6 +1598,9 @@ func allBaseDefinitions() []mcpgo.Tool {
 			mcpgo.WithString("path",
 				mcpgo.Required(),
 				mcpgo.Description("Absolute or relative path to the .app/.ipa (iOS) or .apk (Android) to install"),
+			),
+			mcpgo.WithBoolean("allow_downgrade",
+				mcpgo.Description("Explicitly allow a lower Android versionCode if the package manager permits it. Default false."),
 			),
 			mcpgo.WithString("bundle_id",
 				mcpgo.Description("App bundle identifier — derived automatically from Info.plist or aapt if omitted"),

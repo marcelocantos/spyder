@@ -13,18 +13,23 @@ import (
 	"github.com/marcelocantos/spyder/internal/androidobb"
 )
 
-func TestParseBadging(t *testing.T) {
-	out := "package: name='com.minicades.stockcars' versionCode='254' versionName='3.28' platformBuildVersionName='16'\nsdkVersion:'24'\n"
-	got, err := parseBadging(out)
+func TestParseAPKManifest(t *testing.T) {
+	out := `N: android=http://schemas.android.com/apk/res/android
+  E: manifest (line=3)
+    A: android:versionCode(0x0101021b)=(type 0x10)0xfe
+    A: android:versionCodeMajor(0x01010577)=(type 0x10)0x1
+    A: package="com.minicades.stockcars" (Raw: "com.minicades.stockcars")
+    E: uses-sdk (line=8)`
+	got, err := parseAPKManifest(out)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := APKIdentity{Package: "com.minicades.stockcars", VersionCode: "254"}
+	want := APKIdentity{Package: "com.minicades.stockcars", VersionCode: "254", LongVersionCode: "4294967550"}
 	if got != want {
-		t.Fatalf("parseBadging = %+v, want %+v", got, want)
+		t.Fatalf("parseAPKManifest = %+v, want %+v", got, want)
 	}
-	if _, err := parseBadging("sdkVersion:'24'\n"); err == nil {
-		t.Fatal("missing package line accepted")
+	if _, err := parseAPKManifest("  E: uses-sdk (line=8)\n"); err == nil {
+		t.Fatal("missing manifest accepted")
 	}
 }
 

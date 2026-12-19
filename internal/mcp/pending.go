@@ -130,6 +130,8 @@ func (h *Handler) RunPendingAction(ctx context.Context, a pending.Action) (strin
 	}})
 }
 
+const queuedAPKFingerprint = "install_fingerprint"
+
 // actionRunArgs is what the caller of a run adds to it.
 type actionRunArgs struct {
 	// Confirm, when set, is asked immediately before the action replaces
@@ -329,6 +331,8 @@ func (h *Handler) runAction(ctx context.Context, a pending.Action, args *actionR
 		}
 		defer h.dropSnapshot(snap)
 		switch {
+		case a.Params[queuedAPKFingerprint] != "" && a.Params[queuedAPKFingerprint] != snap.Source.Fingerprint:
+			return "", fmt.Errorf("superseded: %s changed since it was queued", filepath.Base(src))
 		case args.Fingerprint != "" && snap.Source.Fingerprint != args.Fingerprint:
 			return "", standing.Deferred("the build changed after it was checked; the next check takes the new one")
 		case args.BundleID != "" && (snap.BundleID != args.BundleID || snap.VersionCode != args.Version):
@@ -1002,6 +1006,13 @@ func (h *Handler) handlePendingAdd(args map[string]any) (*mcpgo.CallToolResult, 
 				return toolErr("%v", err)
 			}
 			params["install"] = install
+			if platform == "android" {
+				build, err := identifyBuild(install, nil)
+				if err != nil {
+					return toolErr("pending_add: identify the APK being queued: %v", err)
+				}
+				params[queuedAPKFingerprint] = build.Fingerprint
+			}
 		}
 		if launch != "" {
 			params["launch"] = launch

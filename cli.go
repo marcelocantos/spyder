@@ -69,9 +69,9 @@ func init() {
 		{"terminate-app", "spyder terminate-app <device> <bundle-id> [--as OWNER]", runTerminateApp},
 		{"installed-version", "spyder installed-version <device> <bundle-id> [--json]", runInstalledVersion},
 		{"is-running", "spyder is-running <device> <bundle-id> [--json]", runIsRunning},
-		{"install", "spyder install (<device>|--all-physical) <path> [part...] [--as OWNER]  (an APK takes its OBB files along)", runInstall},
+		{"install", "spyder install (<device>|--all-physical) <path> [part...] [--as OWNER] [--allow-downgrade]  (an APK takes its OBB files along)", runInstall},
 		{"uninstall", "spyder uninstall <device> <bundle-id> [--as OWNER]", runUninstall},
-		{"deploy", "spyder deploy (<device>|--all-physical) <path> [part...] [--bundle-id ID] [--as OWNER]  (an APK takes its OBB files along; refuses stream player — use launch-player)", runDeploy},
+		{"deploy", "spyder deploy (<device>|--all-physical) <path> [part...] [--bundle-id ID] [--as OWNER] [--allow-downgrade]  (an APK takes its OBB files along; refuses stream player — use launch-player)", runDeploy},
 		{"launch-player", "spyder launch-player <device> [--server NAME] [--path PATH] [--as OWNER]", runLaunchPlayer},
 		{"reserve", "spyder reserve (<device>|--on PREDICATE|--selector JSON|--platform PLATFORM [--model FAMILY] [--tag TAG]...) [--as OWNER] [--ttl SECONDS] [--note TEXT] [--wait DURATION]", runReserve},
 		{"release", "spyder release <device> [--as OWNER]", runRelease},
@@ -996,7 +996,7 @@ func runTerminateApp(args []string) {
 }
 
 func runInstall(args []string) {
-	pf, ctx, cancel := setupCommand("install", args, []string{"--as"}, []string{"--all-physical"}, clitimeout.DefaultInstall)
+	pf, ctx, cancel := setupCommand("install", args, []string{"--as"}, []string{"--all-physical", "--allow-downgrade"}, clitimeout.DefaultInstall)
 	defer cancel()
 	device, files := splitDeviceAndFiles("install", pf)
 	if d := artifactInstallTimeout(pf, clitimeout.DefaultInstall, files, false); d != clitimeout.DefaultInstall {
@@ -1009,6 +1009,9 @@ func runInstall(args []string) {
 		owner = deriveOwner("")
 	}
 	extra := map[string]any{}
+	if pf.bools["--allow-downgrade"] {
+		extra["allow_downgrade"] = true
+	}
 	if len(files) > 1 {
 		extra["parts"] = files[1:]
 	}
@@ -1070,7 +1073,7 @@ func runUninstall(args []string) {
 }
 
 func runDeploy(args []string) {
-	pf, ctx, cancel := setupCommand("deploy", args, []string{"--as", "--bundle-id"}, []string{"--all-physical"}, clitimeout.DefaultDeploy)
+	pf, ctx, cancel := setupCommand("deploy", args, []string{"--as", "--bundle-id"}, []string{"--all-physical", "--allow-downgrade"}, clitimeout.DefaultDeploy)
 	defer cancel()
 	device, files := splitDeviceAndFiles("deploy", pf)
 	if d := artifactInstallTimeout(pf, clitimeout.DefaultDeploy, files, true); d != clitimeout.DefaultDeploy {
@@ -1083,6 +1086,9 @@ func runDeploy(args []string) {
 		owner = deriveOwner("")
 	}
 	extra := map[string]any{}
+	if pf.bools["--allow-downgrade"] {
+		extra["allow_downgrade"] = true
+	}
 	if bid := pf.flags["--bundle-id"]; bid != "" {
 		extra["bundle_id"] = bid
 	}

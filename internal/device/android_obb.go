@@ -18,10 +18,11 @@ import (
 	"github.com/marcelocantos/spyder/internal/androidobb"
 )
 
-// APKIdentity is what `aapt dump badging` says about an APK.
+// APKIdentity is what the APK's manifest says about the package.
 type APKIdentity struct {
-	Package     string
-	VersionCode string
+	Package         string
+	VersionCode     string // Low 32 bits, used in expansion file names.
+	LongVersionCode string // Full version, as reported by Android's package manager.
 }
 
 // readAPKIdentity is ReadAPKIdentity; tests replace it.
@@ -34,38 +35,58 @@ func ReadAPKIdentity(apkPath string) (APKIdentity, error) {
 		return APKIdentity{}, err
 	}
 	var outBuf, errBuf bytes.Buffer
-	cmd := exec.Command(aapt, "dump", "badging", apkPath)
+	cmd := exec.Command(aapt, "dump", "xmltree", apkPath, "AndroidManifest.xml")
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 	if err := cmd.Run(); err != nil {
-		return APKIdentity{}, fmt.Errorf("aapt dump badging: %v: %s", err, truncate(errBuf.String(), 200))
+		return APKIdentity{}, fmt.Errorf("aapt dump xmltree: %v: %s", err, truncate(errBuf.String(), 200))
 	}
-	return parseBadging(outBuf.String())
+	return parseAPKManifest(outBuf.String())
 }
 
-// parseBadging reads the `package:` line of `aapt dump badging`:
-//
-//	package: name='com.example.app' versionCode='254' versionName='3.28' ...
-func parseBadging(out string) (APKIdentity, error) {
-	for _, line := range strings.Split(out, "\n") {
-		if !strings.HasPrefix(line, "package:") {
+// Badging omits versionCodeMajor. Read the root manifest attributes by
+// resource ID, so the names are independent of the namespace prefix.
+func parseAPKManifest(out string) (APKIdentity, error) {
+	const versionCodeID, versionCodeMajorID = "(0x0101021b)", "(0x01010577)"
+	var id APKIdentity
+	var low, major uint64
+	var inManifest bool
+	for line := range strings.SplitSeq(out, "\n") {
+		line = strings.TrimSpace(line)
+		if !inManifest {
+			inManifest = strings.HasPrefix(line, "E: manifest ")
 			continue
 		}
-		var id APKIdentity
-		for _, field := range strings.Fields(line) {
-			if v, ok := strings.CutPrefix(field, "name="); ok {
-				id.Package = strings.Trim(v, "'")
+		if !strings.HasPrefix(line, "A: ") {
+			break // child elements do not describe the installed package
+		}
+		key, val, _ := strings.Cut(line, "=")
+		switch {
+		case key == "A: package":
+			quoted, _ := strings.CutPrefix(val, `"`)
+			id.Package, _, _ = strings.Cut(quoted, `"`)
+		case strings.HasSuffix(key, versionCodeID), strings.HasSuffix(key, versionCodeMajorID):
+			text, ok := strings.CutPrefix(val, "(type 0x10)")
+			if !ok {
+				text, ok = strings.CutPrefix(val, "(type 0x11)")
 			}
-			if v, ok := strings.CutPrefix(field, "versionCode="); ok {
-				id.VersionCode = strings.Trim(v, "'")
+			n, err := strconv.ParseUint(text, 0, 32)
+			if !ok || err != nil {
+				return APKIdentity{}, fmt.Errorf("invalid Android manifest version: %s", line)
+			}
+			if strings.HasSuffix(key, versionCodeMajorID) {
+				major = n
+			} else {
+				low = n
+				id.VersionCode = strconv.FormatUint(n, 10)
 			}
 		}
-		if id.Package == "" {
-			return APKIdentity{}, errors.New("package name not found in aapt output")
-		}
-		return id, nil
 	}
-	return APKIdentity{}, errors.New("no package line in aapt output")
+	if !validPackageName(id.Package) {
+		return APKIdentity{}, errors.New("package name not found in aapt output")
+	}
+	id.LongVersionCode = strconv.FormatUint(major<<32|low, 10)
+	return id, nil
 }
 
 // findAapt prefers aapt on PATH, then the newest build-tools in the

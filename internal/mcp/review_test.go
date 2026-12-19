@@ -2019,3 +2019,114 @@ func TestInteractiveDispatchAndScriptBoundaries(t *testing.T) {
 		}
 	}
 }
+
+type versionedActivityAdapter struct {
+	*activityAdapter
+	state device.PackageState
+	err   error
+}
+
+func (a *versionedActivityAdapter) PackageState(context.Context, string, string) (device.PackageState, error) {
+	return a.state, a.err
+}
+
+func TestAndroidInstallRefusesOlderAPK(t *testing.T) {
+	h, ad := newInUseHandler(t)
+	ad.set(asleep, nil)
+	calls := &touched{}
+	recordCalls(ad, calls)
+	h.android = &versionedActivityAdapter{activityAdapter: ad, state: device.PackageState{Present: true, VersionCode: "380"}}
+	apk := writeAPKOf(t, t.TempDir(), "old.apk", appName, "377", time.Now().Add(-time.Hour))
+
+	for _, verb := range []string{"install_app", "deploy_app"} {
+		result, err := h.Dispatch(context.Background(), verb, map[string]any{"device": "Fold", "path": apk, "bundle_id": appName})
+		if err != nil || !result.IsError || !strings.Contains(fmt.Sprint(result.Content), "377") || !strings.Contains(fmt.Sprint(result.Content), "380") {
+			t.Errorf("%s: want refusal with both versions, got %v, %v", verb, result, err)
+		}
+	}
+	a := pending.Action{ID: "pa-old", Device: "Fold", DeviceID: "FOLDSERIAL", Platform: "android",
+		Script: pendingShorthand, Params: map[string]string{"install": apk, "launch": appName}}
+	if _, err := h.RunPendingAction(context.Background(), a); err == nil || !strings.Contains(err.Error(), "377") || !strings.Contains(err.Error(), "380") {
+		t.Errorf("pending install: want refusal with both versions, got %v", err)
+	}
+	if got := calls.all(); len(got) != 0 {
+		t.Fatalf("a refused plan touched the app: %v", got)
+	}
+}
+
+func TestPendingRefusesAnAPKRebuiltAfterRegistration(t *testing.T) {
+	h, ad := newInUseHandler(t)
+	ad.set(asleep, nil)
+	calls := &touched{}
+	recordCalls(ad, calls)
+	m, err := pending.Open(&pending.Args{Path: filepath.Join(t.TempDir(), "pending.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.SetPending(m)
+	dir := t.TempDir()
+	path := writeAPKOf(t, dir, "app.apk", appName, "377", time.Now().Add(-time.Hour))
+	result, err := h.handlePendingAdd(map[string]any{"device": "Fold", "install": path, "t3_thread": "test"})
+	if err != nil || result.IsError {
+		t.Fatalf("register action: %v, %v", result, err)
+	}
+	a := m.List()[0]
+	writeAPKOf(t, dir, "app.apk", appName, "380", time.Now().Add(-time.Minute))
+	if _, err := h.RunPendingAction(context.Background(), a); err == nil || !strings.Contains(err.Error(), "changed since it was queued") {
+		t.Errorf("pending install: want changed-artifact refusal, got %v", err)
+	}
+	if got := calls.all(); len(got) != 0 {
+		t.Fatalf("a refused action touched the app: %v", got)
+	}
+}
+
+func TestAndroidInstallChecksAtSubmissionAndOnlyForcesOnRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name, installed, wantCommand string
+		force, wantRefusal           bool
+	}{
+		{name: "stale at submission", installed: "380", wantRefusal: true},
+		{name: "upgrade", installed: "376", wantCommand: "pm install -r /data/local/tmp/"},
+		{name: "equal version", installed: "377", wantCommand: "pm install -r /data/local/tmp/"},
+		{name: "forced downgrade", installed: "380", force: true, wantCommand: "pm install -r -d /data/local/tmp/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := newInUseHandler(t)
+			h.android = device.NewAndroidAdapter()
+			apk := writeAPKOf(t, t.TempDir(), "incoming.apk", appName, "377", time.Now().Add(-time.Hour))
+			var staged, cleaned bool
+			var submitted string
+			defer device.SetAndroidAdbForTest(func(_ context.Context, args ...string) ([]byte, []byte, error) {
+				cmd := strings.Join(args, " ")
+				switch {
+				case strings.Contains(cmd, " push "):
+					staged = true
+				case strings.Contains(cmd, "dumpsys package"):
+					version := "376"
+					if staged {
+						version = tc.installed
+					}
+					return []byte("pm=ok\npackage:" + appName + "\nPackage [" + appName + "]\nversionCode=" + version + "\nprobe=done\n"), nil, nil
+				case strings.Contains(cmd, "pm install "):
+					submitted = cmd
+				case strings.Contains(cmd, "shell rm -f "):
+					cleaned = true
+				}
+				return []byte("Success\n"), nil, nil
+			})()
+			result, err := h.Dispatch(context.Background(), "install_app", map[string]any{
+				"device": "Fold", "path": apk, "allow_downgrade": tc.force,
+			})
+			if err != nil || result.IsError != tc.wantRefusal {
+				t.Fatalf("install: %v, %v", result, err)
+			}
+			if tc.wantRefusal {
+				if !staged || !cleaned || submitted != "" || !strings.Contains(fmt.Sprint(result.Content), "installed versionCode 380") {
+					t.Fatalf("stale transfer not refused and cleaned: staged=%t cleaned=%t submitted=%q result=%v", staged, cleaned, submitted, result)
+				}
+			} else if !strings.Contains(submitted, tc.wantCommand) {
+				t.Fatalf("install submitted %q, want %q", submitted, tc.wantCommand)
+			}
+		})
+	}
+}
