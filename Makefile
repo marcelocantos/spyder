@@ -70,9 +70,11 @@ export GOWORK
 # parent shell with CGO_ENABLED=0 cannot silently drop SecItem*.
 bin/spyder: $(shell find . -name '*.go' -not -path './bin/*' -not -path './cmd/*' 2>/dev/null) go.mod go.sum internal/dashboard/index.html
 	@mkdir -p bin
-	@tmp=$$(mktemp bin/.spyder.XXXXXX); \
-	PKG_CONFIG_PATH="$$(./scripts/sodium-pkgconfig.sh)" CGO_ENABLED=1 go build -ldflags "-X main.version=dev $(STAMP_LDFLAGS)" -o "$$tmp" .; \
-	mv -f "$$tmp" bin/spyder
+	@set -eu; \
+	tmp=$$(mktemp bin/.spyder.build.XXXXXX); \
+	trap 'rm -f "$$tmp"' EXIT; \
+	PKG_CONFIG_PATH="$$(./scripts/sodium-pkgconfig.sh)" CGO_ENABLED=1 go build -ldflags "-X main.version=dev $(STAMP_LDFLAGS)" -o "$$tmp" . && \
+	./scripts/atomic-install.sh "$$tmp" bin/spyder
 
 # sign attaches a stable Developer ID Application (or fallback Apple
 # Development) identity and reverse-DNS identifiers so keychain ACLs do not
@@ -90,9 +92,11 @@ sign: bin/spyder bin/ios bin/spyder-killusbmuxd
 # privilege. See cmd/spyder-killusbmuxd/main.go for sudoers setup.
 bin/spyder-killusbmuxd: cmd/spyder-killusbmuxd/main.go
 	@mkdir -p bin
-	@tmp=$$(mktemp bin/.spyder-killusbmuxd.XXXXXX); \
-	go build -o "$$tmp" ./cmd/spyder-killusbmuxd; \
-	mv -f "$$tmp" bin/spyder-killusbmuxd
+	@set -eu; \
+	tmp=$$(mktemp bin/.spyder-killusbmuxd.build.XXXXXX); \
+	trap 'rm -f "$$tmp"' EXIT; \
+	go build -o "$$tmp" ./cmd/spyder-killusbmuxd && \
+	./scripts/atomic-install.sh "$$tmp" bin/spyder-killusbmuxd
 
 # bin/ios is the bundled go-ios CLI / tunnel daemon. spyder spawns
 # `ios tunnel start --userspace` as a subprocess for iOS-17+ RSD
@@ -110,9 +114,11 @@ bin/spyder-killusbmuxd: cmd/spyder-killusbmuxd/main.go
 # is considered up-to-date and `make build` silently ships the old ios.
 bin/ios: go.mod go.sum
 	@mkdir -p bin
-	@tmp=$$(mktemp bin/.ios.XXXXXX); \
-	go build -mod=mod -o "$$tmp" github.com/danielpaulus/go-ios; \
-	mv -f "$$tmp" bin/ios
+	@set -eu; \
+	tmp=$$(mktemp bin/.ios.build.XXXXXX); \
+	trap 'rm -f "$$tmp"' EXIT; \
+	go build -mod=mod -o "$$tmp" github.com/danielpaulus/go-ios && \
+	./scripts/atomic-install.sh "$$tmp" bin/ios
 
 # Patched go-ios packages whose own tests guard spyder against a
 # regression in the pinned fork (🎯T195: browseApps on a dead connection).
@@ -127,8 +133,12 @@ test:
 # the real pigeon relay binary, built from the pigeon module spyder links.
 pigeon-relay-test:
 	@mkdir -p bin
+	@set -eu; \
+	tmp=$$(mktemp "$(CURDIR)/bin/.pigeon-relay.build.XXXXXX"); \
+	trap 'rm -f "$$tmp"' EXIT; \
 	cd "$$(go list -m -f '{{.Dir}}' github.com/marcelocantos/pigeon)" && \
-	  GOWORK=off CGO_ENABLED=1 go build -o "$(CURDIR)/bin/pigeon-relay" ./cmd/pigeon
+	  GOWORK=off CGO_ENABLED=1 go build -o "$$tmp" ./cmd/pigeon && \
+	  "$(CURDIR)/scripts/atomic-install.sh" "$$tmp" "$(CURDIR)/bin/pigeon-relay"
 	SPYDER_PIGEON_RELAY_BIN="$(CURDIR)/bin/pigeon-relay" CGO_ENABLED=1 \
 	  go test -count=1 -run '^TestAgainstRelayBinary$$' ./internal/pigeonback
 
@@ -155,8 +165,18 @@ bullseye:
 	@test -z "$$(gofmt -l .)" && echo "✓ fmt" || \
 	 (echo "✗ gofmt issues:"; gofmt -l .; exit 1)
 	@CGO_ENABLED=1 go vet ./... && echo "✓ vet"
-	@CGO_ENABLED=1 go build -ldflags "-X main.version=dev $(STAMP_LDFLAGS)" -o bin/spyder . && echo "✓ build"
-	@go build -mod=mod -o bin/ios github.com/danielpaulus/go-ios && echo "✓ build ios"
+	@set -eu; \
+	mkdir -p bin; \
+	tmp=$$(mktemp bin/.spyder.build.XXXXXX); \
+	trap 'rm -f "$$tmp"' EXIT; \
+	CGO_ENABLED=1 go build -ldflags "-X main.version=dev $(STAMP_LDFLAGS)" -o "$$tmp" . && \
+	./scripts/atomic-install.sh "$$tmp" bin/spyder && echo "✓ build"
+	@set -eu; \
+	mkdir -p bin; \
+	tmp=$$(mktemp bin/.ios.build.XXXXXX); \
+	trap 'rm -f "$$tmp"' EXIT; \
+	go build -mod=mod -o "$$tmp" github.com/danielpaulus/go-ios && \
+	./scripts/atomic-install.sh "$$tmp" bin/ios && echo "✓ build ios"
 	@CGO_ENABLED=1 env -u SPYDER_LIVE_WIFI_SERIAL -u SPYDER_LIVE_WIFI_APK -u SPYDER_LIVE_WIFI_RECONNECT go test ./... $(GOIOS_GUARD_PKGS) && echo "✓ tests"
 	@if [ "$(shell uname -s)" = Darwin ]; then $(MAKE) check-wire && echo "✓ check-wire"; fi
 	@$(MAKE) -s pigeon-relay-test >/dev/null && echo "✓ pigeon relay"

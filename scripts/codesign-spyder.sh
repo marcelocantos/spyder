@@ -17,8 +17,15 @@
 #   SPYDER_CODESIGN_IDENTITY="Developer ID Application: …" ./scripts/codesign-spyder.sh
 set -euo pipefail
 
-BIN="${1:-bin/spyder}"
-BUNDLE_ID="${2:-com.marcelocantos.spyder}"
+# atomic-install calls this script on the unpublished temp file. The outer
+# invocation only publishes, so codesign never rewrites the live inode.
+if [[ "${SPYDER_SIGNING_STAGE:-}" == "1" ]]; then
+  BIN="${1:?}"
+  BUNDLE_ID="${SPYDER_SIGN_ID:?}"
+else
+  BIN="${1:-bin/spyder}"
+  BUNDLE_ID="${2:-com.marcelocantos.spyder}"
+fi
 TEAM_ID="${SPYDER_CODESIGN_TEAM_ID:-N29CRQ669R}"
 
 if [[ ! -f "$BIN" ]]; then
@@ -87,25 +94,22 @@ if [[ "$IDENTITY" == *"Apple Development"* ]]; then
   TIMESTAMP_OPT="--timestamp=none"
 fi
 
-echo "codesign-spyder: signing $BIN"
-echo "  team:       ${TEAM_ID}"
-echo "  identity:   $IDENTITY"
-echo "  identifier: $BUNDLE_ID"
-echo "  timestamp:  $TIMESTAMP_OPT"
+if [[ "${SPYDER_SIGNING_STAGE:-}" == "1" ]]; then
+  echo "codesign-spyder: signing $BIN"
+  echo "  team:       ${TEAM_ID}"
+  echo "  identity:   $IDENTITY"
+  echo "  identifier: $BUNDLE_ID"
+  echo "  timestamp:  $TIMESTAMP_OPT"
+  codesign --force --sign "$IDENTITY" \
+    --identifier "$BUNDLE_ID" \
+    --options runtime \
+    "$TIMESTAMP_OPT" \
+    "$BIN"
+  exit 0
+fi
 
-# Sign a sibling copy and rename it onto BIN. codesign --force on the live
-# file invalidates mapped pages and macOS kills the running process.
-stage=$(mktemp "${BIN}.sign.XXXXXXXX")
-trap 'rm -f "$stage"' EXIT
-cp "$BIN" "$stage"
-chmod u+w "$stage"
-codesign --force --sign "$IDENTITY" \
-  --identifier "$BUNDLE_ID" \
-  --options runtime \
-  "$TIMESTAMP_OPT" \
-  "$stage"
-
-codesign -dv --verbose=4 "$stage" 2>&1 | grep -E '^(Identifier|Authority|TeamIdentifier|Signature|Timestamp)=' || true
-mv -f "$stage" "$BIN"
-trap - EXIT
-echo "codesign-spyder: ok"
+# Publish by rename. atomic-install chmods 0755 after this returns;
+# signing the mktemp copy used to leave the binary mode 0600.
+export SPYDER_SIGN_ID="$BUNDLE_ID"
+export SPYDER_SIGNING_STAGE=1
+exec "$(CDPATH='' cd "$(dirname "$0")" && pwd)/atomic-install.sh" "$BIN" "$BIN" --sign "$0"
