@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -194,6 +195,59 @@ func TestWaitForRegistry_SlowProbeDoesNotOverrunBudget(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "startup budget") {
 		t.Fatalf("err=%v elapsed=%s", err, elapsed)
+	}
+}
+
+// Start's first registry probe used to ignore the caller's deadline.
+// A running tunnel whose registry list is slower than that deadline
+// must come back within the deadline and must not be replaced.
+func TestStart_FirstProbeRespectsDeadline(t *testing.T) {
+	oldAnswers := registryAnswers
+	oldAlive := pidAlive
+	oldSignal := signalPID
+	registryAnswers = func(string, int) error {
+		time.Sleep(time.Second)
+		return nil
+	}
+	pidAlive = func(pid int) bool { return pid == 4242 }
+	signalled := false
+	signalPID = func(int, syscall.Signal) error {
+		signalled = true
+		return nil
+	}
+	t.Cleanup(func() {
+		registryAnswers = oldAnswers
+		pidAlive = oldAlive
+		signalPID = oldSignal
+	})
+	t.Setenv(paths.DataDirEnv, t.TempDir())
+	t.Cleanup(DisablePortClaimForTest())
+
+	started := filepath.Join(t.TempDir(), "started")
+	script := filepath.Join(t.TempDir(), "ios")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ntouch \"$STARTED\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STARTED", started)
+	s := New(script, "127.0.0.1", 60105)
+	s.adoptedPID = 4242
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	begin := time.Now()
+	err := s.Start(ctx)
+	elapsed := time.Since(begin)
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("first registry probe ignored the deadline: %s err=%v", elapsed, err)
+	}
+	if err == nil || (!errors.Is(err, context.DeadlineExceeded) && !strings.Contains(err.Error(), "startup budget")) {
+		t.Fatalf("err=%v elapsed=%s", err, elapsed)
+	}
+	if signalled {
+		t.Fatal("Start signalled the running tunnel after a slow probe")
+	}
+	if _, statErr := os.Stat(started); statErr == nil {
+		t.Fatal("Start spawned a tunnel after the deadline")
 	}
 }
 

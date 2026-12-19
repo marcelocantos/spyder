@@ -166,6 +166,16 @@ func dkSupervisor(host *AutomationHost) *agent.Supervisor {
 	})
 }
 
+// dkSupervisorFree is the resident supervisor with nobody holding a
+// reservation, so an unattended tick may launch.
+func dkSupervisorFree(host *AutomationHost) *agent.Supervisor {
+	return agent.NewSupervisor(&agent.SupervisorArgs{
+		RunnerBundleFor: host.RunnerBundleFor,
+		Probe:           host.Probe,
+		Effects:         host.Effects(),
+	})
+}
+
 func TestDeviceKit_BackendIsPerDevice(t *testing.T) {
 	var pid atomic.Int64
 	host := dkHost(t, &pid)

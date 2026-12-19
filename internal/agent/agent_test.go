@@ -449,7 +449,7 @@ func TestTick_RebootWhileIdleStaysRebooted(t *testing.T) {
 }
 
 func TestSupervisor_TickRestartsOnlyUnhealthy(t *testing.T) {
-	h := &harness{obs: healthyObs(), holder: "alice", held: true}
+	h := &harness{obs: healthyObs()}
 	s := h.supervisor()
 	snap, err := s.Tick("phone")
 	if err != nil {
@@ -623,6 +623,41 @@ func TestTick_RebootGivesFreshBudget(t *testing.T) {
 	up, err := s.Tick("phone")
 	if err != nil || !up.Ready || !up.Relaunched || h.launches != 2 {
 		t.Fatalf("after reboot %+v err=%v launches=%d", up, err, h.launches)
+	}
+}
+
+// A reservation owns the device. Retry is already refused and reconnect
+// keeps the attempt budget, and a tick must not launch either. The
+// holder's Ensure is the one path that may start the runner. Once the
+// reservation is gone, an unattended tick launches again.
+func TestTick_DoesNotLaunchWhileReserved(t *testing.T) {
+	h := &harness{obs: healthyObs(), holder: "job", held: true}
+	h.obs.RunnerAlive = false
+	h.obs.Authorized = false
+	h.obs.Installed = false
+	h.obs.RunnerPID = 0
+	s := h.supervisor()
+	if _, err := s.Attend("phone"); err == nil || h.launches != 0 || h.installs != 0 {
+		t.Fatalf("attend while reserved: err=%v launches=%d installs=%d", err, h.launches, h.installs)
+	}
+	if _, err := s.Reconnect("phone"); err != nil || h.resets != 0 {
+		t.Fatalf("reconnect while reserved: err=%v resets=%d", err, h.resets)
+	}
+	snap, err := s.Tick("phone")
+	if err != nil || h.launches != 0 || h.installs != 0 || snap.Relaunched || snap.Reinstalled {
+		t.Fatalf("tick launched under reservation: %+v launches=%d installs=%d err=%v", snap, h.launches, h.installs, err)
+	}
+	snap, err = s.Ensure("phone", "job")
+	if err != nil || !snap.Relaunched || h.launches != 1 || h.installs != 1 {
+		t.Fatalf("holder ensure: %+v launches=%d installs=%d err=%v", snap, h.launches, h.installs, err)
+	}
+	h.held = false
+	h.obs.RunnerAlive = false
+	h.obs.Authorized = false
+	h.obs.RunnerPID = 0
+	snap, err = s.Tick("phone")
+	if err != nil || !snap.Relaunched || h.launches != 2 {
+		t.Fatalf("unreserved tick: %+v launches=%d err=%v", snap, h.launches, err)
 	}
 }
 

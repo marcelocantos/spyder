@@ -177,13 +177,27 @@ func TestDeviceKit_LaunchExitIsSurfacedAndCounted(t *testing.T) {
 		fmt.Fprintf(out, "runwda: device said no %d\n", n)
 		return errors.New("exit status 3")
 	}
-	sup := dkSupervisor(host)
+	reserved := true
+	sup := agent.NewSupervisor(&agent.SupervisorArgs{
+		RunnerBundleFor: host.RunnerBundleFor,
+		Probe:           host.Probe,
+		OwnerOf: func(string) (string, bool) {
+			if !reserved {
+				return "", false
+			}
+			return "alice", true
+		},
+		Effects: host.Effects(),
+	})
 	snap, err := sup.Ensure("dut", "alice")
 	if err != nil || snap.Condition != agent.CondConsentPending || snap.Attempts != 1 {
 		t.Fatalf("pending %+v err=%v", snap, err)
 	}
 	exit <- struct{}{}
 	waitFor(t, "launch exit", func() bool { return !host.ChannelOpen("dut") })
+	// The exit is one attempt. The relaunch is unattended, so it waits
+	// until the reservation is gone.
+	reserved = false
 	snap, err = sup.Tick("dut")
 	if err != nil {
 		t.Fatal(err)
@@ -271,7 +285,7 @@ func TestDeviceKit_OrphanedSpyderHostIsReplaced(t *testing.T) {
 		return nil
 	}
 	t.Cleanup(func() { host.Shutdown() })
-	snap, err := dkSupervisor(host).Tick("dut")
+	snap, err := dkSupervisorFree(host).Tick("dut")
 	if err != nil || !snap.Ready || !snap.Relaunched || snap.Runner.PID != 91 {
 		t.Fatalf("startup tick %+v err=%v", snap, err)
 	}

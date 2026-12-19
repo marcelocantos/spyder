@@ -94,7 +94,7 @@ func TestDeviceKit_UnhealthyOrphanIsReplaced(t *testing.T) {
 	host.readyProbe = func(_ string, p int) bool { return p == 91 }
 	host.holdRun = func(ctx context.Context, _ string, _ io.Writer) error { pid.Store(91); <-ctx.Done(); return nil }
 	t.Cleanup(func() { host.Shutdown() })
-	snap, err := dkSupervisor(host).Tick("dut")
+	snap, err := dkSupervisorFree(host).Tick("dut")
 	if err != nil || !snap.Ready || !snap.Relaunched || snap.Runner.PID != 91 || !gone.Load() {
 		t.Fatalf("tick %+v err=%v gone=%v", snap, err, gone.Load())
 	}

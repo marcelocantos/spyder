@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/agent"
@@ -78,7 +79,7 @@ func (h *Handler) doneAgent(id string) {
 // noticeDeliveryBudget is how long one notice may occupy the delivery
 // lock. It outlasts the jevons subprocess budget so a killed notify
 // can still fall back to a banner before the next notice starts.
-const noticeDeliveryBudget = 6 * time.Second
+var noticeDeliveryBudget = 6 * time.Second
 
 // noteAgent records one snapshot, persists it, then delivers the
 // operator notice. Persistence happens first, and delivery does not
@@ -92,33 +93,95 @@ func (h *Handler) noteAgent(snap agent.Snapshot) {
 	raise := h.planAgentNotice(snap)
 	h.saveAgentHealth()
 	if raise != nil {
-		h.deliverAgentNotice(raise)
+		h.deliverAgentNotice(snap.DeviceID, raise)
 	}
 }
 
-func (h *Handler) deliverAgentNotice(fn func()) {
+// noticeSlot is the newest delivery planned for one device. seq moves
+// only forward. A call whose seq is no longer newest is dropped, and a
+// call that already entered the sink re-asserts latest when it finishes.
+type noticeSlot struct {
+	mu     sync.Mutex
+	seq    uint64
+	latest func()
+}
+
+func (h *Handler) noticeSlot(id string) *noticeSlot {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.noticeSlots == nil {
+		h.noticeSlots = map[string]*noticeSlot{}
+	}
+	slot := h.noticeSlots[id]
+	if slot == nil {
+		slot = &noticeSlot{}
+		h.noticeSlots[id] = slot
+	}
+	return slot
+}
+
+func (h *Handler) deliverAgentNotice(deviceID string, fn func()) {
+	if h == nil || deviceID == "" || fn == nil {
+		return
+	}
+	slot := h.noticeSlot(deviceID)
+	slot.mu.Lock()
+	slot.seq++
+	seq := slot.seq
+	slot.latest = fn
+	slot.mu.Unlock()
+
 	h.noticeWG.Add(1)
-	go func() {
-		defer h.noticeWG.Done()
-		h.noticeMu.Lock()
-		defer h.noticeMu.Unlock()
+	go h.runNotice(deviceID, seq, fn)
+}
+
+// runNotice delivers fn unless a newer state for the device was planned
+// before the sink call. The delivery lock is not FIFO, and it is released
+// when the budget runs out while the sink call is still going. When that
+// call returns, the newest state is delivered again so a late raise cannot
+// be the last write.
+func (h *Handler) runNotice(deviceID string, seq uint64, fn func()) {
+	defer h.noticeWG.Done()
+	h.noticeMu.Lock()
+	defer h.noticeMu.Unlock()
+	for {
+		slot := h.noticeSlot(deviceID)
+		slot.mu.Lock()
+		latestSeq, latestFn := slot.seq, slot.latest
+		slot.mu.Unlock()
+		if latestSeq != seq || fn == nil {
+			return
+		}
 		done := make(chan struct{})
-		go func() {
-			fn()
+		go func(call func()) {
+			call()
 			close(done)
-		}()
+		}(fn)
 		timer := time.NewTimer(noticeDeliveryBudget)
-		defer timer.Stop()
 		select {
 		case <-done:
+			timer.Stop()
 		case <-timer.C:
-			slog.Warn("agent notice delivery timed out")
+			slog.Warn("agent notice delivery timed out", "device", deviceID)
+			h.noticeMu.Unlock()
+			<-done
+			h.noticeMu.Lock()
 		}
-	}()
+		slot.mu.Lock()
+		latestSeq, latestFn = slot.seq, slot.latest
+		slot.mu.Unlock()
+		if latestSeq == seq || latestFn == nil {
+			return
+		}
+		seq = latestSeq
+		fn = latestFn
+	}
 }
 
 // syncAgentNotices waits until queued notice deliveries finish. Tests
-// use it. A delivery that exceeds noticeDeliveryBudget is no longer waited on.
+// use it. A sink call that never returns is waited on. A call that
+// outruns noticeDeliveryBudget still finishes, then re-asserts the
+// newest state for that device.
 func (h *Handler) syncAgentNotices() {
 	if h != nil {
 		h.noticeWG.Wait()
@@ -381,6 +444,8 @@ func (h *Handler) restoreAgentHealth() {
 	if path == "" || sup == nil {
 		return
 	}
+	prior := filepath.Join(filepath.Dir(path), agentHealthPriorName)
+	fromPrior := false
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if !os.IsNotExist(err) {
@@ -389,7 +454,8 @@ func (h *Handler) restoreAgentHealth() {
 		}
 		// The first start after an upgrade has no agent-health.json.
 		// The previous daemon's blockers were exported beside it.
-		prior := filepath.Join(filepath.Dir(path), agentHealthPriorName)
+		// The export is consumed once, after it has been written back
+		// to the primary file, so a later start cannot resurrect it.
 		raw, err = os.ReadFile(prior)
 		if err != nil {
 			if !os.IsNotExist(err) {
@@ -397,6 +463,7 @@ func (h *Handler) restoreAgentHealth() {
 			}
 			return
 		}
+		fromPrior = true
 	}
 	var file agentHealthFile
 	if err := json.Unmarshal(raw, &file); err != nil {
@@ -416,5 +483,16 @@ func (h *Handler) restoreAgentHealth() {
 			LastVerifiedDetail: rec.LastVerifiedDetail,
 			Recovery:           rec.Recovery,
 		})
+	}
+	if !fromPrior {
+		return
+	}
+	h.saveAgentHealth()
+	if _, err := os.Stat(path); err != nil {
+		slog.Warn("agent health prior kept; primary was not written", "error", err)
+		return
+	}
+	if err := os.Rename(prior, prior+".consumed"); err != nil {
+		slog.Warn("agent health prior consume", "error", err)
 	}
 }

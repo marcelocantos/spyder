@@ -111,7 +111,7 @@ GOIOS_GUARD_PKGS := github.com/danielpaulus/go-ios/ios/installationproxy
 
 test:
 	CGO_ENABLED=1 env -u SPYDER_LIVE_WIFI_SERIAL -u SPYDER_LIVE_WIFI_APK -u SPYDER_LIVE_WIFI_RECONNECT go test ./... $(GOIOS_GUARD_PKGS)
-	@if [ "$$(uname -s)" = Darwin ]; then $(MAKE) check-wire; fi
+	@if [ "$(shell uname -s)" = Darwin ]; then $(MAKE) check-wire; fi
 	@$(MAKE) pigeon-relay-test
 
 # 🎯T93.2: the pigeon backend (pairing, catalogue, fragmented wire) against
@@ -149,7 +149,7 @@ bullseye:
 	@CGO_ENABLED=1 go build -ldflags "-X main.version=dev $(STAMP_LDFLAGS)" -o bin/spyder . && echo "✓ build"
 	@go build -mod=mod -o bin/ios github.com/danielpaulus/go-ios && echo "✓ build ios"
 	@CGO_ENABLED=1 env -u SPYDER_LIVE_WIFI_SERIAL -u SPYDER_LIVE_WIFI_APK -u SPYDER_LIVE_WIFI_RECONNECT go test ./... $(GOIOS_GUARD_PKGS) && echo "✓ tests"
-	@if [ "$$(uname -s)" = Darwin ]; then $(MAKE) check-wire && echo "✓ check-wire"; fi
+	@if [ "$(shell uname -s)" = Darwin ]; then $(MAKE) check-wire && echo "✓ check-wire"; fi
 	@$(MAKE) -s pigeon-relay-test >/dev/null && echo "✓ pigeon relay"
 	@dirty=$$(git status --porcelain | grep -vE 'bullseye\.yaml$$' || true); \
 	if [ -z "$$dirty" ]; then echo "✓ working tree clean"; \

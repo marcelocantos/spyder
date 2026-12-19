@@ -199,15 +199,18 @@ type Supervisor struct {
 }
 
 type machine struct {
-	id                 string
-	condition          Condition
-	runner             Runner
-	healthy            bool
-	autBundle          string
-	autRunning         bool
-	lease              bool
-	host               bool
-	owner              string
+	id         string
+	condition  Condition
+	runner     Runner
+	healthy    bool
+	autBundle  string
+	autRunning bool
+	lease      bool
+	host       bool
+	owner      string
+	// launchFor is the reservation holder who asked for this pass.
+	// Tick leaves it empty. It is cleared when the pass returns.
+	launchFor          string
 	ready              bool
 	consent            *Consent
 	pending            bool
@@ -406,6 +409,8 @@ func (s *Supervisor) ensureInLane(deviceID, owner string) (snap Snapshot, err er
 	m := s.machine(deviceID)
 	m.owner = owner
 	m.idle = false
+	m.launchFor = owner
+	defer func() { m.launchFor = "" }()
 	snap, err = s.advance(m, obs, true)
 	return snap, err
 }
@@ -797,7 +802,27 @@ func (s *Supervisor) noteConsent(m *machine, obs Observation) (Snapshot, error) 
 	return m.snapshot(false, false), nil
 }
 
+// mayLaunch is the reservation gate for installing or starting a runner.
+// It runs inside the device lane, from relaunch, so Tick, Ensure, Retry
+// and Attend all inherit it. A held reservation blocks every path except
+// the pass the holder opened with Ensure or Retry.
+func (s *Supervisor) mayLaunch(m *machine) bool {
+	holder, held := s.holder(m.id)
+	if !held {
+		return true
+	}
+	return holder != "" && m.launchFor == holder
+}
+
 func (s *Supervisor) relaunch(m *machine, obs Observation) (Snapshot, error) {
+	if !s.mayLaunch(m) {
+		m.ready = false
+		m.healthy = false
+		if m.condition == CondReady || m.condition == CondStartup || m.condition == "" {
+			m.condition = CondAgentFailure
+		}
+		return m.snapshot(false, false), nil
+	}
 	if m.attempts >= s.max {
 		m.condition = CondRetryExhausted
 		m.ready = false

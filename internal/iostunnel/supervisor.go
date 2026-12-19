@@ -490,8 +490,9 @@ func (s *Supervisor) RegistryListening() bool {
 	return registryAnswers(s.probeHost, s.probePort) == nil
 }
 
-// Alive implements health.ManagedProcess: process running AND registry responsive.
-func (s *Supervisor) Alive() bool {
+// processRunning reports whether the tunnel process this supervisor
+// tracks is still alive. It does not probe the registry.
+func (s *Supervisor) processRunning() bool {
 	s.mu.Lock()
 	running := s.cmd != nil && s.cmd.Process != nil
 	adopted := s.adoptedPID
@@ -499,7 +500,12 @@ func (s *Supervisor) Alive() bool {
 	if adopted > 0 {
 		running = pidAlive(adopted)
 	}
-	if !running {
+	return running
+}
+
+// Alive implements health.ManagedProcess: process running AND registry responsive.
+func (s *Supervisor) Alive() bool {
+	if !s.processRunning() {
 		return false
 	}
 	if err := registryAnswers(s.probeHost, s.probePort); err != nil {
@@ -509,6 +515,45 @@ func (s *Supervisor) Alive() bool {
 	s.registrySeen = true
 	s.mu.Unlock()
 	return true
+}
+
+// registryUp is Start's first probe. A process that is not running is
+// (false, nil), and Start may launch one. A running process whose
+// registry does not answer within the caller's deadline and the startup
+// budget is an error: Start must not replace that tunnel on a guess.
+func (s *Supervisor) registryUp(ctx context.Context) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if !s.processRunning() {
+		return false, nil
+	}
+	remaining := registryStartupBudget
+	if dl, ok := ctx.Deadline(); ok {
+		if d := time.Until(dl); d < remaining {
+			remaining = d
+		}
+	}
+	if remaining <= 0 {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		return false, errors.New("iostunnel registry did not answer before the startup budget")
+	}
+	err, answered := s.probeRegistry(ctx, remaining)
+	if !answered {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return false, errors.New("iostunnel registry did not answer before the startup budget")
+	}
+	if err != nil {
+		return false, nil
+	}
+	s.mu.Lock()
+	s.registrySeen = true
+	s.mu.Unlock()
+	return true, nil
 }
 
 // ownChildAlive reports whether the tunnel process this supervisor
@@ -608,7 +653,13 @@ func (s *Supervisor) probeRegistry(ctx context.Context, remaining time.Duration)
 func (s *Supervisor) Start(ctx context.Context) error {
 	// A healthy tunnel, ours or adopted, is already what Start asks for;
 	// replacing it would drop every resident runner riding on it.
-	if s.Alive() {
+	// This probe is bounded by the same budget as waitForRegistry. Alive
+	// is not: the health loop calls it on its own cadence.
+	up, err := s.registryUp(ctx)
+	if err != nil {
+		return err
+	}
+	if up {
 		return nil
 	}
 	if s.ownChildAlive() && !s.seenRegistry() {

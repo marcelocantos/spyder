@@ -253,8 +253,11 @@ type Handler struct {
 	agentSaveMu     sync.Mutex
 	// noticeMu keeps approval before ready when delivery is asynchronous.
 	// noticeWG lets a test wait until those deliveries finish.
-	noticeMu sync.Mutex
-	noticeWG sync.WaitGroup
+	// noticeSlots keeps only the latest delivery per device so an older
+	// raise cannot overtake the clear that replaced it.
+	noticeMu    sync.Mutex
+	noticeWG    sync.WaitGroup
+	noticeSlots map[string]*noticeSlot
 }
 
 // launchKey indexes launchTimes. The device dimension is the
