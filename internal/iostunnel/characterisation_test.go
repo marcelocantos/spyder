@@ -19,16 +19,18 @@ import (
 
 // Characterisation of tunnel ownership (🎯T272). The four legal modes are
 // idle, own child, adopted orphan, and released. cmd and adoptedPID are
-// never both set after Start, Stop, AdoptOrphan, or Release. The three
-// mode fields are a source count of eight combinations; a new bool,
-// pointer, or pid field fails that lock until the table and the baseline
-// move together.
+// never both set after Start, Stop, AdoptOrphan, or Release.
+// registrySeen (🎯T337) is not a fifth ownership mode. It records that
+// this process has seen the registry answer, so a later silence replaces
+// the child instead of waiting out the startup budget. The four fields
+// are a source count of sixteen combinations; a new bool, pointer, or
+// pid field fails that lock until the table and the baseline move together.
 
-const tunnelCombinationBaseline = 8
+const tunnelCombinationBaseline = 16
 
 // tunnelModeFields is the source order of Supervisor's ownership fields.
 // Strings, the probe port, and the mutex are payload, not modes.
-var tunnelModeFields = []string{"cmd", "adoptedPID", "released"}
+var tunnelModeFields = []string{"cmd", "adoptedPID", "released", "registrySeen"}
 
 func TestTunnelOwnershipModes(t *testing.T) {
 	t.Run("idle", func(t *testing.T) {
@@ -142,7 +144,7 @@ func assertNotBoth(t *testing.T, s *Supervisor) {
 }
 
 func TestTunnelFieldCombinations(t *testing.T) {
-	if len(tunnelModeFields) != 3 || 1<<len(tunnelModeFields) != tunnelCombinationBaseline {
+	if len(tunnelModeFields) == 0 || 1<<len(tunnelModeFields) != tunnelCombinationBaseline {
 		t.Fatalf("mode table %v; baseline combinations %d", tunnelModeFields, tunnelCombinationBaseline)
 	}
 	got := scanTunnelModeFields(t)

@@ -5,6 +5,7 @@ package iostunnel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -164,6 +165,101 @@ while true; do sleep 1; done
 		t.Fatalf("Name=%q", s.Name())
 	}
 	t.Log("Alive stayed true after registry 500 — go-ios client may not surface status; Name/ManagedProcess surface still valid")
+}
+
+// TestStart_WaitsForOwnChildRegistry is 🎯T337: a second Start while our
+// own child has not published the registry waits, and does not spawn
+// another tunnel.
+func TestStart_WaitsForOwnChildRegistry(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv(paths.DataDirEnv, t.TempDir())
+	attemptsPath := filepath.Join(tmp, "attempts")
+	scriptPath := filepath.Join(tmp, "fake-ios")
+	script := `#!/bin/sh
+attempts_file="$FAKE_IOS_ATTEMPTS"
+attempts=0
+if [ -f "$attempts_file" ]; then
+  attempts=$(cat "$attempts_file")
+fi
+attempts=$((attempts + 1))
+echo "$attempts" > "$attempts_file"
+trap 'exit 0' TERM
+while true; do
+  sleep 1
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_IOS_ATTEMPTS", attemptsPath)
+
+	var answer atomic.Bool
+	oldAnswers := registryAnswers
+	oldBudget, oldPoll := registryStartupBudget, registryStartupPoll
+	registryStartupBudget = 2 * time.Second
+	registryStartupPoll = 10 * time.Millisecond
+	registryAnswers = func(string, int) error {
+		if answer.Load() {
+			return nil
+		}
+		return errors.New("registry not up")
+	}
+	t.Cleanup(func() {
+		registryAnswers = oldAnswers
+		registryStartupBudget = oldBudget
+		registryStartupPoll = oldPoll
+	})
+	t.Cleanup(DisablePortClaimForTest())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := New(scriptPath, "127.0.0.1", 60105)
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop(context.Background())
+	deadline := time.Now().Add(2 * time.Second)
+	for readAttempts(t, attemptsPath) < 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("child did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- s.Start(ctx) }()
+	time.Sleep(150 * time.Millisecond)
+	if got := readAttempts(t, attemptsPath); got != 1 {
+		t.Fatalf("second Start spawned another tunnel: attempts=%d", got)
+	}
+	select {
+	case err := <-errCh:
+		t.Fatalf("second Start returned before the registry answered: %v", err)
+	default:
+	}
+	answer.Store(true)
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("second Start did not return once the registry answered")
+	}
+	if got := readAttempts(t, attemptsPath); got != 1 {
+		t.Fatalf("attempts=%d, want 1", got)
+	}
+}
+
+func readAttempts(t *testing.T, path string) int {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	return n
 }
 
 func min(a, b time.Duration) time.Duration {

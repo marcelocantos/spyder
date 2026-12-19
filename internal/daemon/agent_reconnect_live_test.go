@@ -81,7 +81,7 @@ func TestAgentReconnectAfterMissedPrompt_Live(t *testing.T) {
 	if missed.Ready || missed.ConsentPending || missed.Consent != nil {
 		t.Fatalf("expired prompt is still actionable: %+v", missed)
 	}
-	if !strings.Contains(missed.Recovery, "retry=true") || missed.Runner.PID != 0 || missed.HostPID != 0 {
+	if !strings.Contains(missed.Recovery, "spyder agent retry") || missed.Runner.PID != 0 || missed.HostPID != 0 {
 		t.Fatalf("ended launch needs attended retry guidance and no stale pids: %+v", missed)
 	}
 	before, err := os.ReadFile(logPath)

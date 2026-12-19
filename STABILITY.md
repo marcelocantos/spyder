@@ -125,9 +125,10 @@ builtin). `log_stream` is REST SSE only and is not in the verb table.
 | `port_forward_list` | `{device, owner?}`. | JSON `{device, platform, forwards:[…]}`. | Stable (🎯T111/T112) |
 | `system_alert` | `{device}`. | JSON `{device, alert: {showing, owner?, title?, message?, buttons?}}`. iOS only. | Beta (🎯T154) |
 | `system_alert_tap` | `{device, button, title_contains?, wait_ms?, owner?}`. | JSON `{device, tapped, before, after}`; errors when no alert shows or the button is absent. iOS only; needs the alert runner installed. | Beta (🎯T154) |
-| `agent_ensure` | `{device, owner, retry?: bool}`. | JSON agent `Snapshot` `{device_id, condition, runner{bundle_id,pid,install_gen}, runner_healthy, aut_running, lease_held, host_session, owner?, ready, boot_id?, consent?, consent_pending, host_pid?, last_exit?, attempts, relaunched, reinstalled, recovered}`. Reservation holder only. iOS only. | Beta (🎯T163, 🎯T175) |
+| `agent_ensure` | `{device, owner, retry?: bool}`. | JSON agent `Snapshot` `{device_id, condition, runner{bundle_id,pid,install_gen}, runner_healthy, aut_running, lease_held, host_session, owner?, ready, boot_id?, consent?, recovery?, consent_pending, host_pid?, last_exit?, attempts, relaunched, reinstalled, recovered, health{blocker, blocked_since, recovery, last_verified, last_verified_detail}}`. Reservation holder only. iOS only. | Beta (🎯T163, 🎯T175) |
+| `agent_retry` | `{device}`. | JSON agent `Snapshot`. No reservation. Call while holding the unlocked device; the call sends the approval prompt (about 60 s). | Beta (🎯T339) |
 | `agent_idle` | `{device, owner}`. | JSON agent `Snapshot`; the runner stays up. Reservation holder only. | Beta (🎯T163) |
-| `agent_status` | `{device}`. | JSON agent `Snapshot`. Read-only. | Beta (🎯T163) |
+| `agent_status` | `{device}`. | JSON agent `Snapshot`, including `health` (blocker, since, recovery, last verified reply). Read-only. | Beta (🎯T163, 🎯T339) |
 | `input_tap` | `{device, x, y, owner?}`. | Android: injected. iOS: clear error → app_input/mobile-mcp. | Stable (🎯T111/T112) |
 | `input_swipe` | `{device, x1, y1, x2, y2, duration_ms?, owner?}`. | Same Android/iOS split as tap. | Stable (🎯T111/T112) |
 | `device_setting` | `{device, key, value?, restore?, get?, owner?}`. Allowlist: `refresh_rate` (Android peak+min). | Android: JSON `{device, platform, result}` with action set/restore/get and current values. Restore **deletes** the pin. Unknown keys rejected (no adb shell). iOS: `"not supported"`. | Stable (🎯T130 / 🎯T112) — platform-honest |
@@ -671,9 +672,12 @@ JSON-RPC on device port 12004) for those devices. Unset or `alertrunner` keeps
 AlertRunner everywhere. An invalid value fails closed. The runner is launched
 with the bundled go-ios, has no lifetime limit, and is ready only after an
 explicit JSON-RPC answer. It is relaunched on each tick within the attempt
-cap, which resets on a reboot, a daemon restart, a confirmed USB
-detach/attach with a successfully rebuilt tunnel, or `agent_ensure` with
-`retry=true`. Reconnecting also clears a previous consent timeout. Startup
+cap when the fault is one the machine can repair. The cap resets on a
+reboot, a confirmed USB detach/attach with a successfully rebuilt tunnel,
+`agent_ensure` with `retry=true` from the reservation holder, or
+`spyder agent retry` / `agent_retry`. A daemon restart restores the consent
+incident and the attempt count; it does not refresh the cap and it does
+not send a prompt. Reconnecting also clears a previous consent timeout. Startup
 enumeration and duplicate attach events do not reset either failure.
 Spyder never reinstalls DeviceKit. It can adopt an answering runner
 from its own previous daemon and leaves foreign hosts alone. A live
@@ -683,8 +687,8 @@ re-counted meanwhile. Apple may end the attempt earlier; an expired attempt
 reports `consent_required` with `last_exit` and attended retry instructions
 in `recovery`. There is no actionable `consent` prompt after expiry.
 A stale on-device runner with no host is killed on the
-device and an unresponsive orphan from a previous daemon is stopped
-before relaunch. Every launch exit is logged with its status and output tail
+device and an orphan that answers not-ready is stopped before relaunch.
+A probe that cannot be read leaves the runner in place. Every launch exit is logged with its status and output tail
 and surfaced as `last_exit`. DeviceKit launch holds the per-device go-ios initializer lock
 for its settle window, which addresses the overlapping-startup residue
 above. The env var names, the `retry` parameter and the snapshot fields are

@@ -287,7 +287,7 @@ func TestAgentStatus_MissedApproval(t *testing.T) {
 	hint, _ := ended["recovery"].(string)
 	if pidOf(t, ended) != 0 || ended["host_pid"] != nil || ended["consent"] != nil ||
 		ended["ready"] != false || ended["runner_healthy"] != false || ended["last_exit"] != obs.LastExit ||
-		!strings.Contains(hint, "retry=true") || !strings.Contains(hint, "reservation") {
+		!strings.Contains(hint, "spyder agent retry") {
 		t.Fatalf("ended launch %+v", ended)
 	}
 	obs.ConsentRequired = false
@@ -304,8 +304,9 @@ func pidOf(t *testing.T, snap map[string]any) int {
 	return int(pid)
 }
 
-// retry=true is the attended way out of RetryExhausted (🎯T175). It is
-// still owner-only; plain agent_ensure keeps the cap.
+// retry=true is the reservation holder's way out of RetryExhausted
+// (🎯T175). The owner command that needs no reservation is agent_retry.
+// Plain agent_ensure keeps the cap.
 func TestAgentHandlers_RetryIsAttendedAndOwnerOnly(t *testing.T) {
 	const dev = "00008110-1111222233334444"
 	h, store := newHandlerWithReservations(t, &stubAdapter{}, nil)

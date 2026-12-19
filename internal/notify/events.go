@@ -44,6 +44,8 @@ func EventTypes() []EventType {
 		{"reservation.expired", "Reservation expiry observed by the store", []string{"device", "device_id", "owner"}},
 		{"reservation.settled", "A lease's cleanup finished and the device was handed on (🎯T318)", []string{"device", "device_id", "owner"}},
 		{"health.changed", "Entity health state changed", []string{"kind", "name", "layer", "from", "state"}},
+		{"agent.attention", "An iOS device needs a person before automation can continue (🎯T339)", []string{"device", "device_id", "blocker", "action"}},
+		{"agent.ready", "iOS automation on a device is ready again (🎯T339)", []string{"device", "device_id"}},
 		{"power.changed", "Device drain trend changed: ok, at_risk, critical or recharging (🎯T194.3)", []string{"device", "device_id", "from", "state", "level", "reason"}},
 		{"power.health", "Device power health changed: locked_secure, not_powered, hot, draining or ok", []string{"device", "device_id", "from", "state", "issues"}},
 		{"lan.reachability", "Device Wi-Fi reachability changed: ok, one_way (the Mac's frames to the device are lost), dark, no_wifi, off_lan or unknown, with the BSSID and band before and after (🎯T260)", []string{"device", "device_id", "from", "state", "to_device", "from_device", "ssid", "bssid", "band", "frequency_mhz", "rssi", "ip", "prev_bssid", "prev_band", "prev_frequency_mhz", "prev_rssi", "detail"}},

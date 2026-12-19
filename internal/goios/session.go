@@ -416,7 +416,7 @@ func (r *Resolver) resolveWithTimeoutContext(ctx context.Context, udid string) (
 		}
 		return res.dev, res.major, res.err
 	case <-time.After(resolveTimeout):
-		wedge.Capture(udid, "goios.resolve.timeout")
+		captureWedge(udid, "goios.resolve.timeout")
 		slog.Error("goios resolve: timed out", "udid", udid, "timeout", resolveTimeout.String())
 		r.noteResolve(udid, true)
 		return ios.DeviceEntry{}, 0, fmt.Errorf(
@@ -478,6 +478,11 @@ var (
 
 // ErrResolveTimeout marks a resolve that did not finish in time.
 var ErrResolveTimeout = errors.New("device session timed out")
+
+// captureWedge writes a wedge snapshot for a resolve that timed out or
+// failed. Tests replace it. The real snapshot runs devicectl, which can
+// take longer than a unit test allows when devices are attached.
+var captureWedge = wedge.Capture
 
 // resolveTimeoutsBeforeRecovery is how many resolves of one device in a
 // row may time out before spyder recovers that device on its own. A
@@ -598,7 +603,7 @@ func (r *Resolver) resolve(udid string) (ios.DeviceEntry, int, error) {
 	slog.Info("goios resolve: start", "udid", udid)
 
 	fail := func(stage string, err error) error {
-		wedge.Capture(udid, "goios.resolve."+stage)
+		captureWedge(udid, "goios.resolve."+stage)
 		slog.Error("goios resolve: failed", "udid", udid, "stage", stage,
 			"duration_ms", time.Since(started).Milliseconds(), "error", err.Error())
 		return err

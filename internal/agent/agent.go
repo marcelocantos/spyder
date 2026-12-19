@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 )
 
 // Runner bundles Spyder's installed XCTest agent.
@@ -109,6 +110,9 @@ type Snapshot struct {
 	Relaunched  bool   `json:"relaunched"`
 	Reinstalled bool   `json:"reinstalled"`
 	Recovered   bool   `json:"recovered"`
+	// Health is the operator record: last verified reply, blocker,
+	// how long it has lasted, and the one recovery action.
+	Health Health `json:"health,omitempty"`
 }
 
 // Observation is what a probe saw. The machine does not collect it.
@@ -137,6 +141,12 @@ type Observation struct {
 	AUTRunning     bool
 	HostSession    bool
 	LeaseHeld      bool
+	// ProbeFailed is a transport or read failure, not a runner that
+	// answered "not ready". Supervision must not launch over it.
+	ProbeFailed bool
+	// Verified is a fresh DeviceKit (or runner) reply on this probe.
+	Verified       bool
+	VerifiedDetail string
 }
 
 // Effects are the only side effects supervision performs.
@@ -165,6 +175,11 @@ type SupervisorArgs struct {
 	// OwnerOf reports the reservation holder. ok is false when nobody
 	// holds the device.
 	OwnerOf func(deviceID string) (owner string, ok bool)
+	// Now is the clock for BlockedSince and LastVerified. Nil is time.Now.
+	Now func() time.Time
+	// OnSnapshot runs after each public state change, with the lock
+	// released. Nil skips it. Reconnect emits once, via NoteTether.
+	OnSnapshot func(Snapshot)
 }
 
 // Supervisor is the shipped per-device XCTest agent supervisor.
@@ -176,28 +191,35 @@ type Supervisor struct {
 	effects      Effects
 	probe        func(deviceID string) (Observation, error)
 	ownerOf      func(deviceID string) (owner string, ok bool)
+	now          func() time.Time
+	onSnapshot   func(Snapshot)
 	devices      map[string]*machine
 }
 
 type machine struct {
-	id         string
-	condition  Condition
-	runner     Runner
-	healthy    bool
-	autBundle  string
-	autRunning bool
-	lease      bool
-	host       bool
-	owner      string
-	ready      bool
-	consent    *Consent
-	pending    bool
-	hostPID    int
-	lastExit   string
-	attempts   int
-	bootID     string
-	idle       bool
-	recovered  bool
+	id                 string
+	condition          Condition
+	runner             Runner
+	healthy            bool
+	autBundle          string
+	autRunning         bool
+	lease              bool
+	host               bool
+	owner              string
+	ready              bool
+	consent            *Consent
+	pending            bool
+	hostPID            int
+	lastExit           string
+	attempts           int
+	bootID             string
+	idle               bool
+	recovered          bool
+	blocker            string
+	blockedSince       time.Time
+	lastVerified       time.Time
+	lastVerifiedDetail string
+	recovery           string
 }
 
 // NewSupervisor returns a supervisor whose devices start at startup
@@ -221,6 +243,8 @@ func NewSupervisor(args *SupervisorArgs) *Supervisor {
 		effects:      args.Effects,
 		probe:        args.Probe,
 		ownerOf:      args.OwnerOf,
+		now:          args.Now,
+		onSnapshot:   args.OnSnapshot,
 		devices:      map[string]*machine{},
 	}
 }
@@ -280,7 +304,10 @@ func (m *machine) snapshot(relaunched, reinstalled bool) Snapshot {
 		c := *m.consent
 		consent = &c
 	} else if m.condition == CondConsentRequired && !m.pending {
-		recovery = "The approval attempt ended. With someone at the unlocked device, have the reservation holder call agent_ensure(device, owner, retry=true) and approve UI automation if prompted."
+		recovery = m.recovery
+		if recovery == "" {
+			recovery = Action(BlockerConsentRequired, m.id)
+		}
 	}
 	return Snapshot{
 		DeviceID:       m.id,
@@ -303,6 +330,13 @@ func (m *machine) snapshot(relaunched, reinstalled bool) Snapshot {
 		Relaunched:     relaunched,
 		Reinstalled:    reinstalled,
 		Recovered:      m.recovered,
+		Health: Health{
+			LastVerified:       m.lastVerified,
+			LastVerifiedDetail: m.lastVerifiedDetail,
+			Blocker:            m.blocker,
+			BlockedSince:       m.blockedSince,
+			Recovery:           m.recovery,
+		},
 	}
 }
 
@@ -320,17 +354,20 @@ func (s *Supervisor) holds(deviceID, owner string) error {
 // Ensure admits an authorized client. A healthy runner is reused. A
 // dead or unauthorized runner is the only case that relaunches, and
 // only while the device is tethered, unlocked, and not waiting on consent.
-func (s *Supervisor) Ensure(deviceID, owner string) (Snapshot, error) {
-	if err := s.holds(deviceID, owner); err != nil {
+func (s *Supervisor) Ensure(deviceID, owner string) (snap Snapshot, err error) {
+	defer func() { s.emit(snap) }()
+	if err = s.holds(deviceID, owner); err != nil {
 		return Snapshot{}, err
 	}
-	obs, err := s.observe(deviceID)
+	var obs Observation
+	obs, err = s.observe(deviceID)
 	if err != nil {
-		return Snapshot{}, err
+		snap, err = s.failProbe(deviceID, err)
+		return snap, err
 	}
 	// The probe can take seconds. A reservation released meanwhile must
 	// not start the runner for the previous holder.
-	if err := s.holds(deviceID, owner); err != nil {
+	if err = s.holds(deviceID, owner); err != nil {
 		return Snapshot{}, err
 	}
 	s.mu.Lock()
@@ -338,7 +375,8 @@ func (s *Supervisor) Ensure(deviceID, owner string) (Snapshot, error) {
 	m := s.machine(deviceID)
 	m.owner = owner
 	m.idle = false
-	return s.advance(m, obs, true)
+	snap, err = s.advance(m, obs, true)
+	return snap, err
 }
 
 // Retry is an attended Ensure: the reservation holder is at the device
@@ -355,16 +393,19 @@ func (s *Supervisor) Retry(deviceID, owner string) (Snapshot, error) {
 }
 
 // Tick is the tether and liveness pass. It restarts only from a
-// non-healthy runner, and only within the attempt cap.
-func (s *Supervisor) Tick(deviceID string) (Snapshot, error) {
+// non-healthy runner, and only within the attempt cap. A probe error
+// clears readiness and does not launch.
+func (s *Supervisor) Tick(deviceID string) (snap Snapshot, err error) {
+	defer func() { s.emit(snap) }()
 	obs, err := s.observe(deviceID)
 	if err != nil {
-		return Snapshot{}, err
+		snap, err = s.failProbe(deviceID, err)
+		return snap, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m := s.machine(deviceID)
-	snap, err := s.advance(m, obs, true)
+	snap, err = s.advance(m, obs, true)
 	if err != nil {
 		return snap, err
 	}
@@ -376,7 +417,8 @@ func (s *Supervisor) Tick(deviceID string) (Snapshot, error) {
 		return snap, nil
 	}
 	if m.idle {
-		return s.idleLocked(m)
+		snap, err = s.idleLocked(m)
+		return snap, err
 	}
 	return snap, nil
 }
@@ -385,12 +427,13 @@ func (s *Supervisor) Tick(deviceID string) (Snapshot, error) {
 // host xcodebuild or testmanagerd session. A healthy runner is left
 // in place. It probes first so the bundle launch_app recorded after
 // the last ensure is the one that gets terminated.
-func (s *Supervisor) Idle(deviceID, owner string) (Snapshot, error) {
-	if err := s.holds(deviceID, owner); err != nil {
+func (s *Supervisor) Idle(deviceID, owner string) (snap Snapshot, err error) {
+	defer func() { s.emit(snap) }()
+	if err = s.holds(deviceID, owner); err != nil {
 		return Snapshot{}, err
 	}
 	obs, obsErr := s.observe(deviceID)
-	if err := s.holds(deviceID, owner); err != nil {
+	if err = s.holds(deviceID, owner); err != nil {
 		return Snapshot{}, err
 	}
 	s.mu.Lock()
@@ -400,7 +443,8 @@ func (s *Supervisor) Idle(deviceID, owner string) (Snapshot, error) {
 	if obsErr == nil {
 		s.absorb(m, obs)
 	}
-	return s.idleLocked(m)
+	snap, err = s.idleLocked(m)
+	return snap, err
 }
 
 func (s *Supervisor) idleLocked(m *machine) (Snapshot, error) {
@@ -457,20 +501,36 @@ func (s *Supervisor) Mutate(deviceID, owner string, kind Mutation) error {
 
 // NoteTether is the edge the USB listener calls. A reconnect is ready
 // only when the probe shows a healthy authorized runner.
-func (s *Supervisor) NoteTether(deviceID string, up bool) (Snapshot, error) {
+func (s *Supervisor) NoteTether(deviceID string, up bool) (snap Snapshot, err error) {
+	defer func() { s.emit(snap) }()
 	if !up {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return s.applyLocked(s.machine(deviceID), CondDisconnected, Observation{}), nil
+		snap = s.applyLocked(s.machine(deviceID), CondDisconnected, Observation{})
+		return snap, nil
 	}
-	obs, err := s.observe(deviceID)
-	if err != nil {
-		obs = Observation{}
+	obs, obsErr := s.observe(deviceID)
+	if obsErr != nil {
+		snap, err = s.failProbe(deviceID, obsErr)
+		// The cable is up. "Reconnect USB" would be the wrong action.
+		s.mu.Lock()
+		m := s.machine(deviceID)
+		if m.blocker == BlockerDisconnected {
+			s.setBlocker(m, classifyFault(obsErr, true))
+			m.recovery = ""
+			if m.condition == CondDisconnected {
+				m.condition = CondAgentFailure
+			}
+			snap = m.snapshot(false, false)
+		}
+		s.mu.Unlock()
+		return snap, err
 	}
 	obs.Tethered = true
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.applyLocked(s.machine(deviceID), CondReconnected, obs), nil
+	snap = s.applyLocked(s.machine(deviceID), CondReconnected, obs)
+	return snap, nil
 }
 
 // Reconnect grants a fresh attempt after a real USB detach/attach and
@@ -485,10 +545,12 @@ func (s *Supervisor) Reconnect(deviceID string) (Snapshot, error) {
 }
 
 // Apply lands a named condition in exactly one bounded state.
-func (s *Supervisor) Apply(deviceID string, c Condition, obs Observation) Snapshot {
+func (s *Supervisor) Apply(deviceID string, c Condition, obs Observation) (snap Snapshot) {
+	defer func() { s.emit(snap) }()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.applyLocked(s.machine(deviceID), c, obs)
+	snap = s.applyLocked(s.machine(deviceID), c, obs)
+	return snap
 }
 
 func (s *Supervisor) applyLocked(m *machine, c Condition, obs Observation) Snapshot {
@@ -498,10 +560,11 @@ func (s *Supervisor) applyLocked(m *machine, c Condition, obs Observation) Snaps
 	m.ready = false
 	switch c {
 	case CondReconnected:
-		if obs.Tethered && obs.RunnerAlive && obs.Authorized && obs.LockKnown && !obs.Locked && !obs.ConsentRequired {
+		if obs.Tethered && obs.RunnerAlive && obs.Authorized && obs.LockKnown && !obs.Locked && !obs.ConsentRequired && !obs.ProbeFailed {
 			m.ready = true
 			m.recovered = true
 			m.healthy = true
+			s.noteVerified(m, obs)
 		} else {
 			m.ready = false
 			m.recovered = false
@@ -510,15 +573,36 @@ func (s *Supervisor) applyLocked(m *machine, c Condition, obs Observation) Snaps
 		m.runner.PID = 0
 		m.healthy = false
 		m.ready = false
+	case CondDisconnected:
+		m.ready = false
+		s.markHuman(m, BlockerDisconnected)
+	case CondLocked:
+		m.ready = false
+		s.markHuman(m, BlockerLocked)
 	case CondConsentRequired:
 		m.ready = false
 		if obs.ConsentRequired && obs.ConsentActionable {
-			m.consent = &Consent{Actionable: true, Message: obs.ConsentMessage}
+			msg := obs.ConsentMessage
+			if msg == "" {
+				msg = ErrConsentPending.Error()
+			}
+			m.consent = &Consent{Actionable: true, Message: msg}
+			s.markHuman(m, BlockerConsentPending)
 		} else {
 			m.consent = nil
+			s.markHuman(m, BlockerConsentRequired)
 		}
 	case CondReady:
-		m.ready = m.healthy && obs.Authorized && obs.Tethered && obs.LockKnown && !obs.Locked
+		m.ready = m.healthy && obs.Authorized && obs.Tethered && obs.LockKnown && !obs.Locked && !obs.ProbeFailed
+		if m.ready {
+			s.noteVerified(m, obs)
+		}
+	case CondAuthorizationLost:
+		m.ready = false
+		if !HumanBlocker(m.blocker) {
+			s.setBlocker(m, BlockerAuthorizationLost)
+			m.recovery = ""
+		}
 	default:
 		m.ready = false
 	}
@@ -584,6 +668,17 @@ func (s *Supervisor) advance(m *machine, obs Observation, relaunch bool) (Snapsh
 		return s.notePending(m, obs), nil
 	case obs.ConsentRequired:
 		return s.noteConsent(m, obs)
+	case obs.ProbeFailed:
+		m.ready = false
+		m.healthy = false
+		if m.condition == CondReady || m.condition == CondStartup || m.condition == "" {
+			m.condition = CondAgentFailure
+		}
+		if !HumanBlocker(m.blocker) {
+			s.setBlocker(m, BlockerProbeFailed)
+			m.recovery = ""
+		}
+		return m.snapshot(false, false), nil
 	case obs.RunnerAlive && obs.Authorized:
 		m.condition = CondReady
 		m.ready = true
@@ -593,6 +688,7 @@ func (s *Supervisor) advance(m *machine, obs Observation, relaunch bool) (Snapsh
 		m.attempts = 0
 		m.recovered = false
 		m.runner = Runner{BundleID: s.bundle(m.id), PID: obs.RunnerPID, InstallGen: obs.InstallGen}
+		s.noteVerified(m, obs)
 		return m.snapshot(false, false), nil
 	case relaunch && (!obs.RunnerAlive || !obs.Authorized):
 		return s.relaunch(m, obs)
@@ -616,6 +712,7 @@ func (s *Supervisor) notePending(m *machine, obs Observation) Snapshot {
 		msg = ErrConsentPending.Error()
 	}
 	m.consent = &Consent{Actionable: true, Message: msg}
+	s.markHuman(m, BlockerConsentPending)
 	return m.snapshot(false, false)
 }
 
@@ -632,8 +729,10 @@ func (s *Supervisor) noteConsent(m *machine, obs Observation) (Snapshot, error) 
 			msg = ErrConsent.Error()
 		}
 		m.consent = &Consent{Actionable: true, Message: msg}
+		s.markHuman(m, BlockerConsentPending)
 	} else {
 		m.consent = nil
+		s.markHuman(m, BlockerConsentRequired)
 	}
 	return m.snapshot(false, false), nil
 }
@@ -644,6 +743,7 @@ func (s *Supervisor) relaunch(m *machine, obs Observation) (Snapshot, error) {
 		m.ready = false
 		m.healthy = false
 		m.consent = nil
+		s.markHuman(m, BlockerRetryExhausted)
 		return m.snapshot(false, false), nil
 	}
 	id := m.id
@@ -654,9 +754,15 @@ func (s *Supervisor) relaunch(m *machine, obs Observation) (Snapshot, error) {
 		s.mu.Lock()
 		if err != nil {
 			m.attempts++
-			m.condition = CondAgentFailure
 			m.ready = false
 			m.healthy = false
+			if m.attempts >= s.max {
+				m.condition = CondRetryExhausted
+				s.markHuman(m, BlockerRetryExhausted)
+			} else {
+				m.condition = CondAgentFailure
+				s.noteMachineFault(m, classifyFault(err, false))
+			}
 			return m.snapshot(false, false), nil
 		}
 		reinstalled = true
@@ -666,8 +772,14 @@ func (s *Supervisor) relaunch(m *machine, obs Observation) (Snapshot, error) {
 	}
 	if s.effects.Launch == nil {
 		m.attempts++
-		m.condition = CondAgentFailure
 		m.ready = false
+		if m.attempts >= s.max {
+			m.condition = CondRetryExhausted
+			s.markHuman(m, BlockerRetryExhausted)
+		} else {
+			m.condition = CondAgentFailure
+			s.noteMachineFault(m, BlockerRunner)
+		}
 		return m.snapshot(false, reinstalled), nil
 	}
 	s.mu.Unlock()
@@ -697,8 +809,10 @@ func (s *Supervisor) relaunch(m *machine, obs Observation) (Snapshot, error) {
 		if m.attempts >= s.max {
 			m.condition = CondRetryExhausted
 			m.consent = nil
+			s.markHuman(m, BlockerRetryExhausted)
 		} else {
 			m.condition = CondAgentFailure
+			s.noteMachineFault(m, classifyFault(err, false))
 		}
 		m.ready = false
 		m.healthy = false
@@ -711,7 +825,16 @@ func (s *Supervisor) relaunch(m *machine, obs Observation) (Snapshot, error) {
 	m.consent = nil
 	m.pending = false
 	m.runner = Runner{BundleID: s.bundle(m.id), PID: pid, InstallGen: obs.InstallGen}
+	s.noteVerified(m, obs)
 	return m.snapshot(true, reinstalled), nil
+}
+
+func (s *Supervisor) noteMachineFault(m *machine, blocker string) {
+	if HumanBlocker(m.blocker) {
+		return
+	}
+	s.setBlocker(m, blocker)
+	m.recovery = ""
 }
 
 func (s *Supervisor) observe(deviceID string) (Observation, error) {

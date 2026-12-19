@@ -403,6 +403,23 @@ func TestBuildMessage_PerKind(t *testing.T) {
 	}
 }
 
+func TestAttentionNotifier_IgnoresAutomationLayer(t *testing.T) {
+	n := &fakeNotifier{}
+	m := New()
+	a := NewAttentionNotifier(n)
+	a.Attach(m)
+	id := ID{Kind: KindDevice, Name: "Minicades Test iPhone", Layer: "automation"}
+	m.MarkNeedsAttention(id, "blocker=consent_required")
+	if calls := n.snapshot(); len(calls) != 0 {
+		t.Fatalf("automation layer notified: %+v", calls)
+	}
+	other := ID{Kind: KindDevice, Name: "Minicades Test iPhone", Layer: "tunnel"}
+	m.MarkNeedsAttention(other, "tunnel down")
+	if calls := n.snapshot(); len(calls) != 1 || calls[0].op != "notify" {
+		t.Fatalf("tunnel layer: %+v", calls)
+	}
+}
+
 // ─── Test: notifyKey format ───────────────────────────────────────────────────
 
 func TestNotifyKey(t *testing.T) {

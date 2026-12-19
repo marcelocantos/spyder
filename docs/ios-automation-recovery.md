@@ -3,10 +3,13 @@
 A successful install does not tell a harness whether it can drive the UI.
 Read [the runner contract](resident-game-input-agent.md) and check
 `agent_status`. If a live approval is pending, approve it at the device.
-After an approval attempt ends, the reservation holder can request a fresh
-attempt with `agent_ensure(device, owner, retry=true)` while someone is at
-the unlocked device. Check for a fresh ready reply before driving the UI.
-A restart can interrupt other devices and cannot grant consent.
+After an approval attempt ends, hold the unlocked device and run
+`spyder agent retry <device>`. The prompt is sent by that command; tap
+Allow within 60 seconds. A reservation holder can still pass
+`agent_ensure(device, owner, retry=true)`. Check for a fresh ready reply
+before driving the UI. A daemon restart restores the recorded consent
+failure and the attempt count. It does not launch another prompt, and it
+cannot grant consent.
 
 ## What happened
 
@@ -98,3 +101,12 @@ recovery and a fresh USB RPC reply. Check the sibling device remains
 responsive. The missed prompt alone costs about a minute because XCTest
 must expire it. A human must be there for the physical reconnect and
 approval.
+
+The machine parts of this section (per-device health, probe failure
+without killing a live runner, one in-flight pass per device, the tunnel
+startup wait, and one notice per change) are in the code on
+`ios-automation-health`. A notice is `jevons notify raise` with the
+instruction in `--body` and severity `warning` (readiness is `info`).
+A missing or refusing `jevons` is logged and does not stop supervision;
+the same text falls back to a macOS banner. The attended run on a
+reserved lab device is still the owner's.

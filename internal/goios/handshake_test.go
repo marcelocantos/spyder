@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,14 @@ import (
 	"github.com/danielpaulus/go-ios/ios"
 	"github.com/danielpaulus/go-ios/ios/tunnel"
 )
+
+func TestMain(m *testing.M) {
+	// Resolve failures snapshot the USB stack through devicectl. That
+	// probe is the diagnostic, not what these tests decide, and a slow
+	// probe on an attached device blows the timeout budget.
+	captureWedge = func(string, string) {}
+	os.Exit(m.Run())
+}
 
 // hungTunnel accepts connections and never says anything: a wedged
 // tunnel, as Pippa's was on 2026-12-13.

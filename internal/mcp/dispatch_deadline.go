@@ -61,7 +61,7 @@ var toolDeadlineByName = func() map[string]func() time.Duration {
 	// Optional wait for the alert, then the XCUITest runner (🎯T154).
 	// agent_ensure may install and start the resident runner (🎯T163).
 	add(func() time.Duration { return DeadlineSystemAlertTap }, "system_alert_tap")
-	add(func() time.Duration { return 5 * time.Minute }, "agent_ensure")
+	add(func() time.Duration { return 5 * time.Minute }, "agent_ensure", "agent_retry")
 	add(func() time.Duration { return DeadlineDeviceOp }, "system_alert")
 	// pair_player dials the pigeon relay, retrying stalled dials (🎯T93.2).
 	add(func() time.Duration { return DeadlineDeviceOp }, "pair_player")

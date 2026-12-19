@@ -95,6 +95,12 @@ func (a *AttentionNotifier) Attach(m *Model) {
 // model lock (per Model.fire contract), so it is safe to call model
 // methods from here.
 func (a *AttentionNotifier) onTransition(t Transition) {
+	// Automation notices name the device and the one action. The
+	// generic banner would fire a second, vaguer item for the same
+	// incident (🎯T339).
+	if t.ID.Layer == "automation" {
+		return
+	}
 	switch {
 	case t.To == NeedsAttention:
 		a.handleNeedsAttention(t)

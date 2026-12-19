@@ -56,6 +56,7 @@ var cliCommands []cliCommand
 func init() {
 	cliCommands = []cliCommand{
 		{"devices", "spyder devices [--platform ios|android|all] [--json]", runDevices},
+		{"agent", "spyder agent retry <device> [--json]  (attended iOS automation retry; hold the unlocked device, then tap Allow within 60 s)", runAgent},
 		{"notify", "spyder notify subscribe EVENTS --webhook-url URL|- [--match FIELD=VALUE]... [--recurring] [--ttl 24h] | connected DEVICE --webhook-url URL|- [--platform ios|android] | events | publish custom.NAME [--data FIELD=VALUE]... [--device DEVICE] | list | cancel ID", runNotify},
 		{"pending", "spyder pending add DEVICE [--when usable|idle|connected] [--install PATH] [--launch BUNDLE] [--check is_running|crashes|logs]... [--bundle-id BUNDLE] [--note TEXT] [--t3-thread ID] [--webhook-url URL|-] [--ttl 24h] | list | cancel ID", runPending},
 		{"order", "spyder order add --bundle-id ID --device ALIAS [--device ALIAS]... --glob PATTERN [--when idle|usable] [--launch true|false] [--adopt] [--name TEXT] [--t3-thread ID] [--webhook-url URL|-] | list | remove ID", runOrder},
@@ -810,6 +811,21 @@ func runResolve(args []string) {
 // short identifiers with no '=' so this heuristic doesn't false-match.
 func looksLikeSelector(s string) bool {
 	return strings.ContainsAny(s, "=")
+}
+
+func runAgent(args []string) {
+	budget := clitimeout.DefaultInstall + verbTimeoutMargin
+	if v := lookupVerb("agent_retry"); v != nil && v.Deadline > 0 {
+		budget = v.Deadline + verbTimeoutMargin
+	}
+	pf, ctx, cancel := setupCommand("agent", args, nil, []string{"--json"}, budget)
+	defer cancel()
+	if len(pf.positional) < 2 || pf.positional[0] != "retry" {
+		fatalUsage("agent", fmt.Errorf("usage: spyder agent retry <device>"))
+	}
+	dispatchAndExit(ctx, "agent_retry",
+		map[string]any{"device": strings.Join(pf.positional[1:], " ")},
+		pf.bools["--json"], false)
 }
 
 func runDeviceState(args []string) {

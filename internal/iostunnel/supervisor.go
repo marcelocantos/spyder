@@ -71,7 +71,28 @@ type Supervisor struct {
 	// recordPath is the ownership record (🎯T334): which tunnel this
 	// daemon owns, so the next daemon adopts that one and nothing else.
 	recordPath string
+	// registrySeen is set once this process has observed the registry
+	// answering. A child that has not answered yet is still starting
+	// (🎯T337); a child that has answered and then stops is replaced.
+	registrySeen bool
 }
+
+// registryAnswers reports whether the tunnel registry accepted a list
+// call. Tests replace it so a delayed answer does not depend on go-ios
+// decoding a hand-written HTTP body.
+var registryAnswers = func(host string, port int) error {
+	_, err := tunnel.ListRunningTunnels(host, port)
+	return err
+}
+
+// registryStartupBudget is how long Start waits for our own child to
+// publish the registry before replacing it. The child is spawned and
+// returns before :60105 answers; a second Start in that window used to
+// kill it and spawn another (🎯T337).
+var (
+	registryStartupBudget = 15 * time.Second
+	registryStartupPoll   = 100 * time.Millisecond
+)
 
 // Process seams for tests.
 var (
@@ -466,8 +487,7 @@ func (s *Supervisor) RegistryListening() bool {
 	if s == nil {
 		return false
 	}
-	_, err := tunnel.ListRunningTunnels(s.probeHost, s.probePort)
-	return err == nil
+	return registryAnswers(s.probeHost, s.probePort) == nil
 }
 
 // Alive implements health.ManagedProcess: process running AND registry responsive.
@@ -482,8 +502,60 @@ func (s *Supervisor) Alive() bool {
 	if !running {
 		return false
 	}
-	_, err := tunnel.ListRunningTunnels(s.probeHost, s.probePort)
-	return err == nil
+	if err := registryAnswers(s.probeHost, s.probePort); err != nil {
+		return false
+	}
+	s.mu.Lock()
+	s.registrySeen = true
+	s.mu.Unlock()
+	return true
+}
+
+// ownChildAlive reports whether the tunnel process this supervisor
+// spawned is still running. An adopted tunnel is not our child: it was
+// adopted only because the registry was already listening.
+func (s *Supervisor) ownChildAlive() bool {
+	s.mu.Lock()
+	cmd := s.cmd
+	s.mu.Unlock()
+	if cmd == nil || cmd.Process == nil {
+		return false
+	}
+	return pidAlive(cmd.Process.Pid)
+}
+
+func (s *Supervisor) seenRegistry() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.registrySeen
+}
+
+// waitForRegistry polls until our child publishes the registry, the
+// child exits, the context ends, or the startup budget runs out.
+// It does not hold s.mu across the wait.
+func (s *Supervisor) waitForRegistry(ctx context.Context) error {
+	deadline := time.Now().Add(registryStartupBudget)
+	ticker := time.NewTicker(registryStartupPoll)
+	defer ticker.Stop()
+	for {
+		if registryAnswers(s.probeHost, s.probePort) == nil {
+			s.mu.Lock()
+			s.registrySeen = true
+			s.mu.Unlock()
+			return nil
+		}
+		if !s.ownChildAlive() {
+			return errors.New("iostunnel child exited before the registry answered")
+		}
+		if !time.Now().Before(deadline) {
+			return errors.New("iostunnel registry did not answer before the startup budget")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 
 // Start launches `ios tunnel start --userspace` and returns once the
@@ -491,14 +563,25 @@ func (s *Supervisor) Alive() bool {
 // (which is what go-ios uses for its structured JSON log lines), so
 // tunnel logs interleave with spyder's slog output.
 //
-// If already running, Start kills and respawns (health.Supervisor
-// restart path, 🎯T90.5.1). If startup itself fails (binary missing,
-// exec error), Start returns the error.
+// A healthy tunnel is left in place. Our own child that has not yet
+// published the registry is waited on, not killed and replaced
+// (🎯T337). A child that already answered, or an adopted tunnel whose
+// registry has gone, is stopped and started again (🎯T90.5.1).
 func (s *Supervisor) Start(ctx context.Context) error {
 	// A healthy tunnel, ours or adopted, is already what Start asks for;
 	// replacing it would drop every resident runner riding on it.
 	if s.Alive() {
 		return nil
+	}
+	if s.ownChildAlive() && !s.seenRegistry() {
+		err := s.waitForRegistry(ctx)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		slog.Warn("iostunnel: replacing a child whose registry did not answer", "error", err)
 	}
 	s.mu.Lock()
 	have := s.cmd != nil || s.adoptedPID != 0

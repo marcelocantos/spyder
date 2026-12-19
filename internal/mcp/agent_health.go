@@ -1,0 +1,369 @@
+// Copyright 2026 Marcelo Cantos
+// SPDX-License-Identifier: Apache-2.0
+
+package mcp
+
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/marcelocantos/spyder/internal/agent"
+	"github.com/marcelocantos/spyder/internal/device"
+	"github.com/marcelocantos/spyder/internal/health"
+	"github.com/marcelocantos/spyder/internal/notice"
+	"github.com/marcelocantos/spyder/internal/notify"
+	"github.com/marcelocantos/spyder/internal/paths"
+)
+
+// agentNote is the last human notice posted for one device.
+// phase is "approval" (a person was asked), "cleared" (that ask was
+// withdrawn because the machine took over, and a ready notice is still
+// owed), or "ready".
+type agentNote struct {
+	phase string
+	body  string
+}
+
+func newAgentNoticeSink() notice.Sink {
+	banner := health.NewMacOSNotifier()
+	return &notice.Jevons{Fallback: notice.Banner{Notify: banner.Notify, ClearFn: banner.Clear}}
+}
+
+// bindAgentHealth attaches persistence and notices, then restores the
+// previous process's record so a restart does not launch a new prompt.
+func (h *Handler) bindAgentHealth(sup *agent.Supervisor, host *device.AutomationHost) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.agents = sup
+	h.agentHost = host
+	if h.agentSink == nil {
+		h.agentSink = newAgentNoticeSink()
+	}
+	if h.agentHealthPath == "" {
+		h.agentHealthPath = filepath.Join(paths.Base(), "agent-health.json")
+	}
+	h.mu.Unlock()
+	h.restoreAgentHealth()
+}
+
+func (h *Handler) tryAgent(id string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.agentStop || id == "" {
+		return false
+	}
+	if h.agentBusy == nil {
+		h.agentBusy = map[string]bool{}
+	}
+	if h.agentBusy[id] {
+		return false
+	}
+	h.agentBusy[id] = true
+	return true
+}
+
+func (h *Handler) doneAgent(id string) {
+	h.mu.Lock()
+	delete(h.agentBusy, id)
+	h.mu.Unlock()
+}
+
+// noteAgent records one snapshot on the health model, raises or clears
+// the single operator notice, and persists the record. It is safe to
+// call on every tick: the same human action is not posted twice.
+func (h *Handler) noteAgent(snap agent.Snapshot) {
+	if h == nil || snap.DeviceID == "" {
+		return
+	}
+	h.recordAgentHealth(snap)
+	if raise := h.planAgentNotice(snap); raise != nil {
+		raise()
+	}
+	h.saveAgentHealth()
+}
+
+func (h *Handler) agentLabel(id string) string {
+	if h != nil && h.inventory != nil {
+		if entry, ok := h.inventory.Lookup(id); ok && entry.Alias != "" {
+			return entry.Alias
+		}
+	}
+	if id == "" {
+		return "the device"
+	}
+	return id
+}
+
+func (h *Handler) recordAgentHealth(snap agent.Snapshot) {
+	if h.health == nil {
+		return
+	}
+	label := h.agentLabel(snap.DeviceID)
+	id := health.ID{Kind: health.KindDevice, Name: label, Layer: "automation"}
+	detail := agentHealthDetail(snap, label)
+	model := h.health.Model()
+	switch {
+	case snap.Ready:
+		model.Observe(id, true, detail)
+	case agent.HumanBlocker(snap.Health.Blocker):
+		model.MarkNeedsAttention(id, detail)
+	default:
+		model.Observe(id, false, detail)
+	}
+}
+
+func agentHealthDetail(snap agent.Snapshot, label string) string {
+	var b strings.Builder
+	if snap.Ready && snap.Health.Blocker == "" {
+		b.WriteString("ready")
+	} else if snap.Health.Blocker != "" {
+		fmt.Fprintf(&b, "blocker=%s", snap.Health.Blocker)
+	} else {
+		fmt.Fprintf(&b, "condition=%s", snap.Condition)
+	}
+	if !snap.Health.BlockedSince.IsZero() {
+		fmt.Fprintf(&b, " since=%s", snap.Health.BlockedSince.Format(time.RFC3339))
+	}
+	recovery := snap.Health.Recovery
+	if agent.HumanBlocker(snap.Health.Blocker) {
+		if action := agent.Action(snap.Health.Blocker, label); action != "" {
+			recovery = action
+		}
+	} else if recovery == "" {
+		recovery = agent.Action(snap.Health.Blocker, label)
+	}
+	if recovery != "" {
+		fmt.Fprintf(&b, " recovery=%s", recovery)
+	}
+	if !snap.Health.LastVerified.IsZero() {
+		fmt.Fprintf(&b, " last_verified=%s", snap.Health.LastVerified.Format(time.RFC3339))
+		if snap.Health.LastVerifiedDetail != "" {
+			fmt.Fprintf(&b, " (%s)", snap.Health.LastVerifiedDetail)
+		}
+	}
+	return b.String()
+}
+
+// presentAgent names the device by its alias in the one recovery
+// sentence. The supervisor stores the id; the owner reads the name.
+func (h *Handler) presentAgent(snap agent.Snapshot) agent.Snapshot {
+	blocker := snap.Health.Blocker
+	if !agent.HumanBlocker(blocker) {
+		return snap
+	}
+	action := agent.Action(blocker, h.agentLabel(snap.DeviceID))
+	if action == "" {
+		return snap
+	}
+	snap.Health.Recovery = action
+	if snap.Consent == nil && !snap.ConsentPending {
+		snap.Recovery = action
+	}
+	return snap
+}
+
+func approvalKey(id string) string { return "device:" + id + "/approval" }
+func readyKey(id string) string    { return "device:" + id + "/ready" }
+
+// planAgentNotice decides the one notice transition for this snapshot
+// and remembers it. The returned function performs the delivery outside
+// the handler lock.
+func (h *Handler) planAgentNotice(snap agent.Snapshot) func() {
+	label := h.agentLabel(snap.DeviceID)
+	blocker := snap.Health.Blocker
+	body := agent.Action(blocker, label)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.agentNoted == nil {
+		h.agentNoted = map[string]agentNote{}
+	}
+	prev := h.agentNoted[snap.DeviceID]
+	id := snap.DeviceID
+	if agent.HumanBlocker(blocker) && body != "" {
+		if prev.phase == "approval" && prev.body == body {
+			return nil
+		}
+		h.agentNoted[id] = agentNote{phase: "approval", body: body}
+		return func() { h.deliverApproval(id, label, blocker, body) }
+	}
+	if snap.Ready && (prev.phase == "approval" || prev.phase == "cleared") {
+		readyTitle := label + " automation is ready"
+		h.agentNoted[id] = agentNote{phase: "ready", body: readyTitle}
+		return func() { h.deliverReady(id, readyTitle) }
+	}
+	if prev.phase == "approval" {
+		h.agentNoted[id] = agentNote{phase: "cleared"}
+		return func() { h.withdrawApproval(id) }
+	}
+	return nil
+}
+
+func (h *Handler) deliverApproval(id, label, blocker, body string) {
+	sink := h.noticeSink()
+	if sink != nil {
+		if err := sink.Clear(readyKey(id)); err != nil {
+			slog.Warn("agent notice clear ready", "device", id, "error", err)
+		}
+		if err := sink.Raise(notice.Notice{
+			Key:      approvalKey(id),
+			Title:    "Approval needed on " + label,
+			Body:     body,
+			Severity: notice.SeverityWarning,
+		}); err != nil {
+			slog.Warn("agent notice raise", "device", id, "error", err)
+		}
+	}
+	h.publishNotification(notify.Event{
+		Event:    "agent.attention",
+		DeviceID: id,
+		Device:   label,
+		Data:     map[string]string{"blocker": blocker, "action": body},
+	})
+}
+
+func (h *Handler) deliverReady(id, title string) {
+	sink := h.noticeSink()
+	if sink != nil {
+		if err := sink.Clear(approvalKey(id)); err != nil {
+			slog.Warn("agent notice clear approval", "device", id, "error", err)
+		}
+		if err := sink.Raise(notice.Notice{Key: readyKey(id), Title: title, Severity: notice.SeverityInfo}); err != nil {
+			slog.Warn("agent notice ready", "device", id, "error", err)
+		}
+	}
+	h.publishNotification(notify.Event{Event: "agent.ready", DeviceID: id, Data: map[string]string{}})
+}
+
+func (h *Handler) withdrawApproval(id string) {
+	sink := h.noticeSink()
+	if sink == nil {
+		return
+	}
+	if err := sink.Clear(approvalKey(id)); err != nil {
+		slog.Warn("agent notice withdraw", "device", id, "error", err)
+	}
+}
+
+func (h *Handler) noticeSink() notice.Sink {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.agentSink
+}
+
+type agentHealthFile struct {
+	Devices map[string]agentHealthRec `json:"devices"`
+}
+
+type agentHealthRec struct {
+	Condition          string    `json:"condition,omitempty"`
+	Consent            string    `json:"consent,omitempty"`
+	Attempts           int       `json:"attempts,omitempty"`
+	Blocker            string    `json:"blocker,omitempty"`
+	BlockedSince       time.Time `json:"blocked_since,omitempty"`
+	LastVerified       time.Time `json:"last_verified,omitempty"`
+	LastVerifiedDetail string    `json:"last_verified_detail,omitempty"`
+	Recovery           string    `json:"recovery,omitempty"`
+}
+
+func (h *Handler) saveAgentHealth() {
+	h.agentSaveMu.Lock()
+	defer h.agentSaveMu.Unlock()
+	h.mu.Lock()
+	path := h.agentHealthPath
+	sup := h.agents
+	host := h.agentHost
+	h.mu.Unlock()
+	if path == "" || sup == nil {
+		return
+	}
+	recs := map[string]agentHealthRec{}
+	for _, snap := range sup.Snapshots() {
+		rec := agentHealthRec{
+			Condition:          string(snap.Condition),
+			Attempts:           snap.Attempts,
+			Blocker:            snap.Health.Blocker,
+			BlockedSince:       snap.Health.BlockedSince,
+			LastVerified:       snap.Health.LastVerified,
+			LastVerifiedDetail: snap.Health.LastVerifiedDetail,
+			Recovery:           snap.Health.Recovery,
+		}
+		if host != nil {
+			rec.Consent = host.ConsentMessage(snap.DeviceID)
+		}
+		if rec.Consent == "" && (snap.Condition == agent.CondConsentRequired || snap.Health.Blocker == agent.BlockerConsentRequired) {
+			rec.Consent = snap.Health.Recovery
+			if rec.Consent == "" {
+				rec.Consent = snap.Recovery
+			}
+		}
+		if rec.Condition == "" && rec.Consent == "" && rec.Attempts == 0 && rec.Blocker == "" && rec.LastVerified.IsZero() {
+			continue
+		}
+		recs[snap.DeviceID] = rec
+	}
+	body, err := json.MarshalIndent(agentHealthFile{Devices: recs}, "", "  ")
+	if err != nil {
+		slog.Warn("agent health encode", "error", err)
+		return
+	}
+	body = append(body, '\n')
+	if previous, err := os.ReadFile(path); err == nil && string(previous) == string(body) {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		slog.Warn("agent health mkdir", "error", err)
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, body, 0o644); err != nil {
+		slog.Warn("agent health write", "error", err)
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		slog.Warn("agent health rename", "error", err)
+	}
+}
+
+func (h *Handler) restoreAgentHealth() {
+	h.mu.Lock()
+	path := h.agentHealthPath
+	sup := h.agents
+	host := h.agentHost
+	h.mu.Unlock()
+	if path == "" || sup == nil {
+		return
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			slog.Warn("agent health read", "error", err)
+		}
+		return
+	}
+	var file agentHealthFile
+	if err := json.Unmarshal(raw, &file); err != nil {
+		slog.Warn("agent health decode", "error", err)
+		return
+	}
+	for id, rec := range file.Devices {
+		if host != nil && rec.Consent != "" {
+			host.RestoreConsent(id, rec.Consent)
+		}
+		sup.Restore(id, agent.RestorePoint{
+			Condition:          agent.Condition(rec.Condition),
+			Attempts:           rec.Attempts,
+			Blocker:            rec.Blocker,
+			BlockedSince:       rec.BlockedSince,
+			LastVerified:       rec.LastVerified,
+			LastVerifiedDetail: rec.LastVerifiedDetail,
+			Recovery:           rec.Recovery,
+		})
+	}
+}

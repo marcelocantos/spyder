@@ -35,6 +35,7 @@ func (h *Handler) AttachIOSAgent(resv *reservations.Store, iosBin string) {
 		RunnerBundleFor: host.RunnerBundleFor,
 		Effects:         host.Effects(),
 		Probe:           host.Probe,
+		OnSnapshot:      func(snap agent.Snapshot) { h.noteAgent(snap) },
 		OwnerOf: func(id string) (string, bool) {
 			if resv == nil {
 				return "", false
@@ -48,10 +49,7 @@ func (h *Handler) AttachIOSAgent(resv *reservations.Store, iosBin string) {
 	})
 	ios.BindSupervisor(sup)
 	ios.SetAgentKick(h.KickAgents)
-	h.mu.Lock()
-	h.agents = sup
-	h.agentHost = host
-	h.mu.Unlock()
+	h.bindAgentHealth(sup, host)
 }
 
 func (h *Handler) noteLaunchedAUT(id, bundle string) {
@@ -102,9 +100,18 @@ func (h *Handler) TickAgents() {
 		if info.UUID == "" {
 			continue
 		}
-		if _, err := sup.Tick(info.UUID); err != nil {
-			slog.Warn("agent tick", "device", info.UUID, "error", err)
+		id := info.UUID
+		if !h.tryAgent(id) {
+			continue
 		}
+		// One pass per device. A slow launch must not delay the rest,
+		// and this call does not wait for it.
+		go func() {
+			defer h.doneAgent(id)
+			if _, err := sup.Tick(id); err != nil {
+				slog.Warn("agent tick", "device", id, "error", err)
+			}
+		}()
 	}
 }
 
@@ -130,6 +137,7 @@ func (h *Handler) StopAgents() (leftRunners bool) {
 		return false
 	}
 	h.mu.Lock()
+	h.agentStop = true
 	host := h.agentHost
 	h.mu.Unlock()
 	if host != nil {
@@ -207,7 +215,26 @@ func (h *Handler) handleAgentEnsure(args map[string]any) (*mcpgo.CallToolResult,
 	if err != nil {
 		return toolErr("agent_ensure on %s: %v", dev, err)
 	}
-	return toolJSON(snap)
+	return toolJSON(h.presentAgent(snap))
+}
+
+func (h *Handler) handleAgentRetry(args map[string]any) (*mcpgo.CallToolResult, error) {
+	dev, err := requireString(args, "device")
+	if err != nil {
+		return nil, err
+	}
+	if h.agents == nil {
+		return toolErr("agent supervision is not enabled")
+	}
+	key, err := h.agentDeviceKey(dev)
+	if err != nil {
+		return toolErr("agent_retry on %s: %v", dev, err)
+	}
+	snap, err := h.agents.Attend(key)
+	if err != nil {
+		return toolErr("agent_retry on %s: %v", dev, err)
+	}
+	return toolJSON(h.presentAgent(snap))
 }
 
 func (h *Handler) handleAgentIdle(args map[string]any) (*mcpgo.CallToolResult, error) {
@@ -230,7 +257,7 @@ func (h *Handler) handleAgentIdle(args map[string]any) (*mcpgo.CallToolResult, e
 	if err != nil {
 		return toolErr("agent_idle on %s: %v", dev, err)
 	}
-	return toolJSON(snap)
+	return toolJSON(h.presentAgent(snap))
 }
 
 func (h *Handler) handleAgentStatus(args map[string]any) (*mcpgo.CallToolResult, error) {
@@ -244,7 +271,7 @@ func (h *Handler) handleAgentStatus(args map[string]any) (*mcpgo.CallToolResult,
 	key, err := h.agentDeviceKey(dev)
 	if err != nil {
 		if snap, ok := h.agents.Snapshot(dev); ok {
-			return toolJSON(snap)
+			return toolJSON(h.presentAgent(snap))
 		}
 		return toolErr("agent_status on %s: %v", dev, err)
 	}
@@ -255,7 +282,7 @@ func (h *Handler) handleAgentStatus(args map[string]any) (*mcpgo.CallToolResult,
 	if !ok {
 		return toolJSON(agent.Snapshot{DeviceID: key, Condition: agent.CondStartup})
 	}
-	return toolJSON(snap)
+	return toolJSON(h.presentAgent(snap))
 }
 
 func agentDefinitions() []mcpgo.Tool {
@@ -264,7 +291,11 @@ func agentDefinitions() []mcpgo.Tool {
 			mcpgo.WithDescription("Admit the reservation owner onto the daemon's resident XCTest automation agent for one tethered iOS device (🎯T163, 🎯T175). The agent is AlertRunner, or DeviceKit (JSON-RPC on device port 12004) for devices the daemon is configured to run it on. Spyder reuses a healthy runner and can adopt an answering DeviceKit host left by its previous daemon. It leaves foreign hosts alone. Consent required, lock, disconnect, and a dead runner past the retry cap are not reported ready. retry=true starts a fresh attempt budget after RetryExhausted or a consent prompt; use it when someone is at the device to approve. A live launch waiting for approval reports consent_pending and becomes ready on that same launch once approved; it is not relaunched while it waits."),
 			mcpgo.WithString("device", mcpgo.Required(), mcpgo.Description("Device alias or UDID")),
 			mcpgo.WithString("owner", mcpgo.Required(), mcpgo.Description("Reservation owner")),
-			mcpgo.WithBoolean("retry", mcpgo.Description("Clear the attempt cap and the recorded consent failure before ensuring (attended use).")),
+			mcpgo.WithBoolean("retry", mcpgo.Description("Clear the attempt cap and the recorded consent failure before ensuring. Reservation holder only. The owner command that does not need a reservation is agent_retry.")),
+		),
+		mcpgo.NewTool("agent_retry",
+			mcpgo.WithDescription("Start one attended automation retry for an iOS device (🎯T339). No reservation is required. Call it while holding the unlocked device: the approval prompt is sent by this call, and it lasts about 60 seconds. Spyder does not send another prompt on a timer."),
+			mcpgo.WithString("device", mcpgo.Required(), mcpgo.Description("Device alias or UDID")),
 		),
 		mcpgo.NewTool("agent_idle",
 			mcpgo.WithDescription("Stop the app under test and drop the build/Unity lease and any host xcodebuild or client testmanagerd session (🎯T163). A healthy runner stays up: idle never ends the resident agent. Requires the per-device owner."),

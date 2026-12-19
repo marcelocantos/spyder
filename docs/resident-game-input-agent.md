@@ -73,12 +73,15 @@ device; the supervisor never installs or reinstalls it.
   device's USB with an explicit state. A running process alone is not
   enough.
 - **Unattended relaunch.** Every 30 s tick restarts a dead runner, up to
-  the attempt cap (3). Each launch counts as one attempt, however long it
-  waits for consent; observing the same state again on a tick does not
-  count. A daemon restart, a device reboot (new boot id), a USB
-  detach/attach followed by a successful tunnel rebuild, or
-  `agent_ensure` with `retry=true` from the reservation holder gives a
-  fresh budget. A plain `agent_ensure` does not reset the cap.
+  the attempt cap (3), when the fault is one the machine can repair
+  (runner, tunnel, or an unread probe). Each launch counts as one attempt,
+  however long it waits for consent; observing the same state again on a
+  tick does not count. A device reboot (new boot id), a USB detach/attach
+  followed by a successful tunnel rebuild, `agent_ensure` with `retry=true`
+  from the reservation holder, or `spyder agent retry` gives a fresh
+  budget. A plain `agent_ensure` does not reset the cap. A daemon restart
+  restores the consent incident and the attempt count; it does not refresh
+  the budget and it does not launch a prompt.
 - **Ownership is the launch.** The daemon owns a runner while the
   `ios runwda` host process it spawned or adopted is alive, whatever pid the device
   reports for the runner (approval can restart it under a new pid).
@@ -91,7 +94,8 @@ device; the supervisor never installs or reinstalls it.
   no reinstall) before a fresh launch. A `runwda` left by a previous spyder
   daemon (spyder's own bundled `libexec/spyder/ios`, DeviceKit bundle,
   parent gone) is adopted if its runner answers the readiness probe.
-  Otherwise Spyder stops the orphan and relaunches the runner (🎯T233).
+  A probe that cannot be read leaves that runner in place. A definitive
+  not-ready answer is replaced (🎯T233).
 - **Exits are logged.** Every launch exit is logged
   (`resident agent launch exited`) with host pid, exit status and the last
   20 lines of output, and the latest one is `last_exit` in `agent_status`.
@@ -127,12 +131,28 @@ one minute). These ended attempts have no actionable `consent` prompt;
 their reason remains in `last_exit`. The `recovery` field explains how to
 request another attempt. Once a probe observes the runner gone, its
 `runner.pid` is zero. See [the incident analysis](ios-automation-recovery.md).
-With someone at the device, unplug and
-replug USB, or call `agent_ensure(device, owner, retry=true)`. A successful
-rebuild after the physical reconnect clears the recorded failure and grants
-a fresh budget. Startup enumeration, duplicate attaches and ordinary ticks
-do not grant extra attempts. The listener remembers the detach even if
-cleaning up its old tunnel failed.
+With the unlocked device in hand, run `spyder agent retry "<name>"`
+(or MCP `agent_retry`). That call sends the prompt, so the 60 second
+window starts while someone is there to tap Allow. A reservation holder
+can pass `agent_ensure(device, owner, retry=true)` instead. Unplugging
+and replugging USB still clears the recorded failure after the tunnel
+rebuilds. Startup enumeration, duplicate attaches, ordinary ticks and a
+daemon restart do not grant extra attempts and do not send another
+prompt. The listener remembers the detach even if cleaning up its old
+tunnel failed.
+
+`agent_status` and `spyder status` show the blocker (`consent_pending`,
+`consent_required`, `locked`, `disconnected`, `probe_failed`, `runner`,
+`transport`, `retry_exhausted`), when it began, the one recovery action,
+and the last verified DeviceKit reply. A human action is posted once,
+and once again when the device is ready. The post is `jevons notify raise`
+on the standalone binary: source `spyder`, key `device:<id>/approval`,
+a title that names the device, the one instruction in `--body`, and
+severity `warning`. Readiness uses key `device:<id>/ready` and severity
+`info`. There is no shell command in `--action`. A missing executable or
+a refusal is logged and supervision continues; the same text is then a
+macOS banner. A failed probe clears readiness and does not kill a runner
+that is still alive.
 A launch that exits for any other reason is relaunched on the next tick
 within the attempt cap; see `last_exit` for why it ended.
 
@@ -180,6 +200,8 @@ curl -s -XPOST 127.0.0.1:<port>/api/v1/agent_status -d '{"device":"<udid>"}'
 
 Pass criteria: `ready=true` with the DeviceKit runner pid. A second
 `agent_ensure` reuses the same pid. Killing the runner leads to a relaunch
-within one tick. After a daemon restart, a new runner comes up with no
+within one tick when no consent incident is recorded. After a daemon
+restart, a recorded consent failure stays ended until `spyder agent retry`
+or a confirmed USB reconnect. An answering runner is adopted and needs no
 second approval while the device has not rebooted, and no `STREAM_CLOSED`
 appears in the log.

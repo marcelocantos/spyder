@@ -224,11 +224,16 @@ func (h *AutomationHost) launchDeviceKit(id string) (int, error) {
 	}
 	alive := err == nil && pid > 0
 	if hold != nil {
-		if alive && h.ready(id, pid) {
-			h.mu.Lock()
-			hold.pid = pid
-			h.mu.Unlock()
-			return pid, nil
+		if alive {
+			switch h.readyClass(id, pid) {
+			case readyYes:
+				h.mu.Lock()
+				hold.pid = pid
+				h.mu.Unlock()
+				return pid, nil
+			case readyUnknown:
+				return 0, fmt.Errorf("DeviceKit runner on %s could not be probed; leaving it running", id)
+			}
 		}
 		// Our own runner stopped answering. Replace it.
 		h.stopHold(id)
@@ -237,8 +242,12 @@ func (h *AutomationHost) launchDeviceKit(id string) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		if adopted, ok := h.adoptOrphan(id, orphans, pid, alive); ok {
+		adopted, ok, inconclusive := h.adoptOrphan(id, orphans, pid, alive)
+		if ok {
 			return adopted.pid, nil
+		}
+		if inconclusive {
+			return 0, fmt.Errorf("previous daemon's DeviceKit runner on %s could not be probed; leaving it running", id)
 		}
 		for _, p := range orphans {
 			h.stopOrphan(id, p)
@@ -268,6 +277,8 @@ func (h *AutomationHost) launchDeviceKit(id string) (int, error) {
 // dkProbe is Probe's DeviceKit ownership and readiness verdict.
 type dkProbe struct {
 	authorized, pending, approved, expired bool
+	probeFailed, verified                  bool
+	verifiedDetail                         string
 	msg                                    string
 	hostPID                                int
 }
@@ -298,7 +309,8 @@ func (h *AutomationHost) probeDeviceKit(id string, pid int, alive bool) (dkProbe
 	case hold != nil && pending:
 		if alive && h.ready(id, pid) {
 			h.approve(id, hold, pid)
-			st.authorized, st.approved, st.msg = true, true, ""
+			st.authorized, st.approved, st.verified, st.msg = true, true, true, ""
+			st.verifiedDetail = "device.apps.state"
 			return st, nil
 		}
 		if time.Since(since) > h.DeviceKit.consentWindow() {
@@ -309,7 +321,21 @@ func (h *AutomationHost) probeDeviceKit(id string, pid int, alive bool) (dkProbe
 		st.pending = true
 		return st, nil
 	case hold != nil:
-		st.authorized = alive && h.readyTwice(id, pid)
+		if !alive {
+			st.authorized = false
+			return st, nil
+		}
+		switch h.readyClassTwice(id, pid) {
+		case readyYes:
+			st.authorized = true
+			st.verified = true
+			st.verifiedDetail = "device.apps.state"
+		case readyUnknown:
+			st.probeFailed = true
+			st.authorized = false
+		default:
+			st.authorized = false
+		}
 		return st, nil
 	}
 	// No launch of ours. A host on this Mac that is not a spyder orphan
@@ -319,8 +345,15 @@ func (h *AutomationHost) probeDeviceKit(id string, pid int, alive bool) (dkProbe
 	if err != nil {
 		return st, err
 	}
-	if adopted, ok := h.adoptOrphan(id, orphans, pid, alive); ok {
-		st.authorized, st.hostPID = true, adopted.hostPID
+	adopted, ok, inconclusive := h.adoptOrphan(id, orphans, pid, alive)
+	if ok {
+		st.authorized, st.verified = true, true
+		st.verifiedDetail = "device.apps.state"
+		st.hostPID = adopted.hostPID
+		return st, nil
+	}
+	if inconclusive {
+		st.probeFailed = true
 		return st, nil
 	}
 	if alive {
@@ -520,22 +553,37 @@ func (h *AutomationHost) ownsHost(pid int) bool {
 // later times out enabling automation, while a running session lasts
 // indefinitely. Only a single orphan is adopted; with several, which
 // one serves the runner is unknown and they are all replaced.
-func (h *AutomationHost) adoptOrphan(id string, orphans []runwdaProc, pid int, alive bool) (*runnerHold, bool) {
+func (h *AutomationHost) adoptOrphan(id string, orphans []runwdaProc, pid int, alive bool) (*runnerHold, bool, bool) {
 	if len(orphans) != 1 || !alive || pid <= 0 {
-		return nil, false
+		return nil, false, false
 	}
 	// Losing the approval costs a trip to the device, so one slow answer
-	// right after a restart does not condemn the runner.
+	// right after a restart does not condemn the runner. A transport
+	// failure on every try is not "does not answer": leave the runner.
+	// One definitive not-ready reply is.
 	answered := false
+	sawNo := false
+	sawUnknown := false
 	for try := 0; try < adoptProbeTries && !answered; try++ {
 		if try > 0 {
 			time.Sleep(adoptProbeGap)
 		}
-		answered = h.ready(id, pid)
+		switch h.readyClass(id, pid) {
+		case readyYes:
+			answered = true
+		case readyNo:
+			sawNo = true
+		default:
+			sawUnknown = true
+		}
 	}
 	if !answered {
+		if !sawNo && sawUnknown {
+			slog.Warn("previous daemon's DeviceKit runner could not be probed; leaving it", "device", id, "host_pid", orphans[0].PID, "runner_pid", pid)
+			return nil, false, true
+		}
 		slog.Warn("previous daemon's DeviceKit runner does not answer; replacing it", "device", id, "host_pid", orphans[0].PID, "runner_pid", pid)
-		return nil, false
+		return nil, false, false
 	}
 	p := orphans[0]
 	ctx, cancel := context.WithCancel(context.Background())
@@ -544,7 +592,7 @@ func (h *AutomationHost) adoptOrphan(id string, orphans []runwdaProc, pid int, a
 	if live := h.liveHold(id); live != nil {
 		h.mu.Unlock()
 		cancel()
-		return live, live.hostPID == p.PID
+		return live, live.hostPID == p.PID, false
 	}
 	h.holds[id] = hold
 	delete(h.consent, id)
@@ -552,7 +600,7 @@ func (h *AutomationHost) adoptOrphan(id string, orphans []runwdaProc, pid int, a
 	h.mu.Unlock()
 	slog.Info("adopted resident DeviceKit runner from a previous daemon", "device", id, "host_pid", p.PID, "runner_pid", pid, "binary", p.Binary)
 	go h.watchAdopted(ctx, id, hold)
-	return hold, true
+	return hold, true, false
 }
 
 // adoptProbeTries readiness probes, adoptProbeGap apart, decide whether
@@ -688,53 +736,112 @@ func (h *AutomationHost) runDeviceKit(ctx context.Context, id string, out io.Wri
 	return fmt.Errorf("DeviceKit runwda on %s: %w (%s)", id, err, lastLine(text))
 }
 
+// readyClass is one readiness probe. readyUnknown is a failed read,
+// not a runner that answered.
+type readyClass int
+
+const (
+	readyUnknown readyClass = iota
+	readyNo
+	readyYes
+)
+
 // ready is the readiness gate for a DeviceKit runner pid. Tests inject
 // readyProbe; production asks the runner over that device's USB.
+// A transport failure is not ready, matching the old bool.
 func (h *AutomationHost) ready(id string, pid int) bool {
-	if h.readyProbe != nil {
-		return h.readyProbe(id, pid)
-	}
-	return h.deviceKitReady(id, pid)
+	return h.readyClass(id, pid) == readyYes
 }
+
+func (h *AutomationHost) readyClass(id string, pid int) readyClass {
+	if h.readyFault != nil {
+		if err := h.readyFault(id, pid); err != nil {
+			return readyUnknown
+		}
+	}
+	if h.readyProbe != nil {
+		if h.readyProbe(id, pid) {
+			return readyYes
+		}
+		return readyNo
+	}
+	ok, err := h.deviceKitExchange(id, pid)
+	if err != nil {
+		return readyUnknown
+	}
+	if ok {
+		return readyYes
+	}
+	return readyNo
+}
+
+// readyClassTwice retries one unknown or not-ready answer. A runner
+// this daemon owns is replaced only after the second miss.
+func (h *AutomationHost) readyClassTwice(id string, pid int) readyClass {
+	c := h.readyClass(id, pid)
+	if c == readyYes {
+		return c
+	}
+	time.Sleep(readyRetryGap)
+	return h.readyClass(id, pid)
+}
+
+// readyRetryGap is the pause in readyTwice and readyClassTwice.
+var readyRetryGap = 500 * time.Millisecond
 
 // deviceKitReady asks the runner over this exact USB device. A live
 // runner pid alone also exists while iOS waits for the owner's
 // Touch ID or passcode, so only a JSON-RPC answer counts.
 func (h *AutomationHost) deviceKitReady(id string, pid int) bool {
+	ok, _ := h.deviceKitExchange(id, pid)
+	return ok
+}
+
+// deviceKitExchange asks the runner over this exact USB device. A dial,
+// connect, or unreadable reply is an error (the probe failed). A
+// well-formed reply that is not the ready shape is (false, nil).
+func (h *AutomationHost) deviceKitExchange(id string, pid int) (bool, error) {
 	if h.IOS == nil || h.IOS.goios == nil {
-		return false
+		return false, errors.New("no go-ios session")
 	}
 	dev, err := h.IOS.goios.Session(id)
 	if err != nil {
-		return false
+		return false, err
 	}
 	network, address := goios_ios.GetSocketTypeAndAddress(goios_ios.GetUsbmuxdSocket())
 	conn, err := net.DialTimeout(network, address, deviceKitProbeBudget)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer conn.Close()
 	if err := conn.SetDeadline(time.Now().Add(deviceKitProbeBudget)); err != nil {
-		return false
+		return false, err
 	}
 	mux := goios_ios.NewUsbMuxConnection(goios_ios.NewDeviceConnectionWithConn(conn))
 	if err := mux.Connect(dev.DeviceID, deviceKitPort); err != nil {
-		return false
+		return false, err
 	}
 	body := `{"jsonrpc":"2.0","id":"` + deviceKitHealthID + `","method":"device.apps.state","params":{"bundleId":"` + DeviceKitRunnerBundle + `"}}`
 	if _, err := fmt.Fprintf(conn, "POST /rpc HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body); err != nil {
-		return false
+		return false, err
 	}
-	return deviceKitStateReady(conn, pid)
+	return deviceKitStateAnswer(conn, pid)
 }
 
 // deviceKitStateReady accepts only this request's answer about the
 // runner itself: background with pid 0, or foreground with the pid the
 // probe saw.
 func deviceKitStateReady(reader io.Reader, pid int) bool {
+	ok, _ := deviceKitStateAnswer(reader, pid)
+	return ok
+}
+
+// deviceKitStateAnswer splits an unreadable reply from a well-formed
+// one that is not the ready shape.
+func deviceKitStateAnswer(reader io.Reader, pid int) (bool, error) {
 	response, err := http.ReadResponse(bufio.NewReader(io.LimitReader(reader, deviceKitMaxResponse)), nil)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer response.Body.Close()
 	var value struct {
@@ -747,20 +854,23 @@ func deviceKitStateReady(reader io.Reader, pid int) bool {
 			PID    *int   `json:"pid"`
 		} `json:"result"`
 	}
-	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&value) != nil {
-		return false
+	if err := json.NewDecoder(response.Body).Decode(&value); err != nil {
+		return false, err
+	}
+	if response.StatusCode != http.StatusOK {
+		return false, nil
 	}
 	if value.ID != deviceKitHealthID || value.Version != "2.0" || len(value.Error) != 0 ||
 		value.Result.Bundle != DeviceKitRunnerBundle || value.Result.PID == nil {
-		return false
+		return false, nil
 	}
 	switch value.Result.State {
 	case "runningBackground":
-		return *value.Result.PID == 0
+		return *value.Result.PID == 0, nil
 	case "runningForeground":
-		return *value.Result.PID == pid
+		return *value.Result.PID == pid, nil
 	}
-	return false
+	return false, nil
 }
 
 // initGate holds this process's RSD/XPC initializer lock for one device
@@ -820,6 +930,6 @@ func (h *AutomationHost) readyTwice(id string, pid int) bool {
 	if h.ready(id, pid) {
 		return true
 	}
-	time.Sleep(500 * time.Millisecond)
+	time.Sleep(readyRetryGap)
 	return h.ready(id, pid)
 }

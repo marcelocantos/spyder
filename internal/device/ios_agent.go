@@ -86,6 +86,10 @@ type AutomationHost struct {
 	// DeviceKit JSON-RPC readiness check in hermetic tests.
 	holdRun    func(ctx context.Context, id string, out io.Writer) error
 	readyProbe func(id string, pid int) bool
+	// readyFault, when it returns an error, is a failed probe rather
+	// than a runner that answered not-ready. Tests use it to force
+	// readyUnknown without a DeviceKit session.
+	readyFault func(id string, pid int) error
 	// launchBudget and pendingPoll shorten the launch probe and the
 	// consent-pending poll in hermetic tests. Zero means production.
 	launchBudget time.Duration
@@ -161,6 +165,30 @@ func (h *AutomationHost) ResetConsent(id string) {
 	h.mu.Lock()
 	delete(h.consent, id)
 	h.mu.Unlock()
+}
+
+// RestoreConsent records an ended approval from the previous process
+// so the first probe after a restart does not launch a new prompt.
+func (h *AutomationHost) RestoreConsent(id, msg string) {
+	if h == nil || id == "" || msg == "" {
+		return
+	}
+	h.mu.Lock()
+	if h.consent == nil {
+		h.consent = map[string]string{}
+	}
+	h.consent[id] = msg
+	h.mu.Unlock()
+}
+
+// ConsentMessage is the recorded ended-consent text, or empty.
+func (h *AutomationHost) ConsentMessage(id string) string {
+	if h == nil {
+		return ""
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.consent[id]
 }
 
 // liveHold is the hold for id whose session has not ended. Callers
@@ -357,13 +385,19 @@ func (h *AutomationHost) Probe(id string) (agent.Observation, error) {
 	}
 	authorized := alive && consent == ""
 	pending, pendingMsg, hostPID := false, "", 0
+	var probeFailed, verified bool
+	var verifiedDetail string
 	if h.usesDeviceKit(id) {
 		st, err := h.probeDeviceKit(id, pid, alive)
 		if err != nil {
 			return agent.Observation{}, err
 		}
 		pending, pendingMsg, hostPID = st.pending, st.msg, st.hostPID
-		if st.approved {
+		probeFailed, verified, verifiedDetail = st.probeFailed, st.verified, st.verifiedDetail
+		if st.approved || st.verified {
+			h.mu.Lock()
+			delete(h.consent, id)
+			h.mu.Unlock()
 			consent = ""
 		}
 		if st.expired {
@@ -371,7 +405,11 @@ func (h *AutomationHost) Probe(id string) (agent.Observation, error) {
 			consent = h.consent[id]
 			h.mu.Unlock()
 		}
-		authorized = st.authorized && consent == "" && !pending
+		if st.probeFailed {
+			authorized = false
+		} else {
+			authorized = st.authorized && consent == "" && !pending
+		}
 	}
 	h.mu.Lock()
 	lastExit := h.lastExit[id]
@@ -407,6 +445,9 @@ func (h *AutomationHost) Probe(id string) (agent.Observation, error) {
 		AUTRunning:        autRunning,
 		HostSession:       hostSession,
 		LeaseHeld:         lease,
+		ProbeFailed:       probeFailed,
+		Verified:          verified,
+		VerifiedDetail:    verifiedDetail,
 	}, nil
 }
 

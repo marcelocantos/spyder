@@ -34,6 +34,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/inventory"
 	"github.com/marcelocantos/spyder/internal/logcapture"
 	"github.com/marcelocantos/spyder/internal/network"
+	"github.com/marcelocantos/spyder/internal/notice"
 	"github.com/marcelocantos/spyder/internal/notify"
 	"github.com/marcelocantos/spyder/internal/pending"
 	"github.com/marcelocantos/spyder/internal/pigeonback"
@@ -240,6 +241,16 @@ type Handler struct {
 	// supervisor; Shutdown cancels resident sessions.
 	agents    *agent.Supervisor
 	agentHost *device.AutomationHost
+	// agentBusy is the device whose supervision pass is in flight.
+	// agentStop refuses a new pass after shutdown has begun.
+	// agentNoted remembers the last human notice so a tick does not
+	// raise the same action again (🎯T339).
+	agentBusy       map[string]bool
+	agentStop       bool
+	agentNoted      map[string]agentNote
+	agentSink       notice.Sink
+	agentHealthPath string
+	agentSaveMu     sync.Mutex
 }
 
 // launchKey indexes launchTimes. The device dimension is the
@@ -1237,6 +1248,7 @@ func (h *Handler) toolHandlers() map[string]toolFunc {
 		"agent_ensure":           h.handleAgentEnsure,
 		"agent_idle":             h.handleAgentIdle,
 		"agent_status":           h.handleAgentStatus,
+		"agent_retry":            h.handleAgentRetry,
 		"input_swipe":            h.handleInputSwipe,
 		"input_key":              h.handleInputKey,
 		"input_text":             h.handleInputText,
