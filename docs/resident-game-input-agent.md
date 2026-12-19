@@ -80,18 +80,18 @@ device; the supervisor never installs or reinstalls it.
   `agent_ensure` with `retry=true` from the reservation holder gives a
   fresh budget. A plain `agent_ensure` does not reset the cap.
 - **Ownership is the launch.** The daemon owns a runner while the
-  `ios runwda` host process it spawned is alive, whatever pid the device
+  `ios runwda` host process it spawned or adopted is alive, whatever pid the device
   reports for the runner (approval can restart it under a new pid).
-- **No adoption.** A DeviceKit runner driven by a host this daemon did not
-  start (a harness, other tools, another live spyder daemon) is reported
+- **Foreign hosts.** A DeviceKit runner driven by a harness, other tools
+  or another live Spyder daemon is reported
   and left alone. The error names the host `runwda` pid, binary and parent.
   Stop that process, then call `agent_ensure`.
 - **Stale and orphaned runners are replaced.** A runner left on the device
   with no `runwda` host on this Mac is killed on the device (process kill,
   no reinstall) before a fresh launch. A `runwda` left by a previous spyder
   daemon (spyder's own bundled `libexec/spyder/ios`, DeviceKit bundle,
-  parent gone) is sent SIGTERM (SIGKILL after 5 s) and the runner is
-  relaunched.
+  parent gone) is adopted if its runner answers the readiness probe.
+  Otherwise Spyder stops the orphan and relaunches the runner (🎯T233).
 - **Exits are logged.** Every launch exit is logged
   (`resident agent launch exited`) with host pid, exit status and the last
   20 lines of output, and the latest one is `last_exit` in `agent_status`.
@@ -100,10 +100,8 @@ device; the supervisor never installs or reinstalls it.
   reservation lost during the probe cannot start or stop anything.
 - **Idle keeps the runner.** `agent_idle` stops the app under test and
   drops leases and host sessions, but leaves a healthy runner running.
-- **Clean shutdown.** When the daemon stops, all runners are stopped in
-  parallel within the LaunchAgent's `ExitTimeOut` of 10 s. If the daemon is killed
-  with SIGKILL, an orphaned `runwda` can keep the old runner alive. The new
-  daemon terminates it and relaunches (see above).
+- **Clean shutdown.** The daemon leaves established DeviceKit hosts running
+  for its successor. It stops pending launches and AlertRunner in parallel.
 - **Go-ios startup serialization.** DeviceKit launch holds the per-device
   go-ios initializer lock for a 5 s settle window, so the launch never
   overlaps another RSD/XPC handshake on the same device (🎯T161).
@@ -126,7 +124,10 @@ If the window passes, the launch is stopped and the condition becomes
 output also records `consent_required`. Apple may end the attempt before
 Spyder's configured window (the observed automation-mode timeout was about
 one minute). These ended attempts have no actionable `consent` prompt;
-their reason remains in `last_exit`. With someone at the device, unplug and
+their reason remains in `last_exit`. The `recovery` field explains how to
+request another attempt. Once a probe observes the runner gone, its
+`runner.pid` is zero. See [the incident analysis](ios-automation-recovery.md).
+With someone at the device, unplug and
 replug USB, or call `agent_ensure(device, owner, retry=true)`. A successful
 rebuild after the physical reconnect clears the recorded failure and grants
 a fresh budget. Startup enumeration, duplicate attaches and ordinary ticks

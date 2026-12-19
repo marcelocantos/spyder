@@ -81,15 +81,18 @@ func TestAgentReconnectAfterMissedPrompt_Live(t *testing.T) {
 	if missed.Ready || missed.ConsentPending || missed.Consent != nil {
 		t.Fatalf("expired prompt is still actionable: %+v", missed)
 	}
+	if !strings.Contains(missed.Recovery, "retry=true") || missed.Runner.PID != 0 || missed.HostPID != 0 {
+		t.Fatalf("ended launch needs attended retry guidance and no stale pids: %+v", missed)
+	}
 	before, err := os.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("MISSED_PROMPT_CONFIRMED: %+v", missed)
-	t.Log("REPLUG the iPad USB connection now, then approve the new automation prompt")
+	t.Log("REPLUG the lab device USB connection now, then approve the new automation prompt")
 	ready := wait("automatic reconnect recovery", func(s agent.Snapshot) bool {
 		return s.Ready && s.RunnerHealthy && s.HostPID > 0 && s.Runner.PID > 0 &&
-			s.Attempts == 0 && !s.ConsentPending && s.Consent == nil
+			s.Attempts == 0 && !s.ConsentPending && s.Consent == nil && s.Recovery == ""
 	})
 	after, err := os.ReadFile(logPath)
 	if err != nil || len(after) < len(before) {

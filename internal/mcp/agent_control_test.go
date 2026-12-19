@@ -256,6 +256,47 @@ func TestLaunchApp_RecordsBundleForIdle(t *testing.T) {
 	}
 }
 
+func TestAgentStatus_MissedApproval(t *testing.T) {
+	const dev = "00008110-AAAABBBBCCCCDDDD"
+	h, _ := newHandlerWithReservations(t, &stubAdapter{}, nil)
+	obs := agent.Observation{
+		Tethered: true, LockKnown: true, Installed: true, InstallGen: "gen-1",
+		RunnerAlive: true, RunnerPID: 42, ConsentPending: true, HostPID: 7,
+	}
+	h.agents = agent.NewSupervisor(&agent.SupervisorArgs{
+		Probe: func(string) (agent.Observation, error) { return obs, nil },
+		Effects: agent.Effects{Launch: func(string) (int, error) {
+			t.Fatal("unexpected unattended retry")
+			return 0, nil
+		}},
+	})
+	status := func() map[string]any {
+		t.Helper()
+		if _, err := h.agents.Tick(dev); err != nil {
+			t.Fatal(err)
+		}
+		return dispatchJSONMap(t, h, "agent_status", map[string]any{"device": dev})
+	}
+	if live := status(); pidOf(t, live) != 42 || live["consent"] == nil || live["recovery"] != nil {
+		t.Fatalf("live prompt %+v", live)
+	}
+	obs.RunnerAlive, obs.RunnerPID, obs.HostPID = false, 0, 0
+	obs.ConsentPending, obs.ConsentRequired = false, true
+	obs.LastExit = "Timed out while enabling automation mode"
+	ended := status()
+	hint, _ := ended["recovery"].(string)
+	if pidOf(t, ended) != 0 || ended["host_pid"] != nil || ended["consent"] != nil ||
+		ended["ready"] != false || ended["runner_healthy"] != false || ended["last_exit"] != obs.LastExit ||
+		!strings.Contains(hint, "retry=true") || !strings.Contains(hint, "reservation") {
+		t.Fatalf("ended launch %+v", ended)
+	}
+	obs.ConsentRequired = false
+	obs.RunnerAlive, obs.RunnerPID, obs.Authorized = true, 43, true
+	if ready := status(); ready["ready"] != true || ready["recovery"] != nil || pidOf(t, ready) != 43 {
+		t.Fatalf("recovered %+v", ready)
+	}
+}
+
 func pidOf(t *testing.T, snap map[string]any) int {
 	t.Helper()
 	runner, _ := snap["runner"].(map[string]any)

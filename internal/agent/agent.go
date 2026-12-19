@@ -96,6 +96,8 @@ type Snapshot struct {
 	Ready         bool      `json:"ready"`
 	BootID        string    `json:"boot_id,omitempty"`
 	Consent       *Consent  `json:"consent,omitempty"`
+	// Recovery describes how to request a new prompt after the old one ended.
+	Recovery string `json:"recovery,omitempty"`
 	// ConsentPending is true while a live, owned launch waits on the
 	// owner's approval. HostPID is that launch's host process.
 	ConsentPending bool `json:"consent_pending"`
@@ -273,9 +275,12 @@ func (s *Supervisor) Snapshot(deviceID string) (Snapshot, bool) {
 
 func (m *machine) snapshot(relaunched, reinstalled bool) Snapshot {
 	var consent *Consent
+	var recovery string
 	if m.consent != nil {
 		c := *m.consent
 		consent = &c
+	} else if m.condition == CondConsentRequired && !m.pending {
+		recovery = "The approval attempt ended. With someone at the unlocked device, have the reservation holder call agent_ensure(device, owner, retry=true) and approve UI automation if prompted."
 	}
 	return Snapshot{
 		DeviceID:       m.id,
@@ -290,6 +295,7 @@ func (m *machine) snapshot(relaunched, reinstalled bool) Snapshot {
 		Ready:          m.ready,
 		BootID:         m.bootID,
 		Consent:        consent,
+		Recovery:       recovery,
 		ConsentPending: m.pending,
 		HostPID:        m.hostPID,
 		LastExit:       m.lastExit,
@@ -549,10 +555,14 @@ func (s *Supervisor) absorb(m *machine, obs Observation) {
 	if obs.RunnerAlive {
 		m.runner = Runner{BundleID: s.bundle(m.id), PID: obs.RunnerPID, InstallGen: obs.InstallGen}
 		m.healthy = obs.Authorized && !obs.ConsentRequired
-	} else if obs.InstallGen != "" {
-		m.runner.InstallGen = obs.InstallGen
-		m.runner.BundleID = s.bundle(m.id)
+	} else {
+		// An installed bundle can outlive many runner processes.
+		m.runner.PID = 0
 		m.healthy = false
+		if obs.InstallGen != "" {
+			m.runner.InstallGen = obs.InstallGen
+			m.runner.BundleID = s.bundle(m.id)
+		}
 	}
 }
 

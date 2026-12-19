@@ -261,7 +261,7 @@ func (h *Handler) handleAgentStatus(args map[string]any) (*mcpgo.CallToolResult,
 func agentDefinitions() []mcpgo.Tool {
 	return []mcpgo.Tool{
 		mcpgo.NewTool("agent_ensure",
-			mcpgo.WithDescription("Admit the reservation owner onto the daemon's resident XCTest automation agent for one tethered iOS device (🎯T163, 🎯T175). The agent is AlertRunner, or DeviceKit (JSON-RPC on device port 12004) for devices the daemon is configured to run it on. A healthy authorized runner this daemon started is reused, never reinstalled, and never adopted from another process. Consent required, lock, disconnect, and a dead runner past the retry cap are not reported ready. retry=true starts a fresh attempt budget after RetryExhausted or a consent prompt; use it when someone is at the device to approve. A live launch waiting for approval reports consent_pending and becomes ready on that same launch once approved; it is not relaunched while it waits."),
+			mcpgo.WithDescription("Admit the reservation owner onto the daemon's resident XCTest automation agent for one tethered iOS device (🎯T163, 🎯T175). The agent is AlertRunner, or DeviceKit (JSON-RPC on device port 12004) for devices the daemon is configured to run it on. Spyder reuses a healthy runner and can adopt an answering DeviceKit host left by its previous daemon. It leaves foreign hosts alone. Consent required, lock, disconnect, and a dead runner past the retry cap are not reported ready. retry=true starts a fresh attempt budget after RetryExhausted or a consent prompt; use it when someone is at the device to approve. A live launch waiting for approval reports consent_pending and becomes ready on that same launch once approved; it is not relaunched while it waits."),
 			mcpgo.WithString("device", mcpgo.Required(), mcpgo.Description("Device alias or UDID")),
 			mcpgo.WithString("owner", mcpgo.Required(), mcpgo.Description("Reservation owner")),
 			mcpgo.WithBoolean("retry", mcpgo.Description("Clear the attempt cap and the recorded consent failure before ensuring (attended use).")),
@@ -272,7 +272,7 @@ func agentDefinitions() []mcpgo.Tool {
 			mcpgo.WithString("owner", mcpgo.Required(), mcpgo.Description("Reservation owner")),
 		),
 		mcpgo.NewTool("agent_status",
-			mcpgo.WithDescription("Read the bounded XCTest agent condition for one device (🎯T163). Read-only. Ready is false while consent is required or the runner has failed."),
+			mcpgo.WithDescription("Read the bounded XCTest agent condition for one device (🎯T163). Read-only. Ready is false while consent is required or the runner has failed. After an approval attempt ends, recovery explains how to request another."),
 			mcpgo.WithString("device", mcpgo.Required(), mcpgo.Description("Device alias or UDID")),
 		),
 	}
