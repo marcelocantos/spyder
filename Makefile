@@ -69,7 +69,10 @@ export GOWORK
 # darwin is CGO_ENABLED=1 when a cgo file is selected; force it so a
 # parent shell with CGO_ENABLED=0 cannot silently drop SecItem*.
 bin/spyder: $(shell find . -name '*.go' -not -path './bin/*' -not -path './cmd/*' 2>/dev/null) go.mod go.sum internal/dashboard/index.html
-	PKG_CONFIG_PATH="$$(./scripts/sodium-pkgconfig.sh)" CGO_ENABLED=1 go build -ldflags "-X main.version=dev $(STAMP_LDFLAGS)" -o bin/spyder .
+	@mkdir -p bin
+	@tmp=$$(mktemp bin/.spyder.XXXXXX); \
+	PKG_CONFIG_PATH="$$(./scripts/sodium-pkgconfig.sh)" CGO_ENABLED=1 go build -ldflags "-X main.version=dev $(STAMP_LDFLAGS)" -o "$$tmp" .; \
+	mv -f "$$tmp" bin/spyder
 
 # sign attaches a stable Developer ID Application (or fallback Apple
 # Development) identity and reverse-DNS identifiers so keychain ACLs do not
@@ -86,7 +89,10 @@ sign: bin/spyder bin/ios bin/spyder-killusbmuxd
 # sudoers.d entry without giving the main spyder binary any
 # privilege. See cmd/spyder-killusbmuxd/main.go for sudoers setup.
 bin/spyder-killusbmuxd: cmd/spyder-killusbmuxd/main.go
-	go build -o bin/spyder-killusbmuxd ./cmd/spyder-killusbmuxd
+	@mkdir -p bin
+	@tmp=$$(mktemp bin/.spyder-killusbmuxd.XXXXXX); \
+	go build -o "$$tmp" ./cmd/spyder-killusbmuxd; \
+	mv -f "$$tmp" bin/spyder-killusbmuxd
 
 # bin/ios is the bundled go-ios CLI / tunnel daemon. spyder spawns
 # `ios tunnel start --userspace` as a subprocess for iOS-17+ RSD
@@ -103,7 +109,10 @@ bin/spyder-killusbmuxd: cmd/spyder-killusbmuxd/main.go
 # target SHA) rebuilds the bundled binary — otherwise the file target
 # is considered up-to-date and `make build` silently ships the old ios.
 bin/ios: go.mod go.sum
-	go build -mod=mod -o bin/ios github.com/danielpaulus/go-ios
+	@mkdir -p bin
+	@tmp=$$(mktemp bin/.ios.XXXXXX); \
+	go build -mod=mod -o "$$tmp" github.com/danielpaulus/go-ios; \
+	mv -f "$$tmp" bin/ios
 
 # Patched go-ios packages whose own tests guard spyder against a
 # regression in the pinned fork (🎯T195: browseApps on a dead connection).

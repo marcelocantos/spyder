@@ -93,11 +93,19 @@ echo "  identity:   $IDENTITY"
 echo "  identifier: $BUNDLE_ID"
 echo "  timestamp:  $TIMESTAMP_OPT"
 
+# Sign a sibling copy and rename it onto BIN. codesign --force on the live
+# file invalidates mapped pages and macOS kills the running process.
+stage=$(mktemp "${BIN}.sign.XXXXXXXX")
+trap 'rm -f "$stage"' EXIT
+cp "$BIN" "$stage"
+chmod u+w "$stage"
 codesign --force --sign "$IDENTITY" \
   --identifier "$BUNDLE_ID" \
   --options runtime \
   "$TIMESTAMP_OPT" \
-  "$BIN"
+  "$stage"
 
-codesign -dv --verbose=4 "$BIN" 2>&1 | grep -E '^(Identifier|Authority|TeamIdentifier|Signature|Timestamp)=' || true
+codesign -dv --verbose=4 "$stage" 2>&1 | grep -E '^(Identifier|Authority|TeamIdentifier|Signature|Timestamp)=' || true
+mv -f "$stage" "$BIN"
+trap - EXIT
 echo "codesign-spyder: ok"
