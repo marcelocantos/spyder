@@ -167,6 +167,36 @@ while true; do sleep 1; done
 	t.Log("Alive stayed true after registry 500 — go-ios client may not surface status; Name/ManagedProcess surface still valid")
 }
 
+// TestWaitForRegistry_SlowProbeDoesNotOverrunBudget is the startup
+// budget: a registry list that is slower than the budget must not
+// stretch the wait. The deadline used to be checked only after the
+// probe returned.
+func TestWaitForRegistry_SlowProbeDoesNotOverrunBudget(t *testing.T) {
+	oldAnswers := registryAnswers
+	oldBudget, oldPoll := registryStartupBudget, registryStartupPoll
+	registryStartupBudget = 80 * time.Millisecond
+	registryStartupPoll = 10 * time.Millisecond
+	registryAnswers = func(string, int) error {
+		time.Sleep(time.Second)
+		return errors.New("not up")
+	}
+	t.Cleanup(func() {
+		registryAnswers = oldAnswers
+		registryStartupBudget = oldBudget
+		registryStartupPoll = oldPoll
+	})
+	s := &Supervisor{probeHost: "127.0.0.1", probePort: 60105}
+	start := time.Now()
+	err := s.waitForRegistry(context.Background())
+	elapsed := time.Since(start)
+	if elapsed > 400*time.Millisecond {
+		t.Fatalf("slow registry probe overran the startup budget: %s err=%v", elapsed, err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "startup budget") {
+		t.Fatalf("err=%v elapsed=%s", err, elapsed)
+	}
+}
+
 // TestStart_WaitsForOwnChildRegistry is 🎯T337: a second Start while our
 // own child has not published the registry waits, and does not spawn
 // another tunnel.

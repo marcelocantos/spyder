@@ -535,10 +535,22 @@ func (s *Supervisor) seenRegistry() bool {
 // It does not hold s.mu across the wait.
 func (s *Supervisor) waitForRegistry(ctx context.Context) error {
 	deadline := time.Now().Add(registryStartupBudget)
-	ticker := time.NewTicker(registryStartupPoll)
-	defer ticker.Stop()
 	for {
-		if registryAnswers(s.probeHost, s.probePort) == nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return errors.New("iostunnel registry did not answer before the startup budget")
+		}
+		err, answered := s.probeRegistry(ctx, remaining)
+		if !answered {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return errors.New("iostunnel registry did not answer before the startup budget")
+		}
+		if err == nil {
 			s.mu.Lock()
 			s.registrySeen = true
 			s.mu.Unlock()
@@ -550,11 +562,37 @@ func (s *Supervisor) waitForRegistry(ctx context.Context) error {
 		if !time.Now().Before(deadline) {
 			return errors.New("iostunnel registry did not answer before the startup budget")
 		}
+		wait := registryStartupPoll
+		if until := time.Until(deadline); until < wait {
+			wait = until
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return ctx.Err()
-		case <-ticker.C:
+		case <-timer.C:
 		}
+	}
+}
+
+// probeRegistry bounds one registryAnswers call by remaining and by ctx.
+// answered is false when the bound won; the probe goroutine is left to
+// finish so a slow list cannot stretch the startup budget.
+func (s *Supervisor) probeRegistry(ctx context.Context, remaining time.Duration) (error, bool) {
+	errc := make(chan error, 1)
+	go func() {
+		errc <- registryAnswers(s.probeHost, s.probePort)
+	}()
+	timer := time.NewTimer(remaining)
+	defer timer.Stop()
+	select {
+	case err := <-errc:
+		return err, true
+	case <-timer.C:
+		return nil, false
+	case <-ctx.Done():
+		return ctx.Err(), false
 	}
 }
 
