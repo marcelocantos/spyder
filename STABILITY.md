@@ -126,7 +126,7 @@ builtin). `log_stream` is REST SSE only and is not in the verb table.
 | `system_alert` | `{device}`. | JSON `{device, alert: {showing, owner?, title?, message?, buttons?}}`. iOS only. | Beta (🎯T154) |
 | `system_alert_tap` | `{device, button, title_contains?, wait_ms?, owner?}`. | JSON `{device, tapped, before, after}`; errors when no alert shows or the button is absent. iOS only; needs the alert runner installed. | Beta (🎯T154) |
 | `agent_ensure` | `{device, owner, retry?: bool}`. | JSON agent `Snapshot` `{device_id, condition, runner{bundle_id,pid,install_gen}, runner_healthy, aut_running, lease_held, host_session, owner?, ready, boot_id?, consent?, recovery?, consent_pending, host_pid?, last_exit?, attempts, relaunched, reinstalled, recovered, health{blocker, blocked_since, recovery, last_verified, last_verified_detail}}`. Reservation holder only. iOS only. | Beta (🎯T163, 🎯T175) |
-| `agent_retry` | `{device}`. | JSON agent `Snapshot`. No reservation. Call while holding the unlocked device; the call sends the approval prompt (about 60 s). | Beta (🎯T339) |
+| `agent_retry` | `{device}`. | JSON agent `Snapshot`. Refused while the device is reserved. Call while holding the unlocked device, when nobody else holds it; the call sends the approval prompt (about 60 s). | Beta (🎯T339) |
 | `agent_idle` | `{device, owner}`. | JSON agent `Snapshot`; the runner stays up. Reservation holder only. | Beta (🎯T163) |
 | `agent_status` | `{device}`. | JSON agent `Snapshot`, including `health` (blocker, since, recovery, last verified reply). Read-only. | Beta (🎯T163, 🎯T339) |
 | `input_tap` | `{device, x, y, owner?}`. | Android: injected. iOS: clear error → app_input/mobile-mcp. | Stable (🎯T111/T112) |

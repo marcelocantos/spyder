@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/marcelocantos/spyder/internal/devicelane"
 )
 
 // Blocker tokens are the operator-facing reason a device is not ready.
@@ -192,13 +194,22 @@ func classifyFault(err error, probe bool) string {
 	return BlockerRunner
 }
 
-// Attend is the owner's retry. It does not require a reservation: the
-// caller is at the device, and this call is what starts the approval
-// prompt, so the 60 s window begins while they are holding it.
-func (s *Supervisor) Attend(deviceID string) (snap Snapshot, err error) {
-	defer func() { s.emit(snap) }()
+// Attend is the owner's retry. It does not require the caller to hold
+// a reservation. It refuses while someone else does, so the approval
+// prompt is not sent over a job. The 60 s window begins while the
+// owner is holding the unlocked device.
+func (s *Supervisor) Attend(deviceID string) (Snapshot, error) {
+	return s.inLane(deviceID, func() (Snapshot, error) {
+		return s.attendInLane(deviceID)
+	})
+}
+
+func (s *Supervisor) attendInLane(deviceID string) (snap Snapshot, err error) {
 	if deviceID == "" {
 		return Snapshot{}, errors.New("device is required")
+	}
+	if holder, held := s.holder(deviceID); held {
+		return Snapshot{}, fmt.Errorf("device %s is reserved by %s; retry when that reservation ends", deviceID, holder)
 	}
 	s.mu.Lock()
 	s.freshBudget(s.machine(deviceID))
@@ -220,6 +231,13 @@ func (s *Supervisor) Attend(deviceID string) (snap Snapshot, err error) {
 // healthy stay false until a later probe verifies the runner.
 func (s *Supervisor) Restore(deviceID string, p RestorePoint) (snap Snapshot) {
 	defer func() { s.emit(snap) }()
+	devicelane.With(deviceID, func() {
+		snap = s.restoreInLane(deviceID, p)
+	})
+	return snap
+}
+
+func (s *Supervisor) restoreInLane(deviceID string, p RestorePoint) (snap Snapshot) {
 	if deviceID == "" {
 		return Snapshot{}
 	}

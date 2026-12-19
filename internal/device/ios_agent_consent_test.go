@@ -103,7 +103,21 @@ func TestDeviceKit_ConsentWindowStopsLaunchOnce(t *testing.T) {
 		pid.Store(0)
 		return nil
 	}
-	sup := dkSupervisor(host)
+	// OwnerOf stands in for the reservation holder so Ensure admits alice.
+	// Reconnect below clears it: a held device must not have its consent
+	// budget reset, and this case is the unreserved replug.
+	reserved := true
+	sup := agent.NewSupervisor(&agent.SupervisorArgs{
+		RunnerBundleFor: host.RunnerBundleFor,
+		Probe:           host.Probe,
+		OwnerOf: func(string) (string, bool) {
+			if !reserved {
+				return "", false
+			}
+			return "alice", true
+		},
+		Effects: host.Effects(),
+	})
 	if snap, err := sup.Ensure("dut", "alice"); err != nil || snap.Condition != agent.CondConsentPending {
 		t.Fatalf("pending %+v err=%v", snap, err)
 	}
@@ -128,6 +142,7 @@ func TestDeviceKit_ConsentWindowStopsLaunchOnce(t *testing.T) {
 	}
 	// A real reconnect is a new opportunity to approve, without an
 	// owner calling Ensure or Retry and without reinstalling anything.
+	reserved = false
 	if snap, err := sup.Reconnect("dut"); err != nil || snap.Consent != nil || snap.Attempts != 0 {
 		t.Fatalf("reconnect retained failure: %+v err=%v", snap, err)
 	}

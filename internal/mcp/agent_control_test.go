@@ -305,7 +305,7 @@ func pidOf(t *testing.T, snap map[string]any) int {
 }
 
 // retry=true is the reservation holder's way out of RetryExhausted
-// (🎯T175). The owner command that needs no reservation is agent_retry.
+// (🎯T175). agent_retry is the attended command when the device is free.
 // Plain agent_ensure keeps the cap.
 func TestAgentHandlers_RetryIsAttendedAndOwnerOnly(t *testing.T) {
 	const dev = "00008110-1111222233334444"

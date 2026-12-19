@@ -23,6 +23,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/marcelocantos/spyder/internal/devicelane"
 )
 
 // DefaultTTL is the TTL applied when a caller passes 0.
@@ -148,6 +150,9 @@ func New(path string, opts ...Option) (*Store, error) {
 			return nil, fmt.Errorf("load reservations: %w", err)
 		}
 	}
+	// Admission and the automation supervisor share this key, so a tick
+	// on a UDID and an acquire of its alias take the same lane.
+	devicelane.SetCanonical(s.norm)
 	return s, nil
 }
 
@@ -217,9 +222,19 @@ func (s *Store) AcquireWith(device, owner string, ttl time.Duration, note string
 		ttl = MaxTTL
 	}
 
-	// Normalise before locking: the normaliser consults the inventory,
-	// which may touch the filesystem (🎯T168).
+	// Normalise before the lane: the normaliser consults the inventory,
+	// which may touch the filesystem (🎯T168). The lane is taken before
+	// the store lock, and never the other way around.
 	key := s.canonical(device)
+	var reserved Reservation
+	var err error
+	devicelane.With(key, func() {
+		reserved, err = s.acquireKey(key, owner, ttl, note, allowSleep)
+	})
+	return reserved, err
+}
+
+func (s *Store) acquireKey(key, owner string, ttl time.Duration, note string, allowSleep bool) (Reservation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.hostHoldLocked(key); err != nil {

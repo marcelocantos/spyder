@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/marcelocantos/spyder/internal/devicelane"
 )
 
 // Runner bundles Spyder's installed XCTest agent.
@@ -351,11 +353,40 @@ func (s *Supervisor) holds(deviceID, owner string) error {
 	return nil
 }
 
+// holder is the reservation owner, when one is installed and reports a
+// live hold. A nil ownerOf (unit tests) is not a hold.
+func (s *Supervisor) holder(id string) (string, bool) {
+	if s == nil || s.ownerOf == nil || id == "" {
+		return "", false
+	}
+	owner, ok := s.ownerOf(id)
+	if !ok || owner == "" {
+		return "", false
+	}
+	return owner, true
+}
+
+// inLane runs fn while this device's lane is held, then emits the
+// snapshot fn stored. Callers that already hold the lane use the
+// *InLane methods; the mutex is not reentrant.
+func (s *Supervisor) inLane(deviceID string, fn func() (Snapshot, error)) (snap Snapshot, err error) {
+	defer func() { s.emit(snap) }()
+	devicelane.With(deviceID, func() {
+		snap, err = fn()
+	})
+	return snap, err
+}
+
 // Ensure admits an authorized client. A healthy runner is reused. A
 // dead or unauthorized runner is the only case that relaunches, and
 // only while the device is tethered, unlocked, and not waiting on consent.
-func (s *Supervisor) Ensure(deviceID, owner string) (snap Snapshot, err error) {
-	defer func() { s.emit(snap) }()
+func (s *Supervisor) Ensure(deviceID, owner string) (Snapshot, error) {
+	return s.inLane(deviceID, func() (Snapshot, error) {
+		return s.ensureInLane(deviceID, owner)
+	})
+}
+
+func (s *Supervisor) ensureInLane(deviceID, owner string) (snap Snapshot, err error) {
 	if err = s.holds(deviceID, owner); err != nil {
 		return Snapshot{}, err
 	}
@@ -383,20 +414,27 @@ func (s *Supervisor) Ensure(deviceID, owner string) (snap Snapshot, err error) {
 // and asks for a fresh attempt budget after RetryExhausted or a consent
 // failure (🎯T175). Plain Ensure keeps the cap.
 func (s *Supervisor) Retry(deviceID, owner string) (Snapshot, error) {
-	if err := s.holds(deviceID, owner); err != nil {
-		return Snapshot{}, err
-	}
-	s.mu.Lock()
-	s.freshBudget(s.machine(deviceID))
-	s.mu.Unlock()
-	return s.Ensure(deviceID, owner)
+	return s.inLane(deviceID, func() (Snapshot, error) {
+		if err := s.holds(deviceID, owner); err != nil {
+			return Snapshot{}, err
+		}
+		s.mu.Lock()
+		s.freshBudget(s.machine(deviceID))
+		s.mu.Unlock()
+		return s.ensureInLane(deviceID, owner)
+	})
 }
 
 // Tick is the tether and liveness pass. It restarts only from a
 // non-healthy runner, and only within the attempt cap. A probe error
 // clears readiness and does not launch.
-func (s *Supervisor) Tick(deviceID string) (snap Snapshot, err error) {
-	defer func() { s.emit(snap) }()
+func (s *Supervisor) Tick(deviceID string) (Snapshot, error) {
+	return s.inLane(deviceID, func() (Snapshot, error) {
+		return s.tickInLane(deviceID)
+	})
+}
+
+func (s *Supervisor) tickInLane(deviceID string) (snap Snapshot, err error) {
 	obs, err := s.observe(deviceID)
 	if err != nil {
 		snap, err = s.failProbe(deviceID, err)
@@ -427,8 +465,13 @@ func (s *Supervisor) Tick(deviceID string) (snap Snapshot, err error) {
 // host xcodebuild or testmanagerd session. A healthy runner is left
 // in place. It probes first so the bundle launch_app recorded after
 // the last ensure is the one that gets terminated.
-func (s *Supervisor) Idle(deviceID, owner string) (snap Snapshot, err error) {
-	defer func() { s.emit(snap) }()
+func (s *Supervisor) Idle(deviceID, owner string) (Snapshot, error) {
+	return s.inLane(deviceID, func() (Snapshot, error) {
+		return s.idleInLane(deviceID, owner)
+	})
+}
+
+func (s *Supervisor) idleInLane(deviceID, owner string) (snap Snapshot, err error) {
 	if err = s.holds(deviceID, owner); err != nil {
 		return Snapshot{}, err
 	}
@@ -501,8 +544,13 @@ func (s *Supervisor) Mutate(deviceID, owner string, kind Mutation) error {
 
 // NoteTether is the edge the USB listener calls. A reconnect is ready
 // only when the probe shows a healthy authorized runner.
-func (s *Supervisor) NoteTether(deviceID string, up bool) (snap Snapshot, err error) {
-	defer func() { s.emit(snap) }()
+func (s *Supervisor) NoteTether(deviceID string, up bool) (Snapshot, error) {
+	return s.inLane(deviceID, func() (Snapshot, error) {
+		return s.noteTetherInLane(deviceID, up)
+	})
+}
+
+func (s *Supervisor) noteTetherInLane(deviceID string, up bool) (snap Snapshot, err error) {
 	if !up {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -537,19 +585,31 @@ func (s *Supervisor) NoteTether(deviceID string, up bool) (snap Snapshot, err er
 // successful tunnel rebuild. A startup snapshot or duplicate attach must
 // use NoteTether instead. Reset before probing so the host does not return
 // the old consent failure. The next tick launches only if it is needed.
+// A live reservation keeps the current budget: clearing it would let the
+// next tick launch over the job that holds the device.
 func (s *Supervisor) Reconnect(deviceID string) (Snapshot, error) {
-	s.mu.Lock()
-	s.freshBudget(s.machine(deviceID))
-	s.mu.Unlock()
-	return s.NoteTether(deviceID, true)
+	return s.inLane(deviceID, func() (Snapshot, error) {
+		return s.reconnectInLane(deviceID)
+	})
+}
+
+func (s *Supervisor) reconnectInLane(deviceID string) (Snapshot, error) {
+	if _, held := s.holder(deviceID); !held {
+		s.mu.Lock()
+		s.freshBudget(s.machine(deviceID))
+		s.mu.Unlock()
+	}
+	return s.noteTetherInLane(deviceID, true)
 }
 
 // Apply lands a named condition in exactly one bounded state.
 func (s *Supervisor) Apply(deviceID string, c Condition, obs Observation) (snap Snapshot) {
 	defer func() { s.emit(snap) }()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	snap = s.applyLocked(s.machine(deviceID), c, obs)
+	devicelane.With(deviceID, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		snap = s.applyLocked(s.machine(deviceID), c, obs)
+	})
 	return snap
 }
 
