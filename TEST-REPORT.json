@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
-  "generated_at": "2026-12-19T10:20:09Z",
-  "head_sha": "519e892cd545d1aba2435777a5ec3e525273b0bb",
+  "generated_at": "2026-12-19T11:03:44Z",
+  "head_sha": "8b9243143ff898798868f624dd02a258b03b9d45",
   "host": "colossus",
   "suites": [
     {
@@ -19,19 +19,19 @@
     {
       "name": "pigeon-relay",
       "cmd": "make -s pigeon-relay-test",
-      "duration_s": 3,
+      "duration_s": 4,
       "status": "pass"
     },
     {
       "name": "govulncheck",
       "cmd": "GOWORK=off govulncheck ./...",
-      "duration_s": 2,
+      "duration_s": 3,
       "status": "pass"
     },
     {
       "name": "player-wire",
       "cmd": "make check-wire && ./scripts/check-wire-ge-test.sh",
-      "duration_s": 14,
+      "duration_s": 15,
       "status": "pass"
     },
     {
