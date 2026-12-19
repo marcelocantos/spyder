@@ -215,6 +215,8 @@ done
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s := New(scriptPath, "127.0.0.1", 60105)
+	// A prior child answered. Its verdict must not carry over.
+	s.registrySeen = true
 	if err := s.Start(ctx); err != nil {
 		t.Fatal(err)
 	}

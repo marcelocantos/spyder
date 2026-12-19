@@ -635,6 +635,7 @@ func (s *Supervisor) startLocked(ctx context.Context) error {
 		return fmt.Errorf("iostunnel: start %s: %w", s.binPath, err)
 	}
 	s.cmd = cmd
+	s.registrySeen = false
 	s.writeRecord(cmd.Process.Pid, s.binPath)
 	slog.Info("iostunnel: started", "binary", s.binPath, "pid", cmd.Process.Pid)
 
