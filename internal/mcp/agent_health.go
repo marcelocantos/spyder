@@ -75,18 +75,54 @@ func (h *Handler) doneAgent(id string) {
 	h.mu.Unlock()
 }
 
-// noteAgent records one snapshot on the health model, raises or clears
-// the single operator notice, and persists the record. It is safe to
-// call on every tick: the same human action is not posted twice.
+// noticeDeliveryBudget is how long one notice may occupy the delivery
+// lock. It outlasts the jevons subprocess budget so a killed notify
+// can still fall back to a banner before the next notice starts.
+const noticeDeliveryBudget = 6 * time.Second
+
+// noteAgent records one snapshot, persists it, then delivers the
+// operator notice. Persistence happens first, and delivery does not
+// run on the supervision pass: a hung jevons or banner cannot strand it.
+// The same human action is not posted twice.
 func (h *Handler) noteAgent(snap agent.Snapshot) {
 	if h == nil || snap.DeviceID == "" {
 		return
 	}
 	h.recordAgentHealth(snap)
-	if raise := h.planAgentNotice(snap); raise != nil {
-		raise()
-	}
+	raise := h.planAgentNotice(snap)
 	h.saveAgentHealth()
+	if raise != nil {
+		h.deliverAgentNotice(raise)
+	}
+}
+
+func (h *Handler) deliverAgentNotice(fn func()) {
+	h.noticeWG.Add(1)
+	go func() {
+		defer h.noticeWG.Done()
+		h.noticeMu.Lock()
+		defer h.noticeMu.Unlock()
+		done := make(chan struct{})
+		go func() {
+			fn()
+			close(done)
+		}()
+		timer := time.NewTimer(noticeDeliveryBudget)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+			slog.Warn("agent notice delivery timed out")
+		}
+	}()
+}
+
+// syncAgentNotices waits until queued notice deliveries finish. Tests
+// use it. A delivery that exceeds noticeDeliveryBudget is no longer waited on.
+func (h *Handler) syncAgentNotices() {
+	if h != nil {
+		h.noticeWG.Wait()
+	}
 }
 
 func (h *Handler) agentLabel(id string) string {

@@ -251,6 +251,10 @@ type Handler struct {
 	agentSink       notice.Sink
 	agentHealthPath string
 	agentSaveMu     sync.Mutex
+	// noticeMu keeps approval before ready when delivery is asynchronous.
+	// noticeWG lets a test wait until those deliveries finish.
+	noticeMu sync.Mutex
+	noticeWG sync.WaitGroup
 }
 
 // launchKey indexes launchTimes. The device dimension is the

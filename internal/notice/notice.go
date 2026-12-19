@@ -15,13 +15,16 @@
 package notice
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Source is the identity Spyder puts on every notice it raises.
@@ -200,13 +203,23 @@ func (j *Jevons) look(name string) (string, error) {
 	return exec.LookPath(name)
 }
 
+// noticeRunBudget is how long a jevons notify subprocess may run.
+// Tests shorten it. A hung binary must not keep the caller waiting.
+var noticeRunBudget = 5 * time.Second
+
 func (j *Jevons) run(name string, args ...string) ([]byte, error) {
 	if j != nil && j.Run != nil {
 		return j.Run(name, args...)
 	}
-	cmd := exec.Command(name, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), noticeRunBudget)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = withServiceHome(os.Environ())
-	return cmd.CombinedOutput()
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() == context.DeadlineExceeded {
+		return out, fmt.Errorf("jevons notify timed out after %s: %w", noticeRunBudget, err)
+	}
+	return out, err
 }
 
 func (j *Jevons) warn(msg string, args ...any) {

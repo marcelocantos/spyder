@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 type memSink struct {
@@ -22,6 +23,21 @@ func (m *memSink) Raise(n Notice) error {
 func (m *memSink) Clear(key string) error {
 	m.clears = append(m.clears, key)
 	return nil
+}
+
+func TestJevonsRun_HungNotifyDoesNotBlockPastItsBudget(t *testing.T) {
+	old := noticeRunBudget
+	noticeRunBudget = 100 * time.Millisecond
+	t.Cleanup(func() { noticeRunBudget = old })
+	start := time.Now()
+	out, err := (&Jevons{}).run("/bin/sleep", "2")
+	elapsed := time.Since(start)
+	if elapsed > time.Second {
+		t.Fatalf("jevons notify ran %s (out=%q err=%v)", elapsed, out, err)
+	}
+	if err == nil {
+		t.Fatal("hung notify returned success")
+	}
 }
 
 func TestJevonsAbsentUsesFallback(t *testing.T) {

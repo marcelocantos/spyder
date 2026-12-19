@@ -105,6 +105,7 @@ func TestAgentNotices_OncePerActionThenReady(t *testing.T) {
 	if _, err := sup.Tick(labUDID); err != nil {
 		t.Fatal(err)
 	}
+	h.syncAgentNotices()
 	got := sink.notices()
 	if len(got) != 1 || got[0].Title != "Approval needed on iPad" || got[0].Severity != notice.SeverityWarning || got[0].Action != "" || !strings.Contains(got[0].Body, "Tap Allow on iPad within 60 s") {
 		t.Fatalf("live prompt notices: %+v", got)
@@ -116,6 +117,7 @@ func TestAgentNotices_OncePerActionThenReady(t *testing.T) {
 	if _, err := sup.Tick(labUDID); err != nil {
 		t.Fatal(err)
 	}
+	h.syncAgentNotices()
 	got = sink.notices()
 	if len(got) != 2 || got[1].Title != "Approval needed on iPad" || !strings.Contains(got[1].Body, "spyder agent retry iPad") {
 		t.Fatalf("ended notices: %+v", got)
@@ -125,6 +127,7 @@ func TestAgentNotices_OncePerActionThenReady(t *testing.T) {
 	if err != nil || !snap.Ready {
 		t.Fatalf("ready %+v err=%v", snap, err)
 	}
+	h.syncAgentNotices()
 	got = sink.notices()
 	if len(got) != 3 || got[2].Title != "iPad automation is ready" || got[2].Severity != notice.SeverityInfo {
 		t.Fatalf("ready notices: %+v", got)
@@ -154,6 +157,7 @@ func TestAgentNotices_RepairIsSilentUntilAPersonIsNeeded(t *testing.T) {
 		return 0, errors.New("tunnel closed")
 	})
 	snap, err := sup.Tick(labUDID)
+	h.syncAgentNotices()
 	if err != nil || launches != 1 || snap.Health.Blocker != agent.BlockerTransport || sink.raiseCount() != 0 {
 		t.Fatalf("repair %+v launches=%d raises=%d err=%v", snap.Health, launches, sink.raiseCount(), err)
 	}
@@ -176,16 +180,19 @@ func TestAgentNotices_LeaveHumanThenReady(t *testing.T) {
 	if _, err := sup.Tick(labUDID); err != nil {
 		t.Fatal(err)
 	}
+	h.syncAgentNotices()
 	if sink.raiseCount() != 1 || sink.notices()[0].Title != "Approval needed on iPad" || !strings.Contains(sink.notices()[0].Body, "Reconnect USB to iPad") {
 		t.Fatalf("disconnect %+v", sink.notices())
 	}
 	mode = "blip"
 	snap, err := sup.NoteTether(labUDID, true)
+	h.syncAgentNotices()
 	if err == nil || snap.Health.Blocker != agent.BlockerProbeFailed || sink.raiseCount() != 1 {
 		t.Fatalf("blip %+v raises=%d err=%v", snap.Health, sink.raiseCount(), err)
 	}
 	mode = "ready"
 	snap, err = sup.Tick(labUDID)
+	h.syncAgentNotices()
 	if err != nil || !snap.Ready || sink.raiseCount() != 2 || sink.titles()[1] != "iPad automation is ready" {
 		t.Fatalf("ready %+v notices %q err=%v", snap, sink.titles(), err)
 	}
