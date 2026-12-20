@@ -17,6 +17,7 @@ import (
 
 	"github.com/grandcat/zeroconf"
 	"github.com/marcelocantos/spyder/internal/inventory"
+	"github.com/marcelocantos/spyder/internal/notice"
 )
 
 const (
@@ -25,6 +26,8 @@ const (
 	discoveryInterval = 5 * time.Second
 	commandTimeout    = 3 * time.Second
 )
+
+const neverEnrolled = "it is on Wi-Fi but was never enrolled on this Mac; connect it by USB once to enroll it"
 
 // A transport number is valid only on the current adb server. Never
 // store it in the inventory, a reservation, a build ledger or an order.
@@ -311,12 +314,14 @@ const (
 )
 
 // connectFailure names why adb connect did not attach, from its output
-// (adb connect can exit zero on failure).
-func connectFailure(out string) string {
+// (adb connect can exit zero on failure) and its error. A connect that
+// errored or ran out of time never attached, so it says nothing about
+// the device's identity.
+func connectFailure(out string, err error) string {
 	if strings.Contains(out, "No route to host") {
 		return rejectNoRoute
 	}
-	if strings.Contains(out, "failed to connect") || strings.Contains(out, "failed to authenticate") {
+	if err != nil || strings.Contains(out, "failed to connect") || strings.Contains(out, "failed to authenticate") {
 		return rejectConnectFail
 	}
 	return rejectUnproven
@@ -341,12 +346,15 @@ func personalDevice(inv *inventory.Store, id string) bool {
 	return ok && e.Attrs["availability"] == "personal-daily"
 }
 
-func connect(ctx context.Context, adb string, inv *inventory.Store, found []service) {
-	advertised := map[string]bool{}
+// connect runs one discovery round. It returns the devices advertising
+// on the network and those with a proven wireless attachment.
+func connect(ctx context.Context, adb string, inv *inventory.Store, found []service) (advertised, connected map[string]bool) {
+	advertised, connected = map[string]bool{}, map[string]bool{}
 	candidates := map[string]string{}
 	for _, s := range found {
 		if id := s.candidate(inv); id != "" {
 			advertised[id] = true
+			reconnects.advertised(id, s.address, now())
 			candidates[s.address] = id
 			candidates[s.instance+"."+connectService] = id
 		}
@@ -368,7 +376,6 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 		return
 	}
 	seen := map[string]bool{}
-	connected := map[string]bool{}
 	// Only a proven attachment suppresses an attempt at another address.
 	// Leave unrelated adb clients' connections alone.
 	for _, t := range rows {
@@ -378,6 +385,14 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 		expected := candidates[strings.TrimSuffix(t.Name, ".")]
 		id := t.serial(ctx, adb, inv)
 		if expected != "" && id != expected {
+			// A daemon that never enrolled this device cannot tell the
+			// genuine phone from an impostor, and the attachment may be
+			// another daemon's: leave it alone.
+			if _, err := loadKey(expected); err != nil {
+				noteBlocked(expected, neverEnrolled)
+				seen[t.Name] = true
+				continue
+			}
 			if t.frame == nil || t.frame == attachments.Load() {
 				reject(ctx, adb, t.Name, rejectUnproven, "")
 				noteBlocked(expected, "its Wi-Fi attachment did not prove the identity enrolled over USB; connect it by USB once to enroll it again")
@@ -399,10 +414,10 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 		seen[s.address] = true
 		if _, err := loadKey(id); err != nil {
 			slog.Debug("adb: connect USB once to enroll wireless device", "device", id)
-			noteBlocked(id, "it is on Wi-Fi but was never enrolled on this Mac; connect it by USB once to enroll it")
+			noteBlocked(id, neverEnrolled)
 			continue
 		}
-		if ok, why := reconnects.allow(id, now()); !ok {
+		if ok, why := reconnects.allow(id, s.address, now()); !ok {
 			noteBlocked(id, why)
 			continue
 		}
@@ -421,32 +436,61 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 			}
 		}
 		if !connected[id] {
-			why := connectFailure(out)
+			why := connectFailure(out, err)
+			detail := out
+			if detail == "" && err != nil {
+				detail = err.Error()
+			}
 			if why == rejectNoRoute {
 				why = "rejected wireless attachment: " + noteNoRoute(ctx, DefaultAddr, id, s.address)
 			}
-			reject(ctx, adb, s.address, why, out)
-			noteBlocked(id, strings.TrimPrefix(why, "rejected wireless attachment: "))
+			reject(ctx, adb, s.address, why, detail)
+			short := strings.TrimPrefix(why, "rejected wireless attachment: ")
+			if why == rejectUnproven {
+				reconnects.failed(id, s.address, short, now())
+			}
+			noteBlocked(id, short)
 			continue
 		}
 		noteReachable(id, s.address)
-		reconnects.connected(id, personalDevice(inv, id), now())
+		reconnects.connected(id, s.address, personalDevice(inv, id), now())
 		slog.Info("adb: wireless device connected", "device", id, "endpoint", s.address)
 	}
+	return
 }
+
+// sleptAfter is how far the wall clock must outrun the monotonic one,
+// which stops while the Mac sleeps, to count as a wake. A slow discovery
+// round advances both.
+const sleptAfter = 30 * time.Second
 
 // WatchWireless repeats discovery independently of the track-devices
 // socket. This also restores connections when another client beat the
 // supervisor to restarting adb or the device changed its advertised port.
-func WatchWireless(ctx context.Context, adb string) {
+// sink, which may be nil, hears when a personal device stays unusable.
+func WatchWireless(ctx context.Context, adb string, sink notice.Sink) {
 	inv := inventory.New()
 	tick := time.NewTicker(discoveryInterval)
 	defer tick.Stop()
 	var enrolled map[Transport]bool
+	watch := newReachWatch(sink)
+	var last time.Time
 	for ctx.Err() == nil {
+		start := now()
+		if !last.IsZero() && start.Round(0).Sub(last.Round(0))-start.Sub(last) > sleptAfter {
+			slog.Info("adb: the Mac slept; retrying wireless reconnects")
+			reconnects.woke()
+		}
+		last = start
 		if len(inv.Entries()) > 0 {
 			enrolled = enrollAttached(ctx, adb, inv, enrolled)
-			connect(ctx, adb, inv, discover(ctx, adb))
+			advertised, usable := connect(ctx, adb, inv, discover(ctx, adb))
+			for id := range usbAttached {
+				usable[id] = true
+			}
+			if ctx.Err() == nil {
+				watch.observe(inv, advertised, usable, now().Round(0))
+			}
 		}
 		select {
 		case <-ctx.Done():

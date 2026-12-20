@@ -1150,6 +1150,9 @@ func (h *Handler) contextHandlers() map[string]contextToolFunc {
 		"sim_prune_runtimes": h.handleSimPruneRuntimesContext,
 		"lan_check":          h.handleLANCheck,
 		"wifi_reconnect":     h.handleWiFiReconnect,
+		"wifi_resume": func(_ context.Context, args map[string]any) (*mcpgo.CallToolResult, error) {
+			return h.handleWiFiResume(args)
+		},
 		"deploy_app": func(ctx context.Context, args map[string]any) (*mcpgo.CallToolResult, error) {
 			return h.deployAppContext(ctx, args, false)
 		},
@@ -1186,6 +1189,7 @@ func (h *Handler) toolHandlers() map[string]toolFunc {
 		"wifi_reconnect": func(args map[string]any) (*mcpgo.CallToolResult, error) {
 			return h.handleWiFiReconnect(context.Background(), args)
 		},
+		"wifi_resume":       h.handleWiFiResume,
 		"screenshot":        h.handleScreenshot,
 		"list_apps":         h.handleListApps,
 		"launch_app":        h.handleLaunchApp,
@@ -1431,6 +1435,12 @@ func allBaseDefinitions() []mcpgo.Tool {
 			),
 			mcpgo.WithString("owner",
 				mcpgo.Description("Reservation owner, when the device is reserved."),
+			),
+		),
+		mcpgo.NewTool("wifi_resume",
+			mcpgo.WithDescription("Retry automatic wireless-debugging reconnects now. spyder spaces `adb connect` out when an attachment keeps being dropped or does not prove its identity, because each one notifies the phone; it also retries by itself when the device rejoins the network or the Mac wakes. This clears those delays, so the next discovery round (within seconds) connects. It does not touch the device itself. Returns {device?, resumed, blocked?}: resumed lists the serials that were being held."),
+			mcpgo.WithString("device",
+				mcpgo.Description("Optional Android alias or serial; omit for every device."),
 			),
 		),
 		mcpgo.NewTool("battery_history",

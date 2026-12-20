@@ -35,6 +35,10 @@ func newAgentNoticeSink() notice.Sink {
 	return &notice.Jevons{Fallback: notice.Banner{Notify: banner.Notify, ClearFn: banner.Clear}}
 }
 
+// NewNoticeSink is where the daemon's operator notices go: the jevons
+// notify CLI, or a macOS banner without it.
+func NewNoticeSink() notice.Sink { return newAgentNoticeSink() }
+
 // bindAgentHealth attaches persistence and notices, then restores the
 // previous process's record so a restart does not launch a new prompt.
 func (h *Handler) bindAgentHealth(sup *agent.Supervisor, host *device.AutomationHost) {

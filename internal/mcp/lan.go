@@ -18,6 +18,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/marcelocantos/spyder/internal/adbserver"
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/lanprobe"
 	"github.com/marcelocantos/spyder/internal/notify"
@@ -311,6 +312,29 @@ func (h *Handler) handleLANCheck(ctx context.Context, args map[string]any) (*mcp
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Device < rows[j].Device })
 	return toolJSON(rows)
+}
+
+// handleWiFiResume drops the delays on automatic wireless reconnects. It
+// needs no reservation and no USB: the phone need not be reachable yet.
+func (h *Handler) handleWiFiResume(args map[string]any) (*mcpgo.CallToolResult, error) {
+	dev := optString(args, "device")
+	id := ""
+	if dev != "" {
+		var res *mcpgo.CallToolResult
+		if id, res = h.lanDevice(dev); res != nil {
+			return res, nil
+		}
+	}
+	resumed := adbserver.Resume(id)
+	slog.Info("adb: wifi_resume", "device", id, "resumed", resumed)
+	out := map[string]any{"resumed": append([]string{}, resumed...)}
+	if dev != "" {
+		out["device"] = dev
+		if why := adbserver.WirelessBlocker(id); why != "" {
+			out["blocked"] = why
+		}
+	}
+	return toolJSON(out)
 }
 
 // handleWiFiReconnect toggles an Android device's Wi-Fi off and on, then

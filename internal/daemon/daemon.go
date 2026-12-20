@@ -278,7 +278,16 @@ func Run(ctx context.Context, cfg Config) error {
 		// 🎯T194.5: keep the adb server up and restore app-channel
 		// reverse mappings when something (Unity's exit) kills it.
 		if adb, err := exec.LookPath("adb"); err == nil {
-			go adbserver.WatchWireless(ctx, adb)
+			// Wireless attachments belong to the machine, not to a data
+			// directory: a second daemon with its own state holds none of
+			// the enrolments and only competes for them. On 2026-12-20 one
+			// disconnected the owner's Fold within seconds of every
+			// reconnect.
+			if os.Getenv(paths.DataDirEnv) == "" || os.Getenv("SPYDER_OWNER") == "1" {
+				go adbserver.WatchWireless(ctx, adb, spydermcp.NewNoticeSink())
+			} else {
+				slog.Info("adb: private data directory; leaving wireless discovery to the release daemon (set SPYDER_OWNER=1 to run it here)")
+			}
 			go adbserver.New(adbserver.Args{Adb: adb, OnRestart: mcpHandler.OnADBServerRestart, Quiesce: mcpHandler.QuiesceADB}).Run(ctx)
 		} else {
 			slog.Info("adb server supervisor: adb not on PATH; not watching")

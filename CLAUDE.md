@@ -118,11 +118,21 @@ exited. An unrecorded orphaned `ios tunnel` on the port is stopped and
 replaced. Any other holder makes `Start` fail with the holder's pid and
 command line.
 
-Wireless reconnects back off (🎯T336). When an attachment is dropped
-within two minutes of each reconnect, a lab device's reconnects slow
-from 30 s to 30 min apart. A personal device (`availability:
-personal-daily`) stops being reconnected after four such drops, until it
-is attached by USB again.
+Wireless reconnects back off (🎯T336) and never stop for good. When an
+attachment is dropped within two minutes of each reconnect, reconnects
+slow from 30 s to 30 min apart; after four such drops a personal device
+(`availability: personal-daily`) is retried only 5 to 30 min apart. It is
+retried at once when it rejoins the network or changes port, when the Mac
+wakes, on USB, or on `spyder wifi-resume [--device X]`. A connect that
+attaches and fails its identity proof backs off the same way. While a
+personal device has been on the network but unusable for 10 minutes, one
+jevons notice (`device:<serial>/unreachable`) is up.
+
+A daemon never disconnects an attachment for a device it holds no
+enrolment for, and a daemon with a private `SPYDER_DATA_DIR` runs no
+wireless discovery (set `SPYDER_OWNER=1` to run it). On 2026-12-20 a
+lab run's second daemon disconnected the owner's Fold within seconds of
+every reconnect.
 
 After any local serve experiment, stop the tree binary. Do not `brew
 services start spyder` — that loads Homebrew's own launchd job, which

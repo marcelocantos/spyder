@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/inventory"
+	"github.com/marcelocantos/spyder/internal/notice"
 )
 
 func wirelessFixture(t *testing.T) func(string, string) {
@@ -200,6 +201,107 @@ func TestWirelessBlockerFollowsAdvertisement(t *testing.T) {
 	blockers.Store("PHONE", wirelessBlock{"stale", time.Now().Add(-time.Second)})
 	if got := WirelessBlocker("PHONE"); got != "" {
 		t.Fatalf("stalled discovery still reports %q", got)
+	}
+}
+
+// On 2026-12-20 a second daemon, with its own data directory and so none
+// of the enrolments, ran `adb disconnect` on every attachment the release
+// daemon made to the owner's Fold.
+func TestWirelessLeavesAnAttachmentItCannotJudge(t *testing.T) {
+	write := wirelessFixture(t)
+	dir := os.Getenv("SPYDER_DATA_DIR")
+	if err := os.Remove(keyPath("PHONE")); err != nil {
+		t.Fatal(err)
+	}
+	const endpoint = "192.168.1.2:12345"
+	write("devices", endpoint+" device transport_id:3\n")
+	connect(t.Context(), "adb", inventory.New(), []service{{"adb-PHONE-xyz", endpoint}})
+	log, _ := os.ReadFile(filepath.Join(dir, "log"))
+	if strings.Contains(string(log), "disconnect") || strings.Contains(string(log), "connect "+endpoint) {
+		t.Fatalf("touched another daemon's attachment:\n%s", log)
+	}
+	if got := WirelessBlocker("PHONE"); got != neverEnrolled {
+		t.Fatalf("blocker %q", got)
+	}
+}
+
+// An attachment that keeps failing its proof is not retried every round.
+func TestWirelessUnprovenAddressBacksOff(t *testing.T) {
+	write := wirelessFixture(t)
+	dir := os.Getenv("SPYDER_DATA_DIR")
+	// The .9 address attaches and fails its proof.
+	found := []service{{"adb-PHONE-xyz", "192.168.1.9:12345"}}
+	adb := func() string {
+		raw, _ := os.ReadFile(filepath.Join(dir, "adb"))
+		return string(raw)
+	}()
+	write("adb", strings.Replace(adb, ` >> "$SPYDER_DATA_DIR/devices";;`, ` >> "$SPYDER_DATA_DIR/devices"; echo "connected to $2";;`, 1))
+	for range 3 {
+		connect(t.Context(), "adb", inventory.New(), found)
+	}
+	attempts, _ := os.ReadFile(filepath.Join(dir, "attempts"))
+	if got := strings.Count(string(attempts), "\n"); got != 1 {
+		t.Fatalf("%d connects in three rounds", got)
+	}
+	if got := WirelessBlocker("PHONE"); !strings.Contains(got, "next attempt at") {
+		t.Fatalf("blocker %q", got)
+	}
+}
+
+type recordingSink struct {
+	raised  []notice.Notice
+	cleared []string
+}
+
+func (r *recordingSink) Raise(n notice.Notice) error { r.raised = append(r.raised, n); return nil }
+func (r *recordingSink) Clear(k string) error        { r.cleared = append(r.cleared, k); return nil }
+
+func TestReachNoticeForAPersonalDevice(t *testing.T) {
+	write := wirelessFixture(t)
+	write("inventory.json", `[{"alias":"Fold","platform":"android","android_serial":"PHONE","attrs":{"availability":"personal-daily"}},{"alias":"Lab","platform":"android","android_serial":"LAB"}]`)
+	inv, sink := inventory.New(), &recordingSink{}
+	w := newReachWatch(sink)
+	here := map[string]bool{"PHONE": true, "LAB": true}
+	nobody := map[string]bool{}
+	t0 := time.Date(2026, 12, 20, 14, 47, 0, 0, time.UTC)
+	rounds := func(from, to time.Duration, advertised, usable map[string]bool) {
+		for d := from; d < to; d += 5 * time.Second {
+			w.observe(inv, advertised, usable, t0.Add(d))
+		}
+	}
+	rounds(0, 9*time.Minute, here, nobody)
+	if len(sink.raised) != 0 {
+		t.Fatalf("raised early: %+v", sink.raised)
+	}
+	rounds(9*time.Minute, time.Hour, here, nobody)
+	if len(sink.raised) != 1 || sink.raised[0].Key != "device:PHONE/unreachable" {
+		t.Fatalf("want one notice for the personal device, got %+v", sink.raised)
+	}
+	// A suspended device that attaches for a moment has not recovered.
+	sink.cleared = nil
+	for range personalSuspendAt + 1 {
+		reconnects.connected("PHONE", at1, true, t0)
+	}
+	w.observe(inv, here, map[string]bool{"PHONE": true}, t0.Add(time.Hour))
+	if len(sink.cleared) != 0 {
+		t.Fatalf("cleared on a flap: %v", sink.cleared)
+	}
+	reconnects.seen("PHONE", t0.Add(flapWindow))
+	rounds(time.Hour, 2*time.Hour, here, map[string]bool{"PHONE": true})
+	if len(sink.cleared) != 1 {
+		t.Fatalf("cleared %v on reconnect", sink.cleared)
+	}
+	// Away from home is not a fault.
+	rounds(2*time.Hour, 3*time.Hour, nobody, nobody)
+	if len(sink.raised) != 1 {
+		t.Fatalf("raised for a device that is not here: %+v", sink.raised)
+	}
+	// A notice goes away when the device leaves the network.
+	rounds(3*time.Hour, 4*time.Hour, here, nobody)
+	sink.cleared = nil
+	rounds(4*time.Hour, 5*time.Hour, nobody, nobody)
+	if len(sink.raised) != 2 || len(sink.cleared) != 1 {
+		t.Fatalf("raised %d cleared %v", len(sink.raised), sink.cleared)
 	}
 }
 
