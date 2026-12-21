@@ -1790,6 +1790,14 @@ func isADBTransportAddress(ref string) bool {
 func listWithTimeout(a device.Adapter, d time.Duration) []device.Info {
 	ch := make(chan []device.Info, 1)
 	go func() {
+		// Callers only match ids and names. Reading an Android phone's
+		// model and version for that wakes it over Wi-Fi, and the idle
+		// sweep asks every minute while a stale launch record lingers.
+		if an, ok := a.(*device.AndroidAdapter); ok {
+			infos, _ := an.ListUnread(func(string) bool { return true })
+			ch <- infos
+			return
+		}
 		infos, _ := a.List()
 		ch <- infos
 	}()

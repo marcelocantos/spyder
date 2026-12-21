@@ -454,3 +454,41 @@ esac
 		}
 	}
 }
+
+// Resolving a name that is not in the inventory only asks which serials
+// are connected. It must not read every phone's model and version to do
+// it: the idle sweep retries a stale launch record every minute, and each
+// round used to wake the owner's phone over Wi-Fi.
+func TestResolvingAnUnknownRefReadsNoPhoneProperties(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("CALLS", filepath.Join(dir, "calls"))
+	if err := os.WriteFile(filepath.Join(dir, "adb"), []byte(`#!/bin/sh
+echo "$*" >> "$CALLS"
+case "$*" in
+"devices -l")
+  echo "List of devices attached"
+  echo "FOLDSERIAL device usb:1-1 product:yogi model:Fold device:yogi transport_id:3"
+  echo "LABSERIAL device usb:1-2 product:p model:Lab device:p transport_id:4"
+  ;;
+*"ro.product.model"*) echo "Phone" ;;
+*"ro.build.version.release"*) echo "17" ;;
+esac
+`), 0755); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := newHandlerWithReservations(t, &stubAdapter{}, device.NewAndroidAdapter())
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".spyder", "inventory.json"), []byte(inUseInventory), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, platform, id, err := h.resolveUninventoried("LABSERIAL"); err != nil || platform != "android" || id != "LABSERIAL" {
+		t.Fatalf("a connected serial should still resolve: %q %q %v", platform, id, err)
+	}
+	if _, _, _, err := h.resolveUninventoried("/no/such/binary"); err == nil {
+		t.Fatal("an unknown ref should be refused")
+	}
+	calls, _ := os.ReadFile(os.Getenv("CALLS"))
+	if strings.Contains(string(calls), "getprop") {
+		t.Fatalf("resolving a ref read phone properties:\n%s", calls)
+	}
+}
