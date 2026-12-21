@@ -1618,6 +1618,14 @@ func TestTransientDeviceErrorClassification(t *testing.T) {
 		"install App.app on X: ApplicationVerificationFailed: signature invalid":      false,
 		"refused: \"Fold\" now resolves to a different device":                        false,
 		"the copy says it is com.other":                                               false,
+		// CoreDevice over Wi-Fi: the link went, not the build.
+		"CoreDevice install on X: exit status 1: ERROR: Connection with the remote side was unexpectedly closed. (CoreDeviceError error 4000.)": true,
+		"CoreDevice install on X: exit status 1: ERROR: The network connection was lost":                                                        true,
+		"CoreDevice install on X: exit status 1: ERROR: The connection to the device was interrupted":                                           true,
+		"CoreDevice install on X: exit status 1: ERROR: The device disconnected immediately after connecting":                                   true,
+		"CoreDevice install on X: exit status 1: ERROR: The device is not available":                                                            true,
+		"CoreDevice install on X: signal: killed: ":                                                                                             true,
+		"CoreDevice install on X: exit status 1: ERROR: The application's signature is invalid (CoreDeviceError error 3002)":                    false,
 	} {
 		if got := transientDeviceError(errors.New(msg)); got != want {
 			t.Errorf("%q: transient=%v, want %v", msg, got, want)

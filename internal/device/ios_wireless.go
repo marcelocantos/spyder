@@ -23,9 +23,20 @@ const IOSDiscoveryInterval = 15 * time.Second
 
 var lockedNetwork sync.Map // UDID to next lock probe time
 
+// A forced refresh is honoured at most this often. A Bonjour arrival is
+// untrusted (any host on the LAN can advertise one, and each interface
+// repeats it), and several waiters share this census.
+const censusMinGap = 5 * time.Second
+
+// listNetwork is the CoreDevice census, replaceable in tests.
+var listNetwork = func(ctx context.Context) ([]byte, []byte, error) {
+	return runDevicectlContext(ctx, "list", "devices", "--filter", "state == 'available (paired)' OR state == 'connected'", "-q", "-j", "-")
+}
+
 var networkIOS struct {
 	sync.Mutex
 	until time.Time
+	last  time.Time
 	ids   map[string]bool
 	err   error
 }
@@ -36,10 +47,11 @@ func IOSNetworkAvailable(ctx context.Context, id string, refresh bool) (bool, er
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
-	if refresh || time.Now().After(networkIOS.until) {
+	now := time.Now()
+	if (refresh && now.Sub(networkIOS.last) >= censusMinGap) || now.After(networkIOS.until) {
 		probe, cancel := context.WithTimeout(ctx, devicectlListTimeout)
 		defer cancel()
-		data, stderr, err := runDevicectlContext(probe, "list", "devices", "--filter", "state == 'available (paired)' OR state == 'connected'", "-q", "-j", "-")
+		data, stderr, err := listNetwork(probe)
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
@@ -49,7 +61,8 @@ func IOSNetworkAvailable(ctx context.Context, id string, refresh bool) (bool, er
 		} else {
 			networkIOS.ids, networkIOS.err = networkDevices(data)
 		}
-		networkIOS.until = time.Now().Add(IOSDiscoveryInterval)
+		networkIOS.last = time.Now()
+		networkIOS.until = networkIOS.last.Add(IOSDiscoveryInterval)
 	}
 	return networkIOS.ids[id], networkIOS.err
 }
@@ -191,6 +204,10 @@ func coreAudio(ctx context.Context, id string, packages []string) ([]AudioUse, e
 	return uses, nil
 }
 
+// coreInstallSeconds bounds an install over Wi-Fi. The 30 s that bounds a
+// listing or a launch would kill a build still in transit.
+const coreInstallSeconds = 600
+
 func coreChange(id, action, arg string, env map[string]string) Staged {
 	return Staged{commit: func(ctx context.Context) error {
 		args := []string{"device", "install", "app", "--device", id, arg}
@@ -213,7 +230,13 @@ func coreChange(id, action, arg string, env map[string]string) Staged {
 		if err := c.consume(p); err != nil {
 			return err
 		}
-		_, stderr, err := runDevicectlContext(ctx, args...)
+		run := runDevicectlContext
+		if action == "install" {
+			run = func(ctx context.Context, args ...string) ([]byte, []byte, error) {
+				return runDevicectlFor(ctx, coreInstallSeconds, args...)
+			}
+		}
+		_, stderr, err := run(ctx, args...)
 		if err != nil {
 			return fmt.Errorf("CoreDevice %s on %s: %w: %s", action, id, err, truncate(string(stderr), 400))
 		}

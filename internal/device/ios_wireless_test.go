@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -133,5 +135,65 @@ func TestCoreDeviceInstall_Live(t *testing.T) {
 	}
 	if pid, err := corePID(apps[pkg], ps); err != nil || pid <= 0 {
 		t.Fatal(pid, err)
+	}
+}
+
+// A build goes over Wi-Fi in more than the 32 s that bounds a listing.
+func TestCoreDeviceInstallIsNotBoundedLikeAListing(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "args")
+	script := "#!/bin/sh\necho \"$@\" > " + log + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "xcrun"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	err := Mutate(WithUnattended(t.Context()), "no-device", "install", func(context.Context) error { return nil }, func(context.Context) (Staged, error) {
+		return coreChange("no-device", "install", "/x/App.app", nil), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(string(raw))
+	for i, f := range fields {
+		if f == "--timeout" && i+1 < len(fields) {
+			n, err := strconv.Atoi(fields[i+1])
+			if err != nil || n < 300 {
+				t.Fatalf("install given %q s, want at least 300: %s", fields[i+1], raw)
+			}
+			return
+		}
+	}
+	t.Fatalf("no --timeout in %s", raw)
+}
+
+// Refreshes forced by Bonjour (any host can advertise) or by several
+// waiters share one census.
+func TestNetworkCensusIsRateLimited(t *testing.T) {
+	calls := 0
+	old := listNetwork
+	defer func() {
+		listNetwork = old
+		networkIOS.Lock()
+		networkIOS.until, networkIOS.last, networkIOS.ids = time.Time{}, time.Time{}, nil
+		networkIOS.Unlock()
+	}()
+	listNetwork = func(context.Context) ([]byte, []byte, error) {
+		calls++
+		return []byte(`{"result":{"devices":[{"properties":{"hardware":{"udid":"A","reality":"physical"},"connection":{"transportType":"localNetwork","pairingState":"paired"}}}]}}`), nil, nil
+	}
+	networkIOS.Lock()
+	networkIOS.until, networkIOS.last, networkIOS.ids = time.Time{}, time.Time{}, nil
+	networkIOS.Unlock()
+	for range 5 {
+		if ok, err := IOSNetworkAvailable(t.Context(), "A", true); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("census ran %d times for 5 forced refreshes in a row", calls)
 	}
 }

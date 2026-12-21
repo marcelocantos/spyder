@@ -250,7 +250,10 @@ func transientDeviceError(err error) bool {
 			return false
 		}
 	}
-	for _, link := range []string{"timed out", "i/o timeout", "tunnel", "device not connected", "device offline", "no devices/emulators found", "connection refused", "connection reset", "broken pipe", "unexpected eof", ": eof", "usbmux", "wedged", "rsd "} {
+	// CoreDevice (an install over Wi-Fi) words a lost link its own way. A
+	// refusal of the build was matched above, before these.
+	for _, link := range []string{"timed out", "i/o timeout", "tunnel", "device not connected", "device offline", "no devices/emulators found", "connection refused", "connection reset", "broken pipe", "unexpected eof", ": eof", "usbmux", "wedged", "rsd ",
+		"unexpectedly closed", "connection was lost", "connection was interrupted", "connection to the device", "disconnected", "device is not available", "signal: killed"} {
 		if strings.Contains(msg, link) {
 			return true
 		}

@@ -1053,10 +1053,16 @@ func runDevicectl(args ...string) (stdout, stderr []byte, err error) {
 }
 
 func runDevicectlContext(parent context.Context, args ...string) (stdout, stderr []byte, err error) {
-	ctx, cancel := context.WithTimeout(parent, devicectlTimeout)
+	return runDevicectlFor(parent, devicectlTimeoutSeconds, args...)
+}
+
+// runDevicectlFor is runDevicectlContext with the caller's own bound, for
+// a command (an install) that legitimately outlasts a listing.
+func runDevicectlFor(parent context.Context, seconds int, args ...string) (stdout, stderr []byte, err error) {
+	ctx, cancel := context.WithTimeout(parent, time.Duration(seconds+2)*time.Second)
 	defer cancel()
 	full := append([]string{"devicectl", "--timeout",
-		fmt.Sprintf("%d", devicectlTimeoutSeconds)}, args...)
+		fmt.Sprintf("%d", seconds)}, args...)
 	return runCaptureCtx(ctx, "xcrun", full...)
 }
 

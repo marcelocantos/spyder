@@ -275,13 +275,9 @@ func (h *Handler) presentAgent(snap agent.Snapshot) agent.Snapshot {
 func approvalKey(id string) string { return "device:" + id + "/approval" }
 func readyKey(id string) string    { return "device:" + id + "/ready" }
 
-func (h *Handler) personalDevice(id string) bool {
-	if h.inventory == nil {
-		return false
-	}
-	e, ok := h.inventory.Lookup(id)
-	return ok && e.Attrs["availability"] == "personal-daily"
-}
+// personalDevice is the owner's-own-device rule every other path uses
+// (isPersonal): availability personal-daily, or tagged personal.
+func (h *Handler) personalDevice(id string) bool { return h.isPersonal(id) }
 
 // Only a live prompt for a waiting client needs an owner action.
 func (h *Handler) planAgentNotice(snap agent.Snapshot) func() {

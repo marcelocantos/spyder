@@ -380,3 +380,27 @@ func TestOnlyWaitingJobGetsLivePrompt(t *testing.T) {
 		t.Fatal("stale approval after reservation ended")
 	}
 }
+
+// The owner's own devices are recognised by the rule the rest of spyder
+// uses (availability personal-daily, or tagged personal), not by one half
+// of it.
+func TestPersonalDeviceFollowsTheWholeRule(t *testing.T) {
+	h, _ := newInUseHandler(t)
+	const inv = `[
+  {"alias": "Attr", "platform": "ios", "ios_uuid": "00008103-0000000000000001", "attrs": {"availability": "personal-daily"}},
+  {"alias": "Tagged", "platform": "ios", "ios_uuid": "00008103-0000000000000002", "tags": ["personal"]},
+  {"alias": "Lab", "platform": "ios", "ios_uuid": "00008103-0000000000000003"}
+]`
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".spyder", "inventory.json"), []byte(inv), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]bool{
+		"00008103-0000000000000001": true,
+		"00008103-0000000000000002": true,
+		"00008103-0000000000000003": false,
+	} {
+		if got := h.personalDevice(id); got != want {
+			t.Errorf("personalDevice(%s)=%v, want %v", id, got, want)
+		}
+	}
+}
