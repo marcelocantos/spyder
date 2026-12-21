@@ -81,6 +81,9 @@ func TestReserveQueue_ThreeWaitersServedInOrder(t *testing.T) {
 	var order []string
 	errs := make(chan error, 8)
 	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	stopped := make(chan struct{})
+	stopPoller := sync.OnceFunc(func() { close(stop); <-stopped })
 	for _, o := range owners {
 		wg.Add(1)
 		go func() {
@@ -98,6 +101,11 @@ func TestReserveQueue_ThreeWaitersServedInOrder(t *testing.T) {
 				}
 				mu.Lock()
 				order = append(order, o)
+				// Drain any in-flight poll while the final waiter still holds the lease.
+				// After its release a successful outside reservation is legitimate.
+				if len(order) == len(owners) {
+					stopPoller()
+				}
 				mu.Unlock()
 				time.Sleep(50 * time.Millisecond) // use the device
 				if _, isErr, err := queueCall(h, "release", map[string]any{"device": "iPad", "owner": o}); err != nil || isErr {
@@ -110,8 +118,8 @@ func TestReserveQueue_ThreeWaitersServedInOrder(t *testing.T) {
 
 	// A poller outside the queue hammers reserve the whole time.
 	var sniped atomic.Bool
-	stop := make(chan struct{})
 	go func() {
+		defer close(stopped)
 		for {
 			select {
 			case <-stop:
@@ -137,7 +145,7 @@ func TestReserveQueue_ThreeWaitersServedInOrder(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("waiters not all served")
 	}
-	close(stop)
+	stopPoller()
 	close(errs)
 	for err := range errs {
 		t.Error(err)
