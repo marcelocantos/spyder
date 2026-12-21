@@ -1,0 +1,132 @@
+// Copyright 2026 Marcelo Cantos
+// SPDX-License-Identifier: Apache-2.0
+
+package device
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"howett.net/plist"
+)
+
+func TestCoreDeviceNetworkIdentity(t *testing.T) {
+	ids, err := networkDevices([]byte(`{"result":{"devices":[
+ {"properties":{"hardware":{"udid":"A","reality":"physical"},"connection":{"transportType":"localNetwork","pairingState":"paired","state":"disconnected"}}},
+ {"properties":{"hardware":{"udid":"B","reality":"physical"},"connection":{"transportType":"wired","pairingState":"paired"}}},
+ {"properties":{"hardware":{"udid":"C","reality":"physical"},"connection":{"transportType":"localNetwork","pairingState":"unpaired"}}}
+ ]}}`))
+	if err != nil || len(ids) != 1 || !ids["A"] {
+		t.Fatal(ids, err)
+	}
+}
+func TestCoreDeviceAudioEvidence(t *testing.T) {
+	app := coreApp{URL: "file:///private/var/containers/Bundle/Application/A/Test.app/"}
+	other := coreProcess{"file:///private/var/containers/Bundle/Application/B/Test.app/Test", 42}
+	if _, err := corePID(app, []coreProcess{other}); !errors.Is(err, errIOSAppStopped) {
+		t.Fatal(err)
+	}
+	if _, err := corePID(app, []coreProcess{other, {}}); err == nil || errors.Is(err, errIOSAppStopped) {
+		t.Fatal("incomplete census was considered silent")
+	}
+	if pid, err := corePID(app, []coreProcess{other, {app.URL + "Test", 43}}); pid != 43 || err != nil {
+		t.Fatal(pid, err)
+	}
+}
+func TestCoreDeviceGuard(t *testing.T) {
+	refused := errors.New("busy")
+	for _, action := range []string{"install", "launch"} {
+		err := Mutate(WithUnattended(t.Context()), "no-device", action, func(context.Context) error { return refused }, func(context.Context) (Staged, error) { return coreChange("no-device", action, "fixture", nil), nil })
+		if !errors.Is(err, refused) {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Exercise the network provider itself even when the lab phone is wired.
+// The USB provider independently verifies the outcome and cleans up.
+func TestCoreDeviceInstall_Live(t *testing.T) {
+	dir := os.Getenv("SPYDER_LIVE_CORE_FIXTURE")
+	if dir == "" {
+		t.Skip("requires signed disposable fixture and lab pool")
+	}
+	const id = "00008110-0014182E0AC2801E"
+	const pkg = "com.marcelocantos.spyder.idlefixture"
+	const owner = "coredevice-install-test"
+	path := filepath.Join(dir, "1.app")
+	raw, err := os.ReadFile(filepath.Join(path, "Info.plist"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info struct{ CFBundleIdentifier string }
+	if _, err := plist.Unmarshal(raw, &info); err != nil || info.CFBundleIdentifier != pkg {
+		t.Fatal("wrong app")
+	}
+	run := func(verb string, args ...string) {
+		t.Helper()
+		if b, e := exec.Command("spyder", append([]string{verb, "Minicades Test iPhone", "--as", owner}, args...)...).CombinedOutput(); e != nil {
+			t.Fatalf("%s: %v %s", verb, e, b)
+		}
+	}
+	run("reserve", "--ttl", "180")
+	defer run("release")
+	ctx := WithUnattended(t.Context())
+	a := NewIOSAdapter()
+	if _, err := a.AppVersion(ctx, id, pkg); !errors.Is(err, ErrAppNotInstalled) {
+		t.Fatalf("fixture must be absent: %v", err)
+	}
+	if ok, why, err := Usable(ctx, "ios", id); err != nil || !ok {
+		t.Fatal(why, err)
+	}
+	ready := time.Now()
+	defer func() {
+		if _, err := a.AppVersion(ctx, id, pkg); errors.Is(err, ErrAppNotInstalled) {
+			return
+		}
+		if err := a.UninstallApp(id, pkg); err != nil {
+			t.Error(err)
+		}
+	}()
+	guard := func(ctx context.Context) error {
+		uses, err := coreAudio(ctx, id, []string{pkg})
+		if err != nil {
+			return err
+		}
+		if len(uses) != 1 || uses[0].Kind != AudioSilent {
+			return errors.New("no evidence of silence")
+		}
+		t.Logf("unlocked probe to install guard passed: %v", time.Since(ready))
+		return nil
+	}
+	if err := Mutate(ctx, id, "install", guard, func(context.Context) (Staged, error) { return coreChange(id, "install", path, nil), nil }); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := a.AppVersion(ctx, id, pkg); err != nil || v.Build != "1" {
+		t.Fatal(v, err)
+	}
+	uses, err := coreAudio(ctx, id, []string{pkg})
+	if err != nil || len(uses) != 1 || uses[0].Kind != AudioSilent || uses[0].Source != AudioFromSystem {
+		t.Fatal(uses, err)
+	}
+	if err := Mutate(ctx, id, "launch", nil, func(context.Context) (Staged, error) {
+		return coreChange(id, "launch", pkg, map[string]string{"TEST": "1"}), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	apps, err := coreApps(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps, err := coreProcesses(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pid, err := corePID(apps[pkg], ps); err != nil || pid <= 0 {
+		t.Fatal(pid, err)
+	}
+}

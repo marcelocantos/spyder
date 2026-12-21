@@ -141,6 +141,17 @@ func (a *IOSAdapter) AppVersion(ctx context.Context, id, bundleID string) (AppVe
 	if id == "" || bundleID == "" {
 		return AppVersion{}, errors.New("device id and bundle_id are required")
 	}
+	if networkRoute(ctx, id) {
+		apps, err := coreApps(ctx, id)
+		if err != nil {
+			return AppVersion{}, err
+		}
+		app, ok := apps[bundleID]
+		if !ok {
+			return AppVersion{}, ErrAppNotInstalled
+		}
+		return AppVersion{Name: app.Name, Build: app.BundleVersion, Version: app.Version}, nil
+	}
 	lease, err := a.ipPool.OpenLease(ctx, ctx, id)
 	if err != nil {
 		return AppVersion{}, fmt.Errorf("installation_proxy on %s: %w", id, err)

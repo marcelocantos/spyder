@@ -42,3 +42,26 @@ func TestWaitReachableReturnsForVerifiedWiFi(t *testing.T) {
 		t.Fatal("verified Wi-Fi attachment did not end the wait")
 	}
 }
+
+func TestPairingAppearanceRefreshesWaitingOrder(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	first := make(chan struct{})
+	usb := func(ctx context.Context, _, _ string) error { <-ctx.Done(); return ctx.Err() }
+	probe := func(_ context.Context, id string, refresh bool) (bool, error) {
+		if !refresh {
+			close(first)
+		}
+		return refresh && id == "ipad", nil
+	}
+	watch := func(ctx context.Context, ch chan<- struct{}) {
+		select {
+		case <-first:
+			ch <- struct{}{}
+		case <-ctx.Done():
+		}
+	}
+	if err := waitIOSRoute(ctx, "ipad", usb, probe, watch); err != nil {
+		t.Fatal(err)
+	}
+}

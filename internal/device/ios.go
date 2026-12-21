@@ -60,12 +60,9 @@ const (
 const devicectlListTimeout = 8 * time.Second
 
 // IOSAdapter talks to iOS devices via in-process go-ios calls.
-// Install/uninstall go through go-ios's `zipconduit` / `installation_proxy`
-// (🎯T98) — never `xcrun devicectl`, whose CoreDevice installapp capability
-// is incomplete on some devices (🎯T98 origin incident). `xcrun devicectl`
-// is used only for device *listing* (merged with usbmux — see
-// listUncached) and for the capabilities devicectl alone
-// exposes; everything else runs in-process.
+// USB installs use go-ios zipconduit (🎯T98). Paired network-only
+// orders and pending actions use CoreDevice, which can reach a device
+// that is absent from usbmux. See ios_wireless.go.
 type IOSAdapter struct {
 	goios *goios.Resolver
 	// ddi mounts a device's developer services when the app service is
@@ -1204,6 +1201,9 @@ func (a *IOSAdapter) StageLaunch(ctx context.Context, id, bundleID string, env m
 	if a != nil {
 		a.controlLaunches.Add(1)
 	}
+	if networkRoute(ctx, id) {
+		return coreChange(id, "launch", bundleID, env), nil
+	}
 	octx, cancel := context.WithTimeout(ctx, iosServiceOpen)
 	defer cancel()
 	if err := a.writeAppStreamConfig(octx, id, bundleID, env); err != nil {
@@ -1738,6 +1738,21 @@ func (a *IOSAdapter) AppPIDContext(ctx context.Context, id, bundleID string) (in
 	if id == "" || bundleID == "" {
 		return 0, errors.New("device id and bundle_id are required")
 	}
+	if networkRoute(ctx, id) {
+		apps, err := coreApps(ctx, id)
+		if err != nil {
+			return 0, err
+		}
+		app, ok := apps[bundleID]
+		if !ok {
+			return 0, ErrAppNotInstalled
+		}
+		procs, err := coreProcesses(ctx, id)
+		if err != nil {
+			return 0, err
+		}
+		return corePID(app, procs)
+	}
 	majorVersion := func(id string) (int, error) {
 		_, major, err := a.goios.SessionWithVersionContext(ctx, id)
 		return major, err
@@ -2183,6 +2198,9 @@ func (a *IOSAdapter) StageInstall(ctx context.Context, id, path string) (Staged,
 	}
 	if err := CheckStage(ctx, "install preparation"); err != nil {
 		return Staged{}, err
+	}
+	if networkRoute(ctx, id) {
+		return coreChange(id, "install", path, nil), nil
 	}
 	octx, cancel := context.WithTimeout(ctx, iosServiceOpen)
 	defer cancel()

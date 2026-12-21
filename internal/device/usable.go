@@ -85,6 +85,13 @@ func interpretAndroidUsable(out string) (bool, string, error) {
 // iosUsable asks devicectl for the lock state. devicectl answers only
 // for a paired, trusted device, so an untrusted one is not usable.
 func iosUsable(ctx context.Context, id string) (bool, string, error) {
+	if networkRoute(ctx, id) {
+		// A locked wireless device must not be contacted on every scheduler tick.
+		// Never cache a positive unlock decision.
+		if until, ok := lockedNetwork.Load(id); ok && time.Now().Before(until.(time.Time)) {
+			return false, "locked behind a passcode", nil
+		}
+	}
 	raw, err := devicectlLockState(ctx, id)
 	if err != nil {
 		return false, "", err
@@ -94,6 +101,9 @@ func iosUsable(ctx context.Context, id string) (bool, string, error) {
 	case !known:
 		return false, "lock state unknown (" + detail + "); is the device trusted?", nil
 	case locked:
+		if networkRoute(ctx, id) {
+			lockedNetwork.Store(id, time.Now().Add(IOSDiscoveryInterval))
+		}
 		return false, "locked behind a passcode", nil
 	}
 	return true, "", nil

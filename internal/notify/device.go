@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/adbserver"
+	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/goios"
 )
 
@@ -243,6 +244,9 @@ var wirelessAttached = func(ctx context.Context, id string) bool {
 // attachment proves the identity enrolled over USB. Every command those
 // send over Wi-Fi carries its own on-device guard (adbserver.Route).
 func WaitReachable(ctx context.Context, platform, id string) error {
+	if platform == "ios" {
+		return waitIOSRoute(ctx, id, WaitDevice, device.IOSNetworkAvailable, watchPairing)
+	}
 	if platform != "android" {
 		return WaitDevice(ctx, platform, id)
 	}
@@ -261,5 +265,67 @@ func WaitReachable(ctx context.Context, platform, id string) error {
 			return ctx.Err()
 		case <-time.After(wirelessPoll):
 		}
+	}
+}
+
+// A Bonjour instance is not a device identity. Use its appearance only to
+// refresh CoreDevice's view. An iPad can unlock without re-advertising,
+// so also check the host's cached discovery list on a timer.
+func waitIOSRoute(parent context.Context, id string, usbWait func(context.Context, string, string) error, network func(context.Context, string, bool) (bool, error), watch func(context.Context, chan<- struct{})) error {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	usb := make(chan error, 1)
+	go func() { usb <- usbWait(ctx, "ios", id) }()
+	changed := make(chan struct{}, 1)
+	go watch(ctx, changed)
+	tick := time.NewTicker(device.IOSDiscoveryInterval)
+	defer tick.Stop()
+	refresh := false
+	for {
+		ok, err := network(ctx, id, refresh)
+		if ok {
+			return nil
+		}
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("iOS network discovery unavailable; still watching USB", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case err := <-usb:
+			return err
+		case <-tick.C:
+			refresh = true
+		case <-changed:
+			refresh = true
+		}
+	}
+}
+
+func watchPairing(ctx context.Context, changed chan<- struct{}) {
+	cmd := exec.CommandContext(ctx, "dns-sd", "-B", "_remotepairing._tcp", "local.")
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return
+	}
+	if err := cmd.Start(); err != nil {
+		return
+	}
+	// Initial replay is covered by the first census. Coalesce interfaces.
+	last := time.Now()
+	scan := bufio.NewScanner(out)
+	for scan.Scan() {
+		fields := strings.Fields(scan.Text())
+		if len(fields) < 2 || fields[1] != "Add" || time.Since(last) < time.Second {
+			continue
+		}
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+		last = time.Now()
+	}
+	if err := cmd.Wait(); err != nil && ctx.Err() == nil {
+		slog.Warn("Bonjour watch stopped; CoreDevice census continues", "error", err)
 	}
 }

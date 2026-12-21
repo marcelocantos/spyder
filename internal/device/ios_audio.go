@@ -47,6 +47,9 @@ func (a *IOSAdapter) AudioInUse(ctx context.Context, id string, packages []strin
 }
 
 func (a *IOSAdapter) audioInUse(ctx context.Context, id string, packages []string) ([]AudioUse, error) {
+	if networkRoute(ctx, id) {
+		return coreAudio(ctx, id, packages)
+	}
 	dev, err := a.goios.SessionContext(ctx, id)
 	if err != nil {
 		return nil, err
