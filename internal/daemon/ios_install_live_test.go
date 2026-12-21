@@ -65,7 +65,7 @@ func TestIOSInstallBeforeLaunch_Live(t *testing.T) {
 		return out
 	}
 	var lab inventory.Entry
-	if err := json.Unmarshal(run("spyder", "resolve", alias, "--json"), &lab); err != nil || lab.Alias != alias || lab.Platform != "ios" || lab.IOSUUID == "" || lab.Attrs["role"] != "ios-phone-modern" || lab.Attrs["availability"] == "personal-daily" {
+	if err := json.Unmarshal(run("spyder", "resolve", alias, "--json"), &lab); err != nil || lab.Alias != alias || lab.Platform != "ios" || lab.IOSUUID == "" || lab.Attrs["role"] != "ios-phone-modern" || lab.Personal() {
 		t.Fatalf("could not verify lab iPhone: %v", err)
 	}
 	const owner = "spyder-ios-install-before-launch"

@@ -40,7 +40,7 @@ func TestWirelessAlias_Live(t *testing.T) {
 	}
 	const alias = "ASUS"
 	entry, ok := inventory.New().Lookup(alias)
-	if !ok || entry.AndroidSerial != serial || entry.Platform != "android" || entry.Attrs["availability"] == "personal-daily" {
+	if !ok || entry.AndroidSerial != serial || entry.Platform != "android" || entry.Personal() {
 		t.Fatal("unverified lab fixture")
 	}
 	mux, err := usbmuxstub.Start()

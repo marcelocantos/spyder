@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -85,13 +86,42 @@ func interpretAndroidUsable(out string) (bool, string, error) {
 // iosUsable asks devicectl for the lock state. devicectl answers only
 // for a paired, trusted device, so an untrusted one is not usable.
 func iosUsable(ctx context.Context, id string) (bool, string, error) {
-	if networkRoute(ctx, id) {
-		// A locked wireless device must not be contacted on every scheduler tick.
-		// Never cache a positive unlock decision.
-		if until, ok := lockedNetwork.Load(id); ok && time.Now().Before(until.(time.Time)) {
-			return false, "locked behind a passcode", nil
+	if !networkRoute(ctx, id) {
+		// A census miss is not evidence of USB. Once a wireless route has
+		// been seen, require a real tether before bypassing the backoff.
+		if _, tracked := lockedNetwork.Load(id); tracked && WirelessAllowed(ctx) && Unattended(ctx) {
+			if _, wired := iosUSBConnection(ctx, id); !wired {
+				return false, "", errors.New("iOS device no longer visible on Wi-Fi or USB")
+			}
+			lockedNetwork.Delete(id)
+		}
+		return probeIOSLock(ctx, id)
+	}
+	// Pending actions and standing orders share a probe. Never reuse a
+	// positive unlock verdict, even for a concurrent caller.
+	v, _ := lockedNetwork.LoadOrStore(id, &networkLockProbe{})
+	p := v.(*networkLockProbe)
+	p.Lock()
+	defer p.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, "", err
+	}
+	if !p.due(time.Now()) {
+		return false, p.reason, p.err
+	}
+	ok, reason, err := probeIOSLock(ctx, id)
+	if ok || ctx.Err() != nil {
+		p.next = time.Time{}
+	} else {
+		p.record(time.Now(), reason, err)
+		if err != nil {
+			slog.Warn("wireless lock probe failed", "device", id, "error", err, "retry", p.next)
 		}
 	}
+	return ok, reason, err
+}
+
+func probeIOSLock(ctx context.Context, id string) (bool, string, error) {
 	raw, err := devicectlLockState(ctx, id)
 	if err != nil {
 		return false, "", err
@@ -101,9 +131,6 @@ func iosUsable(ctx context.Context, id string) (bool, string, error) {
 	case !known:
 		return false, "lock state unknown (" + detail + "); is the device trusted?", nil
 	case locked:
-		if networkRoute(ctx, id) {
-			lockedNetwork.Store(id, time.Now().Add(IOSDiscoveryInterval))
-		}
 		return false, "locked behind a passcode", nil
 	}
 	return true, "", nil
@@ -200,15 +227,22 @@ func ConnectionID(parent context.Context, platform, id string) string {
 			}
 		}
 	case "ios":
-		list, err := goios.AttachmentList(ctx, id, ios.ListDevices)
-		if err != nil {
-			return ""
-		}
-		for _, d := range list.DeviceList {
-			if d.Properties.SerialNumber == id && d.Properties.ConnectionType == "USB" {
-				return attachment(fmt.Sprintf("usb:%d", d.DeviceID))
-			}
+		if usb, ok := iosUSBConnection(ctx, id); ok {
+			return attachment(usb)
 		}
 	}
 	return ""
+}
+
+func iosUSBConnection(ctx context.Context, id string) (string, bool) {
+	list, err := goios.AttachmentList(ctx, id, ios.ListDevices)
+	if err != nil {
+		return "", false
+	}
+	for _, d := range list.DeviceList {
+		if d.Properties.SerialNumber == id && d.Properties.ConnectionType == "USB" {
+			return fmt.Sprintf("usb:%d", d.DeviceID), true
+		}
+	}
+	return "", false
 }

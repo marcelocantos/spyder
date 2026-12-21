@@ -162,7 +162,7 @@ func TestSweepIdle_LeaseKeepsAppsRunning(t *testing.T) {
 	if _, err := s.Acquire("R58TESTLEASE", "lab", time.Hour, ""); err != nil {
 		t.Fatal(err)
 	}
-	h.sweepIdle(t0)
+	h.sweepIdle(t0, nil)
 	if got := h.launched.Idle(t0, idleStopAfter); len(got) != 0 {
 		t.Fatalf("leased device treated as idle: %v", got)
 	}

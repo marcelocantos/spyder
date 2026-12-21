@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/device"
+	"github.com/marcelocantos/spyder/internal/inventory"
 	"github.com/marcelocantos/spyder/internal/standing"
 )
 
@@ -51,7 +52,8 @@ func TestNoInstallWhileTheAppIsRecording_Live(t *testing.T) {
 		}
 	}
 	res, err := exec.Command("spyder", "resolve", alias, "--json").Output()
-	if alias == "" || err != nil || !strings.Contains(string(res), serial) || strings.Contains(string(res), personalDaily) {
+	var phone inventory.Entry
+	if alias == "" || err != nil || json.Unmarshal(res, &phone) != nil || phone.Alias != alias || phone.Platform != "android" || phone.AndroidSerial != serial || phone.Personal() {
 		t.Fatalf("%s does not hold a lab phone with serial %s on :3030 (%s)", owner, serial, res)
 	}
 

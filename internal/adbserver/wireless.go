@@ -343,7 +343,7 @@ var now = time.Now
 
 func personalDevice(inv *inventory.Store, id string) bool {
 	e, ok := inv.Lookup(id)
-	return ok && e.Attrs["availability"] == "personal-daily"
+	return ok && e.Personal()
 }
 
 // connect runs one discovery round. It returns the devices advertising

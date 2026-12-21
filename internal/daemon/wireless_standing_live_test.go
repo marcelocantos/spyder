@@ -102,7 +102,7 @@ func TestWirelessStandingOrder_Live(t *testing.T) {
 	serial := os.Getenv("SPYDER_LIVE_WIFI_SERIAL")
 	entry, ok := inventory.New().Lookup(serial)
 	if !ok || serial == "" || entry.AndroidSerial != serial || entry.Platform != "android" ||
-		(entry.Alias != "S24" && entry.Alias != "ASUS") || entry.Attrs["availability"] == "personal-daily" || slices.Contains(entry.Tags, "personal") {
+		(entry.Alias != "S24" && entry.Alias != "ASUS") || entry.Personal() {
 		t.Fatal("need the reserved S24 or ASUS")
 	}
 	alias := entry.Alias

@@ -197,3 +197,95 @@ func TestNetworkCensusIsRateLimited(t *testing.T) {
 		t.Fatalf("census ran %d times for 5 forced refreshes in a row", calls)
 	}
 }
+
+func TestUnattendedNegativeProbe(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	const id = "quiet"
+	ctx := AllowWireless(WithUnattended(t.Context()))
+	old := listNetwork
+	defer func() {
+		listNetwork = old
+		networkIOS.Lock()
+		networkIOS.ids, networkIOS.last, networkIOS.until, networkIOS.err = nil, time.Time{}, time.Time{}, nil
+		networkIOS.Unlock()
+		lockedNetwork.Delete(id)
+	}()
+	census := func(udid string) {
+		listNetwork = func(context.Context) ([]byte, []byte, error) {
+			return []byte(`{"result":{"devices":[{"properties":{"hardware":{"udid":"` + udid + `","reality":"physical"},"connection":{"transportType":"localNetwork","pairingState":"paired"}}}]}}`), nil, nil
+		}
+		networkIOS.Lock()
+		networkIOS.until = time.Time{}
+		networkIOS.Unlock()
+		if ok, err := IOSNetworkAvailable(ctx, id, false); ok != (udid == id) || err != nil {
+			t.Fatal(ok, err)
+		}
+	}
+	census(id)
+	for _, fail := range []bool{false, true} {
+		lockedNetwork.Delete(id)
+		stub := "exit 1"
+		if !fail {
+			stub = "echo '" + strings.Replace(devicectlLockUnlocked, `"passcodeRequired": false`, `"passcodeRequired": true`, 1) + "'"
+		}
+		if err := os.WriteFile(filepath.Join(dir, "xcrun"), []byte("#!/bin/sh\n"+stub+"\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if ok, _, err := iosUsable(ctx, id); ok || (err != nil) != fail {
+			t.Fatal(ok, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "xcrun"), []byte("#!/bin/sh\necho '"+devicectlLockUnlocked+"'\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if ok, _, err := iosUsable(ctx, id); ok || (err != nil) != fail {
+			t.Errorf("second probe bypassed backoff: %v %v", ok, err)
+		}
+		if ok, _, err := iosUsable(t.Context(), id); !ok || err != nil {
+			t.Fatal("manual check blocked", err)
+		}
+		census("other")
+		if ok, _, _ := iosUsable(ctx, id); ok {
+			t.Fatal("missing route bypassed wireless backoff")
+		}
+		census(id)
+		if ok, _, err := iosUsable(ctx, id); !ok || err != nil {
+			t.Fatal("return did not prompt a fresh check", err)
+		}
+	}
+}
+
+func TestWirelessProbeSchedule(t *testing.T) {
+	var p networkLockProbe
+	start := time.Now()
+	calls := 0
+	for elapsed := time.Duration(0); elapsed < time.Hour; elapsed += 3 * time.Second {
+		now := start.Add(elapsed)
+		if p.due(now) {
+			calls++
+			p.record(now, "locked", nil)
+		}
+	}
+	if calls != 30 {
+		t.Fatalf("%d probes in an idle hour", calls)
+	}
+	now := start.Add(time.Hour)
+	p.record(now, "", errors.New("unreachable"))
+	if p.due(now.Add(9*time.Minute)) || !p.due(now.Add(10*time.Minute)) {
+		t.Fatal("wrong error backoff")
+	}
+	p.away.Store(true)
+	if !p.due(now.Add(time.Second)) {
+		t.Fatal("return did not override error")
+	}
+	now = now.Add(time.Second)
+	p.record(now, "locked", nil)
+	p.away.Store(true)
+	if p.due(now.Add(time.Second)) || !p.due(now.Add(9*time.Second)) {
+		t.Fatal("flap restarted burst or missed fast retry")
+	}
+	p.record(now.Add(time.Minute), "locked", nil)
+	if p.due(now.Add(90 * time.Second)) {
+		t.Fatal("burst did not end")
+	}
+}

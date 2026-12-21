@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -21,7 +22,7 @@ import (
 // distinguish availability from mere pairing before inspecting its JSON.
 const IOSDiscoveryInterval = 15 * time.Second
 
-var lockedNetwork sync.Map // UDID to next lock probe time
+var lockedNetwork sync.Map // UDID to *networkLockProbe
 
 // A forced refresh is honoured at most this often. A Bonjour arrival is
 // untrusted (any host on the LAN can advertise one, and each interface
@@ -60,6 +61,16 @@ func IOSNetworkAvailable(ctx context.Context, id string, refresh bool) (bool, er
 			networkIOS.err = fmt.Errorf("CoreDevice discovery: %w: %s", err, truncate(string(stderr), 200))
 		} else {
 			networkIOS.ids, networkIOS.err = networkDevices(data)
+		}
+		if networkIOS.err == nil {
+			// Only a successful census can establish absence. Bonjour replay,
+			// another phone arriving and discovery errors are not wake signals.
+			lockedNetwork.Range(func(key, value any) bool {
+				if !networkIOS.ids[key.(string)] {
+					value.(*networkLockProbe).away.Store(true)
+				}
+				return true
+			})
 		}
 		networkIOS.last = time.Now()
 		networkIOS.until = networkIOS.last.Add(IOSDiscoveryInterval)
@@ -242,4 +253,41 @@ func coreChange(id, action, arg string, env map[string]string) Staged {
 		}
 		return nil
 	}}
+}
+
+// An unlock need not change discovery. Bound the blind wait to two
+// minutes, with faster checks after a confirmed return to the network.
+const (
+	lockedRetry    = 2 * time.Minute
+	failedRetry    = 10 * time.Minute
+	returnRetry    = 9 * time.Second
+	returnWindow   = time.Minute
+	returnCooldown = 10 * time.Minute
+)
+
+type networkLockProbe struct {
+	sync.Mutex
+	away             atomic.Bool
+	burstStart, next time.Time
+	reason           string
+	err              error
+}
+
+func (p *networkLockProbe) due(now time.Time) bool {
+	if p.away.Swap(false) && now.Sub(p.burstStart) >= returnCooldown {
+		p.burstStart = now
+		return true
+	}
+	return !now.Before(p.next)
+}
+
+func (p *networkLockProbe) record(now time.Time, reason string, err error) {
+	p.reason, p.err = reason, err
+	delay := lockedRetry
+	if err != nil {
+		delay = failedRetry
+	} else if now.Sub(p.burstStart) < returnWindow {
+		delay = returnRetry
+	}
+	p.next = now.Add(delay)
 }

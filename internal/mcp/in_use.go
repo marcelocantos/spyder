@@ -24,21 +24,10 @@ const (
 	idleInstallAfter = 2 * time.Minute
 	// activityTimeout bounds one look at a device.
 	activityTimeout = 20 * time.Second
-	// personalDaily is the inventory availability of a device its owner
-	// carries and uses, as opposed to a lab fixture.
-	personalDaily = "personal-daily"
 	// spyderOwnerPrefix marks the reservations spyder itself takes (pending
 	// actions and standing orders); any other owner is a person or an agent.
 	spyderOwnerPrefix = "pending:"
 )
-
-func (h *Handler) isPersonalDaily(ref string) bool {
-	if h.inventory == nil {
-		return false
-	}
-	e, ok := h.inventory.Lookup(ref)
-	return ok && e.Attrs["availability"] == personalDaily
-}
 
 // activityOf looks at the device through its adapter.
 func (h *Handler) activityOf(ctx context.Context, adapter device.Adapter, id string) (device.Activity, error) {
@@ -58,7 +47,7 @@ func (h *Handler) activityOf(ctx context.Context, adapter device.Adapter, id str
 // its screen on and unlocked. When it cannot tell on a personal device it
 // assumes use.
 func (h *Handler) appInUse(ctx context.Context, adapter device.Adapter, id, bundle string) string {
-	personal := h.isPersonalDaily(id)
+	personal := h.isPersonal(id)
 	// Desktop and simulator adapters have no activity signal. Preserve
 	// their lease/idle policy. A failed mobile probe still fails closed.
 	if _, ok := adapter.(device.ActivityProber); !ok && !personal {

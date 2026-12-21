@@ -249,7 +249,7 @@ func (h *Handler) stayAwakeManaged(serial string) bool {
 	if !ok || e.Platform != "android" || e.AndroidSerial != serial {
 		return false
 	}
-	if e.Attrs["availability"] == personalDaily || containsString(e.Tags, "personal") {
+	if e.Personal() {
 		return false
 	}
 	return !strings.EqualFold(strings.TrimSpace(e.Attrs[stayAwakeAttr]), stayAwakeOff)

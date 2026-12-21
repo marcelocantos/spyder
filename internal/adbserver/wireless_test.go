@@ -258,7 +258,7 @@ func (r *recordingSink) Clear(k string) error        { r.cleared = append(r.clea
 
 func TestReachNoticeForAPersonalDevice(t *testing.T) {
 	write := wirelessFixture(t)
-	write("inventory.json", `[{"alias":"Fold","platform":"android","android_serial":"PHONE","attrs":{"availability":"personal-daily"}},{"alias":"Lab","platform":"android","android_serial":"LAB"}]`)
+	write("inventory.json", `[{"alias":"Fold","platform":"android","android_serial":"PHONE","tags":["personal"]},{"alias":"Lab","platform":"android","android_serial":"LAB"}]`)
 	inv, sink := inventory.New(), &recordingSink{}
 	w := newReachWatch(sink)
 	here := map[string]bool{"PHONE": true, "LAB": true}

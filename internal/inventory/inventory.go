@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -296,4 +297,9 @@ func readInventoryIfChanged(mod time.Time, size int64) ([]Entry, time.Time, int6
 // different phone, including adb's mDNS TLS service names.
 func StableAndroidID(id string) bool {
 	return id != "" && !strings.Contains(id, ":") && !strings.Contains(strings.ToLower(id), "_adb-tls-")
+}
+
+// Personal reports whether the owner uses this device as their own.
+func (e Entry) Personal() bool {
+	return e.Attrs["availability"] == "personal-daily" || slices.Contains(e.Tags, "personal")
 }

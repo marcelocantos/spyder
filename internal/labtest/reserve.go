@@ -11,18 +11,20 @@ import (
 	"os/exec"
 	"strconv"
 	"testing"
+
+	"github.com/marcelocantos/spyder/internal/inventory"
 )
 
 // Reserve uses the isolated development daemon only. The caller must
 // also hold the lab pool for the duration of the test.
 func Reserve(t *testing.T, platform string) string {
 	t.Helper()
-	alias, key, env := "S21", "android_serial", "SPYDER_LIVE_T315_ANDROID"
+	alias, env := "S21", "SPYDER_LIVE_T315_ANDROID"
 	if platform == "ios" {
-		alias, key, env = "Minicades Test iPhone", "ios_uuid", "SPYDER_LIVE_T315_IOS"
+		alias, env = "Minicades Test iPhone", "SPYDER_LIVE_T315_IOS"
 	}
 	if platform == "ios-peer" {
-		platform, alias, key, env = "ios", "Jevons", "ios_uuid", "SPYDER_LIVE_T315_IOS_PEER"
+		platform, alias, env = "ios", "Jevons", "SPYDER_LIVE_T315_IOS_PEER"
 	}
 	id := os.Getenv(env)
 	if id == "" {
@@ -30,12 +32,15 @@ func Reserve(t *testing.T, platform string) string {
 	}
 
 	check := func() {
-		var entry map[string]any
+		var entry inventory.Entry
 		if err := json.Unmarshal(devCLI(t, "resolve", alias, "--json"), &entry); err != nil {
 			t.Fatal(err)
 		}
-		attrs, _ := entry["attrs"].(map[string]any)
-		if entry["alias"] != alias || entry[key] != id || entry["platform"] != platform || attrs["availability"] == "personal-daily" {
+		hardwareID := entry.AndroidSerial
+		if platform == "ios" {
+			hardwareID = entry.IOSUUID
+		}
+		if entry.Alias != alias || hardwareID != id || entry.Platform != platform || entry.Personal() {
 			t.Fatalf("refusing unverified lab device %s", alias)
 		}
 	}

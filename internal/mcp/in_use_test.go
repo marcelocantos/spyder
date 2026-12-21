@@ -10,14 +10,16 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/marcelocantos/spyder/internal/battery"
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/pending"
 )
 
 const inUseInventory = `[
-  {"alias": "Fold", "platform": "android", "android_serial": "FOLDSERIAL", "attrs": {"availability": "personal-daily"}},
+  {"alias": "Fold", "platform": "android", "android_serial": "FOLDSERIAL", "tags": ["personal"]},
   {"alias": "Lab", "platform": "android", "android_serial": "LABSERIAL"},
   {"alias": "Pad", "platform": "ios", "ios_uuid": "00008103-001122334455667A", "attrs": {"availability": "personal-daily"}}
 ]`
@@ -161,7 +163,7 @@ func TestLeaseReleaseAndIdleSweepSpareTheAppInUse(t *testing.T) {
 	if res, _ := h.handleRelease(map[string]any{"device": "Fold", "owner": "hw-ptt"}); res.IsError {
 		t.Fatalf("release failed: %v", res)
 	}
-	h.sweepIdle(time.Now().Add(time.Hour))
+	h.sweepIdle(time.Now().Add(time.Hour), []battery.Sample{{DeviceID: "FOLDSERIAL"}})
 	time.Sleep(200 * time.Millisecond) // stops run in the background
 	if got := ad.stoppedApps(); len(got) != 0 {
 		t.Fatalf("stopped %v on a personal phone in use", got)
@@ -328,4 +330,45 @@ func TestIdleStopWithoutActivity(t *testing.T) {
 	if h.appInUse(t.Context(), ad, "LABSERIAL", appName) == "" {
 		t.Fatal("failed mobile probe allowed a stop")
 	}
+}
+
+func TestBackgroundListsDoNotQueryWirelessAndroid(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("CALLS", filepath.Join(dir, "calls"))
+	if err := os.WriteFile(filepath.Join(dir, "adb"), []byte(`#!/bin/sh
+echo "$*" >> "$CALLS"
+echo "List of devices attached"
+echo "192.0.2.1:5555 device model:phone transport_id:4"
+`), 0755); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := newHandlerWithReservations(t, &stubAdapter{}, device.NewAndroidAdapter())
+	h.lanTargets("")
+	if _, err := h.listMobileDevices(); err != nil {
+		t.Fatal(err)
+	}
+	calls, err := os.ReadFile(os.Getenv("CALLS"))
+	if err != nil || string(calls) != "devices -l\ndevices -l\n" {
+		t.Fatalf("unexpected background adb calls: %s (%v)", calls, err)
+	}
+}
+
+func TestIdleSweepLeavesUnsampledPersonalDeviceAlone(t *testing.T) {
+	h, ad := newInUseHandler(t)
+	ad.set(asleep, nil)
+	now := time.Now()
+	h.launched.Note("FOLDSERIAL", appName, now.Add(-time.Hour))
+	synctest.Test(t, func(t *testing.T) {
+		h.sweepIdle(now, nil)
+		synctest.Wait()
+		if got := ad.stoppedApps(); len(got) != 0 {
+			t.Fatalf("contacted unsampled phone: %v", got)
+		}
+		h.sweepIdle(now, []battery.Sample{{DeviceID: "FOLDSERIAL"}})
+		synctest.Wait()
+		if got := ad.stoppedApps(); len(got) != 1 {
+			t.Fatalf("expected cleanup on return: %v", got)
+		}
+	})
 }

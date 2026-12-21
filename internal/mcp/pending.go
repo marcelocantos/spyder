@@ -1018,7 +1018,7 @@ func (h *Handler) handlePendingAdd(args map[string]any) (*mcpgo.CallToolResult, 
 			params["launch"] = launch
 			// On a device its owner carries, an install does not open the
 			// app over whatever they are doing.
-			if h.isPersonalDaily(entry.Alias) {
+			if h.isPersonal(entry.Alias) {
 				params[launchGuardParam] = launchGuarded
 			}
 		}

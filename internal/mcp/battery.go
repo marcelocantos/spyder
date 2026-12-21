@@ -178,7 +178,7 @@ func (h *Handler) listMobileDevices() ([]device.Info, error) {
 		}
 	}
 	if android != nil {
-		ds, err := android.List()
+		ds, err := listWiredAndroid(android)
 		if err != nil {
 			slog.Warn("battery: android list failed", "error", err)
 		} else {

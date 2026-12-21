@@ -1156,7 +1156,7 @@ func (h *Handler) selectorCandidates(sel selector.Selector) []selector.Candidate
 	kept := all[:0]
 	q := h.resvQueue()
 	for _, c := range all {
-		if c.Entry.Attrs["availability"] == personalDaily || containsString(c.Entry.Tags, "personal") {
+		if c.Entry.Personal() {
 			continue
 		}
 		// A device the queue is waiting for is not free to a caller

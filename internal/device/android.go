@@ -53,6 +53,14 @@ func NewAndroidAdapter() *AndroidAdapter {
 // is queried for its model and OS version via `getprop`. Unauthorized or
 // offline devices are included but their Model/OS may be empty.
 func (a *AndroidAdapter) List() ([]Info, error) {
+	return a.list(false)
+}
+
+// ListWired skips Wi-Fi before identity verification or property reads.
+// Background maintenance has no work for those transports.
+func (a *AndroidAdapter) ListWired() ([]Info, error) { return a.list(true) }
+
+func (a *AndroidAdapter) list(wiredOnly bool) ([]Info, error) {
 	if _, err := exec.LookPath("adb"); err != nil {
 		return nil, nil // adb not installed → treat as "no Android devices"
 	}
@@ -66,6 +74,9 @@ func (a *AndroidAdapter) List() ([]Info, error) {
 	chosen := map[string]adbserver.Transport{}
 	var ids []string
 	for _, t := range rows {
+		if wiredOnly && t.Wireless() {
+			continue
+		}
 		id := t.Serial(context.Background(), inv)
 		if id == "" {
 			continue // never publish an unverified or stale network address

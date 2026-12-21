@@ -103,7 +103,7 @@ func (h *Handler) isPersonal(ref string) bool {
 		return false
 	}
 	e, ok := h.inventory.Lookup(ref)
-	return ok && (e.Attrs["availability"] == personalDaily || containsString(e.Tags, "personal"))
+	return ok && e.Personal()
 }
 
 // serveQueue grants free devices to waiters in queue order.

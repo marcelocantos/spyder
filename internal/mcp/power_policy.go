@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -204,7 +205,7 @@ func (h *Handler) afterBatteryTick(now time.Time, samples []battery.Sample) {
 			}})
 		}
 	}
-	h.sweepIdle(now)
+	h.sweepIdle(now, samples)
 }
 
 // seedLevels loads recent history once, so a restarted daemon remembers
@@ -247,7 +248,7 @@ func (h *Handler) seedLevels(now time.Time) {
 
 // sweepIdle stops apps spyder launched on devices nobody has leased or
 // named for idleStopAfter (🎯T194.2).
-func (h *Handler) sweepIdle(now time.Time) {
+func (h *Handler) sweepIdle(now time.Time, samples []battery.Sample) {
 	if h.reservations != nil {
 		for _, r := range h.reservations.List() {
 			h.launched.Touch(h.deviceIDForRef(r.Device), now)
@@ -258,6 +259,11 @@ func (h *Handler) sweepIdle(now time.Time) {
 		byDevice[a.DeviceID] = append(byDevice[a.DeviceID], a)
 	}
 	for id, bundles := range byDevice {
+		// A stale launch record is not a reason to wake a personal device.
+		// Wait for it to appear in the wired battery sweep again.
+		if h.isPersonal(id) && !slices.ContainsFunc(samples, func(s battery.Sample) bool { return s.DeviceID == id }) {
+			continue
+		}
 		// A stop has a shorter deadline than one sweep interval. Keep
 		// the original activity stamp through the final guard.
 		go h.stopTracked(id, bundles, fmt.Sprintf("idle: no lease or spyder use for %s", idleStopAfter), false)

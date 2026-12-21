@@ -137,7 +137,7 @@ func (h *Handler) lanTargets(only string) []device.Info {
 	if android == nil {
 		return nil
 	}
-	infos, err := android.List()
+	infos, err := listWiredAndroid(android)
 	if err != nil {
 		slog.Warn("lan: android list failed", "error", err)
 		return nil
@@ -374,4 +374,11 @@ func (h *Handler) handleWiFiReconnect(ctx context.Context, args map[string]any) 
 		out["after"] = after
 	}
 	return toolJSON(out)
+}
+
+func listWiredAndroid(android device.Adapter) ([]device.Info, error) {
+	if a, ok := android.(*device.AndroidAdapter); ok {
+		return a.ListWired()
+	}
+	return android.List()
 }
