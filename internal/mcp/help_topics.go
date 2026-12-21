@@ -99,9 +99,17 @@ emit(pending())
 
 A pending action installs one build, once. A standing order is a rule that
 outlives builds: whenever a listed device becomes usable (connected,
-authorised, booted, unlocked), and every 30 s while it stays usable, spyder
-finds the latest build and installs it if the device is older. Nobody has
-to queue an action per build, and the owner never has to plug in twice.
+authorised, booted, unlocked), and whenever a newer build appears while it
+stays usable, spyder installs it if the device is older. Nobody has to queue
+an action per build, and the owner never has to plug in twice.
+
+Once the device itself has said it holds the newest build, the order stops
+asking it anything (each question wakes a phone's radio). It watches the
+build's files every 30 s, and asks the device again when a new build appears,
+when the device reconnects (a new adb transport, a USB attach, or the phone
+leaving and rejoining the network), when spyder's install record changes, when
+a lease on it ends, and every 3 hours. 'order list' shows verified_at, when
+the device last answered.
 
   spyder order add --bundle-id com.canticode.orthograph --device Fold \
       --glob '/Users/me/.t3/worktrees/orthograph/*/android/app/build/outputs/apk/debug/app-debug*.apk' \
@@ -141,7 +149,8 @@ half old and half new.
 A deferred order is re-checked every 30 s while the device is connected,
 and at once when a lease on it ends. 'order list' shows checked_at per
 device; it advances on every check, so a stale time means something is
-stuck.
+stuck. verified_at is older: it moves only when the device itself answered.
+Every such contact is a 'device contact' line in the daemon log.
 
 Forced upgrades (the owner does not mind the app restarting):
   --when usable --relaunch true   after an install that replaced the app
