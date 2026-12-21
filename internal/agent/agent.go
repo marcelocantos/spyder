@@ -87,6 +87,8 @@ type Consent struct {
 
 // Snapshot is one device's supervision state.
 type Snapshot struct {
+	// Requested means an automation client has asked for this session and has not idled it.
+	Requested     bool      `json:"-"`
 	DeviceID      string    `json:"device_id"`
 	Condition     Condition `json:"condition"`
 	Runner        Runner    `json:"runner"`
@@ -316,6 +318,7 @@ func (m *machine) snapshot(relaunched, reinstalled bool) Snapshot {
 	}
 	return Snapshot{
 		DeviceID:       m.id,
+		Requested:      m.owner != "" && !m.idle,
 		Condition:      m.condition,
 		Runner:         m.runner,
 		RunnerHealthy:  m.healthy,
@@ -732,6 +735,18 @@ func (s *Supervisor) advance(m *machine, obs Observation, relaunch bool) (Snapsh
 	case obs.ConsentPending:
 		return s.notePending(m, obs), nil
 	case obs.ConsentRequired:
+		// A missed prompt cannot be approved. Only renew it for a client
+		// still holding the reservation. Never reset the repair budget or
+		// replace a live prompt, even if several ticks observe it.
+		if relaunch && !obs.ConsentActionable && !obs.ProbeFailed && !m.idle && m.owner != "" && m.attempts < s.max && s.holds(m.id, m.owner) == nil {
+			if s.effects.ResetConsent != nil {
+				s.effects.ResetConsent(m.id)
+			}
+			previous := m.launchFor
+			m.launchFor = m.owner
+			defer func() { m.launchFor = previous }()
+			return s.relaunch(m, obs)
+		}
 		return s.noteConsent(m, obs)
 	case obs.ProbeFailed:
 		m.ready = false

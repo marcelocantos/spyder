@@ -23,7 +23,7 @@ import (
 
 // agentNote is the last human notice posted for one device.
 // phase is "approval" (a person was asked), "cleared" (that ask was
-// withdrawn because the machine took over, and a ready notice is still
+// withdrawn because the machine took over, and a ready event is still
 // owed), or "ready".
 type agentNote struct {
 	phase string
@@ -275,9 +275,15 @@ func (h *Handler) presentAgent(snap agent.Snapshot) agent.Snapshot {
 func approvalKey(id string) string { return "device:" + id + "/approval" }
 func readyKey(id string) string    { return "device:" + id + "/ready" }
 
-// planAgentNotice decides the one notice transition for this snapshot
-// and remembers it. The returned function performs the delivery outside
-// the handler lock.
+func (h *Handler) personalDevice(id string) bool {
+	if h.inventory == nil {
+		return false
+	}
+	e, ok := h.inventory.Lookup(id)
+	return ok && e.Attrs["availability"] == "personal-daily"
+}
+
+// Only a live prompt for a waiting client needs an owner action.
 func (h *Handler) planAgentNotice(snap agent.Snapshot) func() {
 	label := h.agentLabel(snap.DeviceID)
 	blocker := snap.Health.Blocker
@@ -289,7 +295,7 @@ func (h *Handler) planAgentNotice(snap agent.Snapshot) func() {
 	}
 	prev := h.agentNoted[snap.DeviceID]
 	id := snap.DeviceID
-	if agent.HumanBlocker(blocker) && body != "" {
+	if snap.Requested && snap.ConsentPending && blocker == agent.BlockerConsentPending && !h.personalDevice(id) {
 		if prev.phase == "approval" && prev.body == body {
 			return nil
 		}
@@ -297,9 +303,8 @@ func (h *Handler) planAgentNotice(snap agent.Snapshot) func() {
 		return func() { h.deliverApproval(id, label, blocker, body) }
 	}
 	if snap.Ready && (prev.phase == "approval" || prev.phase == "cleared") {
-		readyTitle := label + " automation is ready"
-		h.agentNoted[id] = agentNote{phase: "ready", body: readyTitle}
-		return func() { h.deliverReady(id, readyTitle) }
+		h.agentNoted[id] = agentNote{phase: "ready"}
+		return func() { h.deliverReady(id) }
 	}
 	if prev.phase == "approval" {
 		h.agentNoted[id] = agentNote{phase: "cleared"}
@@ -331,16 +336,8 @@ func (h *Handler) deliverApproval(id, label, blocker, body string) {
 	})
 }
 
-func (h *Handler) deliverReady(id, title string) {
-	sink := h.noticeSink()
-	if sink != nil {
-		if err := sink.Clear(approvalKey(id)); err != nil {
-			slog.Warn("agent notice clear approval", "device", id, "error", err)
-		}
-		if err := sink.Raise(notice.Notice{Key: readyKey(id), Title: title, Severity: notice.SeverityInfo}); err != nil {
-			slog.Warn("agent notice ready", "device", id, "error", err)
-		}
-	}
+func (h *Handler) deliverReady(id string) {
+	h.withdrawApproval(id)
 	h.publishNotification(notify.Event{Event: "agent.ready", DeviceID: id, Data: map[string]string{}})
 }
 
@@ -475,6 +472,8 @@ func (h *Handler) restoreAgentHealth() {
 		return
 	}
 	for id, rec := range file.Devices {
+		// A prompt owned by a previous process cannot still be actionable.
+		h.deliverAgentNotice(id, func() { h.withdrawApproval(id) })
 		if host != nil && rec.Consent != "" {
 			host.RestoreConsent(id, rec.Consent)
 		}

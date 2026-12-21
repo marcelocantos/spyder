@@ -69,7 +69,8 @@ func (h *Handler) wireAgent(t *testing.T, sink notice.Sink, probe func(string) (
 	h.agentSink = sink
 	h.agentHealthPath = filepath.Join(t.TempDir(), "agent-health.json")
 	sup := agent.NewSupervisor(&agent.SupervisorArgs{
-		Probe: probe,
+		OwnerOf: func(string) (string, bool) { return "job", true },
+		Probe:   probe,
 		Effects: agent.Effects{Launch: func(id string) (int, error) {
 			if launch == nil {
 				t.Fatalf("unexpected launch of %s", id)
@@ -98,8 +99,8 @@ func TestAgentNotices_OncePerActionThenReady(t *testing.T) {
 		default:
 			return agent.Observation{Tethered: true, LockKnown: true, Installed: true, RunnerAlive: true, Authorized: true, RunnerPID: 43, Verified: true, VerifiedDetail: "device.apps.state"}, nil
 		}
-	}, nil)
-	if _, err := sup.Tick(labUDID); err != nil {
+	}, func(string) (int, error) { return 0, agent.ErrConsent })
+	if _, err := sup.Ensure(labUDID, "job"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := sup.Tick(labUDID); err != nil {
@@ -119,7 +120,7 @@ func TestAgentNotices_OncePerActionThenReady(t *testing.T) {
 	}
 	h.syncAgentNotices()
 	got = sink.notices()
-	if len(got) != 2 || got[1].Title != "Approval needed on iPad" || !strings.Contains(got[1].Body, "spyder agent retry iPad") {
+	if len(got) != 1 || len(sink.clears) == 0 || sink.clears[len(sink.clears)-1] != approvalKey(labUDID) {
 		t.Fatalf("ended notices: %+v", got)
 	}
 	mode = "ready"
@@ -129,7 +130,7 @@ func TestAgentNotices_OncePerActionThenReady(t *testing.T) {
 	}
 	h.syncAgentNotices()
 	got = sink.notices()
-	if len(got) != 3 || got[2].Title != "iPad automation is ready" || got[2].Severity != notice.SeverityInfo {
+	if len(got) != 1 {
 		t.Fatalf("ready notices: %+v", got)
 	}
 	var attention health.State
@@ -156,7 +157,7 @@ func TestAgentNotices_RepairIsSilentUntilAPersonIsNeeded(t *testing.T) {
 		launches++
 		return 0, errors.New("tunnel closed")
 	})
-	snap, err := sup.Tick(labUDID)
+	snap, err := sup.Ensure(labUDID, "job")
 	h.syncAgentNotices()
 	if err != nil || launches != 1 || snap.Health.Blocker != agent.BlockerTransport || sink.raiseCount() != 0 {
 		t.Fatalf("repair %+v launches=%d raises=%d err=%v", snap.Health, launches, sink.raiseCount(), err)
@@ -181,19 +182,19 @@ func TestAgentNotices_LeaveHumanThenReady(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.syncAgentNotices()
-	if sink.raiseCount() != 1 || sink.notices()[0].Title != "Approval needed on iPad" || !strings.Contains(sink.notices()[0].Body, "Reconnect USB to iPad") {
+	if sink.raiseCount() != 0 {
 		t.Fatalf("disconnect %+v", sink.notices())
 	}
 	mode = "blip"
 	snap, err := sup.NoteTether(labUDID, true)
 	h.syncAgentNotices()
-	if err == nil || snap.Health.Blocker != agent.BlockerProbeFailed || sink.raiseCount() != 1 {
+	if err == nil || snap.Health.Blocker != agent.BlockerProbeFailed || sink.raiseCount() != 0 {
 		t.Fatalf("blip %+v raises=%d err=%v", snap.Health, sink.raiseCount(), err)
 	}
 	mode = "ready"
 	snap, err = sup.Tick(labUDID)
 	h.syncAgentNotices()
-	if err != nil || !snap.Ready || sink.raiseCount() != 2 || sink.titles()[1] != "iPad automation is ready" {
+	if err != nil || !snap.Ready || sink.raiseCount() != 0 {
 		t.Fatalf("ready %+v notices %q err=%v", snap, sink.titles(), err)
 	}
 }
@@ -334,5 +335,48 @@ func TestAgentRetryNeedsNoReservation(t *testing.T) {
 	text, _ := recovery["recovery"].(string)
 	if !strings.Contains(text, "Tap Allow") {
 		t.Fatalf("recovery %q", text)
+	}
+}
+
+func TestOnlyWaitingJobGetsLivePrompt(t *testing.T) {
+	h, _ := newHandlerWithReservations(t, &stubAdapter{}, nil)
+	sink := &recNotice{}
+	unlocked, held, pending := false, true, false
+	launches := 0
+	h.agentSink = sink
+	h.agentHealthPath = filepath.Join(t.TempDir(), "health.json")
+	sup := agent.NewSupervisor(&agent.SupervisorArgs{
+		OwnerOf: func(string) (string, bool) { return "job", held },
+		Probe: func(string) (agent.Observation, error) {
+			return agent.Observation{Tethered: true, Installed: true, LockKnown: true, Locked: !unlocked, ConsentRequired: !pending, ConsentPending: pending}, nil
+		},
+		Effects:    agent.Effects{Launch: func(string) (int, error) { launches++; pending = true; return 0, agent.ErrConsentPending }},
+		OnSnapshot: h.noteAgent,
+	})
+	h.agents = sup
+	if _, err := sup.Ensure(labUDID, "job"); err != nil {
+		t.Fatal(err)
+	}
+	h.syncAgentNotices()
+	if launches != 0 || sink.raiseCount() != 0 {
+		t.Fatal("locked device prompted")
+	}
+	unlocked = true
+	for range 2 {
+		if _, err := sup.Tick(labUDID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.syncAgentNotices()
+	if launches != 1 || sink.raiseCount() != 1 || !strings.Contains(sink.notices()[0].Body, "Tap Allow on iPad") {
+		t.Fatalf("launches=%d notices=%+v", launches, sink.notices())
+	}
+	held = false
+	if _, err := sup.Tick(labUDID); err != nil {
+		t.Fatal(err)
+	}
+	h.syncAgentNotices()
+	if len(sink.clears) == 0 || sink.clears[len(sink.clears)-1] != approvalKey(labUDID) {
+		t.Fatal("stale approval after reservation ended")
 	}
 }

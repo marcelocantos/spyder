@@ -40,12 +40,13 @@ func TestAgentNotice_SavePrecedesRaiseAndTickReturns(t *testing.T) {
 	h.agentSink = &gateNotice{raise: func() {
 		close(entered)
 		body, err := os.ReadFile(path)
-		fileOK <- err == nil && strings.Contains(string(body), "disconnected")
+		fileOK <- err == nil && strings.Contains(string(body), "consent_pending")
 		<-release
 	}}
 	sup := agent.NewSupervisor(&agent.SupervisorArgs{
+		OwnerOf: func(string) (string, bool) { return "job", true },
 		Probe: func(string) (agent.Observation, error) {
-			return agent.Observation{LockKnown: true}, nil
+			return agent.Observation{Tethered: true, LockKnown: true, Installed: true, ConsentPending: true, HostPID: 7}, nil
 		},
 		OnSnapshot: func(snap agent.Snapshot) { h.noteAgent(snap) },
 	})
@@ -54,7 +55,7 @@ func TestAgentNotice_SavePrecedesRaiseAndTickReturns(t *testing.T) {
 	h.mu.Unlock()
 	done := make(chan struct{})
 	go func() {
-		_, _ = sup.Tick(labUDID)
+		_, _ = sup.Ensure(labUDID, "job")
 		close(done)
 	}()
 	select {
@@ -132,6 +133,7 @@ func TestAgentNotice_LateRaiseDoesNotOvertakeClear(t *testing.T) {
 	}
 	mode := "down"
 	sup := agent.NewSupervisor(&agent.SupervisorArgs{
+		OwnerOf: func(string) (string, bool) { return "job", true },
 		Probe: func(string) (agent.Observation, error) {
 			if mode == "ready" {
 				return agent.Observation{
@@ -140,7 +142,7 @@ func TestAgentNotice_LateRaiseDoesNotOvertakeClear(t *testing.T) {
 					Verified: true, VerifiedDetail: "device.apps.state",
 				}, nil
 			}
-			return agent.Observation{LockKnown: true}, nil
+			return agent.Observation{Tethered: true, LockKnown: true, Installed: true, ConsentPending: true, HostPID: 7}, nil
 		},
 		OnSnapshot: func(snap agent.Snapshot) { h.noteAgent(snap) },
 	})
@@ -148,7 +150,7 @@ func TestAgentNotice_LateRaiseDoesNotOvertakeClear(t *testing.T) {
 	h.agents = sup
 	h.mu.Unlock()
 
-	if _, err := sup.Tick(labUDID); err != nil {
+	if _, err := sup.Ensure(labUDID, "job"); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -157,7 +159,7 @@ func TestAgentNotice_LateRaiseDoesNotOvertakeClear(t *testing.T) {
 		t.Fatal("approval raise did not start")
 	}
 	mode = "ready"
-	if _, err := sup.Tick(labUDID); err != nil {
+	if _, err := sup.Ensure(labUDID, "job"); err != nil {
 		t.Fatal(err)
 	}
 	approval := approvalKey(labUDID)

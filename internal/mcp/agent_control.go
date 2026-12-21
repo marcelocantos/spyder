@@ -101,7 +101,7 @@ func (h *Handler) TickAgents() {
 			continue
 		}
 		id := info.UUID
-		if !h.tryAgent(id) {
+		if h.personalDevice(id) || !h.tryAgent(id) {
 			continue
 		}
 		// One pass per device. A slow launch must not delay the rest,

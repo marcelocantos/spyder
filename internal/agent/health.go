@@ -123,6 +123,9 @@ func (s *Supervisor) emit(snap Snapshot) {
 	if s == nil || s.onSnapshot == nil || snap.DeviceID == "" {
 		return
 	}
+	if snap.Requested {
+		snap.Requested = s.holds(snap.DeviceID, snap.Owner) == nil
+	}
 	s.onSnapshot(snap)
 }
 
