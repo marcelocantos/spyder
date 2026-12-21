@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -16,6 +17,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/battery"
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/pending"
+	"github.com/marcelocantos/spyder/internal/selector"
 )
 
 const inUseInventory = `[
@@ -371,4 +373,84 @@ func TestIdleSweepLeavesUnsampledPersonalDeviceAlone(t *testing.T) {
 			t.Fatalf("expected cleanup on return: %v", got)
 		}
 	})
+}
+
+// Keeping Wi-Fi out of the background lists must not take the same
+// phone off them when it is on USB: its battery is still sampled, its
+// buffers still sized, its LAN still probed.
+func TestBackgroundListsStillReadAPhoneOnUSB(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("CALLS", filepath.Join(dir, "calls"))
+	if err := os.WriteFile(filepath.Join(dir, "adb"), []byte(`#!/bin/sh
+echo "$*" >> "$CALLS"
+case "$*" in
+"devices -l")
+  echo "List of devices attached"
+  echo "FOLDSERIAL device usb:1-1 product:yogi model:Pixel_11_Pro_Fold device:yogi transport_id:3"
+  echo "192.0.2.1:5555 device model:Pixel_11_Pro_Fold transport_id:4"
+  ;;
+*"ro.product.model"*) echo "Pixel 11 Pro Fold" ;;
+*"ro.build.version.release"*) echo "17" ;;
+esac
+`), 0755); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := newHandlerWithReservations(t, &stubAdapter{}, device.NewAndroidAdapter())
+	devs, err := h.listMobileDevices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devs) != 1 || devs[0].UUID != "FOLDSERIAL" || devs[0].WirelessADB {
+		t.Fatalf("battery sampling lost the phone on USB: %+v", devs)
+	}
+	if lan := h.lanTargets(""); len(lan) != 1 || lan[0].UUID != "FOLDSERIAL" {
+		t.Fatalf("the LAN probe lost the phone on USB: %+v", lan)
+	}
+	calls, _ := os.ReadFile(os.Getenv("CALLS"))
+	if strings.Contains(string(calls), "192.0.2.1") || strings.Contains(string(calls), "transport_id:4") {
+		t.Fatalf("a wireless row was read: %s", calls)
+	}
+	if !strings.Contains(string(calls), "getprop") {
+		t.Fatalf("the USB phone was not read: %s", calls)
+	}
+}
+
+// A selector never leases the owner's phone, so finding candidates must
+// not read its model and version either: over Wi-Fi each read wakes it,
+// and a queued reserve asks every few seconds.
+func TestSelectorCandidatesDoNotReadThePersonalPhone(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("CALLS", filepath.Join(dir, "calls"))
+	if err := os.WriteFile(filepath.Join(dir, "adb"), []byte(`#!/bin/sh
+echo "$*" >> "$CALLS"
+case "$*" in
+"devices -l")
+  echo "List of devices attached"
+  echo "FOLDSERIAL device usb:1-1 product:yogi model:Fold device:yogi transport_id:3"
+  echo "LABSERIAL device usb:1-2 product:p model:Lab device:p transport_id:4"
+  ;;
+*"ro.product.model"*) echo "Phone" ;;
+*"ro.build.version.release"*) echo "17" ;;
+esac
+`), 0755); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := newHandlerWithReservations(t, &stubAdapter{}, device.NewAndroidAdapter())
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".spyder", "inventory.json"), []byte(inUseInventory), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := h.selectorCandidates(selector.Selector{Platform: "android"})
+	if len(got) != 1 || got[0].Info.UUID != "LABSERIAL" || got[0].Info.OS != "Android 17" {
+		t.Fatalf("a selector should still find the lab phone, and only it: %+v", got)
+	}
+	calls, _ := os.ReadFile(os.Getenv("CALLS"))
+	if strings.Contains(string(calls), "FOLDSERIAL") && strings.Contains(string(calls), "getprop") {
+		for _, line := range strings.Split(string(calls), "\n") {
+			if strings.Contains(line, "FOLDSERIAL") && strings.Contains(line, "getprop") {
+				t.Fatalf("read the owner's phone to throw it away: %s", line)
+			}
+		}
+	}
 }

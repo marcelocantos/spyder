@@ -53,14 +53,21 @@ func NewAndroidAdapter() *AndroidAdapter {
 // is queried for its model and OS version via `getprop`. Unauthorized or
 // offline devices are included but their Model/OS may be empty.
 func (a *AndroidAdapter) List() ([]Info, error) {
-	return a.list(false)
+	return a.list(false, nil)
+}
+
+// ListUnread is List, except that the model and OS of a device unread
+// names are not read from it: they are listed, with what adb already
+// says, for a caller that is going to leave those devices out anyway.
+func (a *AndroidAdapter) ListUnread(unread func(id string) bool) ([]Info, error) {
+	return a.list(false, unread)
 }
 
 // ListWired skips Wi-Fi before identity verification or property reads.
 // Background maintenance has no work for those transports.
-func (a *AndroidAdapter) ListWired() ([]Info, error) { return a.list(true) }
+func (a *AndroidAdapter) ListWired() ([]Info, error) { return a.list(true, nil) }
 
-func (a *AndroidAdapter) list(wiredOnly bool) ([]Info, error) {
+func (a *AndroidAdapter) list(wiredOnly bool, unread func(id string) bool) ([]Info, error) {
 	if _, err := exec.LookPath("adb"); err != nil {
 		return nil, nil // adb not installed → treat as "no Android devices"
 	}
@@ -93,7 +100,7 @@ func (a *AndroidAdapter) list(wiredOnly bool) ([]Info, error) {
 	for _, id := range ids {
 		t := chosen[id]
 		info := Info{UUID: id, Platform: "android", Name: id, Model: t.Model, WirelessADB: t.Wireless()}
-		if t.Online {
+		if t.Online && (unread == nil || !unread(id)) {
 			if m := getprop(t, "ro.product.model"); m != "" {
 				info.Model = m
 			}

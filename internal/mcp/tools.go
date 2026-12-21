@@ -1179,7 +1179,13 @@ func (h *Handler) buildCandidates(platform string) []selector.Candidate {
 		if platform != "all" && !strings.EqualFold(p, platform) {
 			return
 		}
-		ds, err := adapter.List()
+		list := adapter.List
+		if a, ok := adapter.(*device.AndroidAdapter); ok {
+			// Every caller leaves the owner's phone out (selectorCandidates),
+			// and reading its model over Wi-Fi wakes it for nothing.
+			list = func() ([]device.Info, error) { return a.ListUnread(h.isPersonal) }
+		}
+		ds, err := list()
 		if err != nil {
 			return
 		}
