@@ -113,7 +113,12 @@ func TestCoreDeviceInstall_Live(t *testing.T) {
 	if err != nil || len(uses) != 1 || uses[0].Kind != AudioSilent || uses[0].Source != AudioFromSystem {
 		t.Fatal(uses, err)
 	}
-	if err := Mutate(ctx, id, "launch", nil, func(context.Context) (Staged, error) {
+	if err := Mutate(ctx, id, "launch", func(ctx context.Context) error {
+		if ok, why, err := Usable(ctx, "ios", id); err != nil || !ok {
+			return errors.New("lab phone unavailable: " + why)
+		}
+		return nil
+	}, func(context.Context) (Staged, error) {
 		return coreChange(id, "launch", pkg, map[string]string{"TEST": "1"}), nil
 	}); err != nil {
 		t.Fatal(err)

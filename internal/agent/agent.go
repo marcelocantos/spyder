@@ -213,6 +213,7 @@ type machine struct {
 	// launchFor is the reservation holder who asked for this pass.
 	// Tick leaves it empty. It is cleared when the pass returns.
 	launchFor          string
+	newRequest         bool
 	ready              bool
 	consent            *Consent
 	pending            bool
@@ -410,6 +411,8 @@ func (s *Supervisor) ensureInLane(deviceID, owner string) (snap Snapshot, err er
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m := s.machine(deviceID)
+	m.newRequest = m.owner != owner || m.idle
+	defer func() { m.newRequest = false }()
 	m.owner = owner
 	m.idle = false
 	m.launchFor = owner
@@ -738,7 +741,9 @@ func (s *Supervisor) advance(m *machine, obs Observation, relaunch bool) (Snapsh
 		// A missed prompt cannot be approved. Only renew it for a client
 		// still holding the reservation. Never reset the repair budget or
 		// replace a live prompt, even if several ticks observe it.
-		if relaunch && !obs.ConsentActionable && !obs.ProbeFailed && !m.idle && m.owner != "" && m.attempts < s.max && s.holds(m.id, m.owner) == nil {
+		// A missed window is not a new request. Wait for the next
+		// unlock or a new job before trying to present it again.
+		if (m.condition == CondLocked || m.newRequest) && relaunch && !obs.ConsentActionable && !obs.ProbeFailed && !m.idle && m.owner != "" && m.attempts < s.max && s.holds(m.id, m.owner) == nil {
 			if s.effects.ResetConsent != nil {
 				s.effects.ResetConsent(m.id)
 			}

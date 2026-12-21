@@ -181,6 +181,20 @@ the identity check and the request. An unverified attachment leaves the
 order waiting with a reason. When the device stops advertising, the order
 returns to `not connected`. The power policy and idle halt still need USB.
 
+### Paired iPads and iPhones over Wi-Fi
+
+For standing orders and pending actions Spyder watches remote-pairing
+Bonjour arrivals and checks the Mac’s CoreDevice list every 15 seconds
+while waiting. A network device must be paired, available and match the
+hardware UDID. An open tunnel is optional. The normal lock, reservation
+and audio checks still apply. CoreDevice handles the network install and
+launch. Interactive deploys and wired installs continue to use go-ios.
+
+Only an active automation client holding the reservation can prompt the
+owner to tap Allow. A missed prompt is retried when the lab device is
+unlocked, within the existing attempt cap. Personal devices are excluded
+from these notices.
+
 ### Desktop targets (🎯T85)
 
 Spyder starts and monitors games on any medium — device, sim/emu, or the

@@ -294,6 +294,11 @@ test-installed-version: bin/spyder
 	go test -v -count=1 -timeout 6m -run '^TestInstalledVersion_Live$$' ./internal/daemon -args -spyder-live-installed
 
 # Run in the lab pool. See TestIOSInstallBeforeLaunch_Live for fixture details.
+.PHONY: test-ios-core-install
+test-ios-core-install:
+	@test -n "$$SPYDER_TEST_IOS_FIXTURE" || (echo "Set SPYDER_TEST_IOS_FIXTURE to the signed fixture directory"; exit 1)
+	SPYDER_LIVE_CORE_FIXTURE="$$SPYDER_TEST_IOS_FIXTURE" go test -v -count=1 -timeout 2m ./internal/device -run '^TestCoreDeviceInstall_Live$$'
+
 .PHONY: test-ios-install-before-launch
 test-ios-install-before-launch: bin/spyder
 	@test -n "$$SPYDER_TEST_IOS_FIXTURE" || (echo 'Set SPYDER_TEST_IOS_FIXTURE to the directory holding signed 1.app, 2.app and 3.app'; exit 1)
