@@ -52,7 +52,10 @@ func (w *reachWatch) observe(inv *inventory.Store, advertised, usable map[string
 		if advertised[id] {
 			s.advertised = now
 		}
-		gone := !advertised[id] && !reconnects.suspended(id) && now.Sub(s.advertised) >= flapWindow
+		// Gone whether or not its reconnect is suspended (🎯T342):
+		// discovery reports a suspended device as it does any other, and
+		// a phone that has left the network is not a fault.
+		gone := !advertised[id] && now.Sub(s.advertised) >= flapWindow
 		// A suspended device's brief attachment is not a recovery:
 		// clearing on it would post the notice again each retry.
 		switch {
@@ -64,7 +67,7 @@ func (w *reachWatch) observe(inv *inventory.Store, advertised, usable map[string
 				_ = w.sink.Clear(unreachableKey(id))
 			}
 			s.raised, s.known = false, true
-		case !advertised[id] && !reconnects.suspended(id):
+		case !advertised[id]:
 			// A missed discovery round decides nothing.
 		case s.since.IsZero():
 			s.since = now

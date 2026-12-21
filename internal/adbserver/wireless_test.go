@@ -305,6 +305,53 @@ func TestReachNoticeForAPersonalDevice(t *testing.T) {
 	}
 }
 
+// A personal device whose reconnect is suspended, and which then leaves the
+// network, is not a fault either (🎯T342): its notice goes once it has been
+// gone for the flap window, and none is raised while it stays gone. Without
+// suspension the same absence already cleared it; suspension only governs
+// what a brief attachment means.
+func TestReachNoticeForASuspendedDeviceThatLeaves(t *testing.T) {
+	write := wirelessFixture(t)
+	write("inventory.json", `[{"alias":"Fold","platform":"android","android_serial":"PHONE","tags":["personal"]}]`)
+	inv, sink := inventory.New(), &recordingSink{}
+	w := newReachWatch(sink)
+	here := map[string]bool{"PHONE": true}
+	nobody := map[string]bool{}
+	t0 := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	rounds := func(from, to time.Duration, advertised, usable map[string]bool) {
+		for d := from; d < to; d += 5 * time.Second {
+			w.observe(inv, advertised, usable, t0.Add(d))
+		}
+	}
+	for range personalSuspendAt + 1 {
+		reconnects.connected("PHONE", at1, true, t0)
+	}
+	if !reconnects.suspended("PHONE") {
+		t.Fatal("setup: the reconnect is not suspended")
+	}
+	// Advertised and unusable while suspended: one notice.
+	rounds(0, 15*time.Minute, here, nobody)
+	if len(sink.raised) != 1 {
+		t.Fatalf("want one notice while it stays here and unusable, got %+v", sink.raised)
+	}
+	// It leaves while still suspended: the notice goes, and stays gone.
+	sink.cleared = nil
+	rounds(15*time.Minute, 2*time.Hour, nobody, nobody)
+	if !reconnects.suspended("PHONE") {
+		t.Fatal("setup: the reconnect stopped being suspended")
+	}
+	if len(sink.cleared) != 1 || len(sink.raised) != 1 {
+		t.Fatalf("gone while suspended: cleared %v, raised %d", sink.cleared, len(sink.raised))
+	}
+	// A watcher that starts while it is away and suspended raises nothing.
+	sink = &recordingSink{}
+	w = newReachWatch(sink)
+	rounds(2*time.Hour, 4*time.Hour, nobody, nobody)
+	if len(sink.raised) != 0 {
+		t.Fatalf("raised for a suspended device that is not here: %+v", sink.raised)
+	}
+}
+
 // The server has selected a transport but not yet accepted the reverse.
 // Recycle the id during this window. There must be no second connection,
 // and the server may see no write at all if the new proof fails.
