@@ -40,6 +40,10 @@ var networkIOS struct {
 	last  time.Time
 	ids   map[string]bool
 	err   error
+	// present is who the last successful census saw; generation counts,
+	// per phone, the times such a census found it gone (IOSNetworkLink).
+	present    map[string]bool
+	generation map[string]int
 }
 
 func IOSNetworkAvailable(ctx context.Context, id string, refresh bool) (bool, error) {
@@ -63,6 +67,15 @@ func IOSNetworkAvailable(ctx context.Context, id string, refresh bool) (bool, er
 			networkIOS.ids, networkIOS.err = networkDevices(data)
 		}
 		if networkIOS.err == nil {
+			if networkIOS.generation == nil {
+				networkIOS.generation = map[string]int{}
+			}
+			for gone := range networkIOS.present {
+				if !networkIOS.ids[gone] {
+					networkIOS.generation[gone]++
+				}
+			}
+			networkIOS.present = networkIOS.ids
 			// Only a successful census can establish absence. Bonjour replay,
 			// another phone arriving and discovery errors are not wake signals.
 			lockedNetwork.Range(func(key, value any) bool {
@@ -290,4 +303,21 @@ func (p *networkLockProbe) record(now time.Time, reason string, err error) {
 		delay = returnRetry
 	}
 	p.next = now.Add(delay)
+}
+
+// IOSNetworkLink stands in for a phone's attachment while it is only on
+// the network: it names the stretch of presence the census last saw, and
+// changes when the phone leaves and returns. "" when the phone is not
+// there or cannot be asked, and for a manual request. It asks the host's
+// CoreDevice, never the phone.
+func IOSNetworkLink(ctx context.Context, id string) string {
+	if !WirelessAllowed(ctx) || !Unattended(ctx) {
+		return ""
+	}
+	if ok, _ := IOSNetworkAvailable(ctx, id, false); !ok {
+		return ""
+	}
+	networkIOS.Lock()
+	defer networkIOS.Unlock()
+	return fmt.Sprintf("ios:net:%d", networkIOS.generation[id])
 }

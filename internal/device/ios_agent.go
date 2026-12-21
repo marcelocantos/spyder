@@ -525,6 +525,7 @@ func devicectlLockState(ctx context.Context, udid string) ([]byte, error) {
 		return nil, errors.New("devicectl lockState requires a udid")
 	}
 	timeout := int(agentProbeBudget / time.Second)
+	noteContact(ctx, udid, "devicectl", "lockState")
 	cmd := exec.CommandContext(ctx, "xcrun", "devicectl", "device", "info", "lockState",
 		"--device", udid,
 		"--timeout", fmt.Sprintf("%d", timeout),

@@ -700,6 +700,7 @@ func openOrders(handler *spydermcp.Handler) {
 	standingArgs.Absent = adbserver.WirelessBlocker
 	standingArgs.Ready = device.Reachable
 	standingArgs.Connection = device.ConnectionID
+	standingArgs.Link = device.LinkID
 	if orders, err := standing.Open(&standingArgs); err != nil {
 		slog.Error("standing orders unavailable", "error", err)
 	} else {

@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1061,6 +1062,10 @@ func runDevicectlContext(parent context.Context, args ...string) (stdout, stderr
 func runDevicectlFor(parent context.Context, seconds int, args ...string) (stdout, stderr []byte, err error) {
 	ctx, cancel := context.WithTimeout(parent, time.Duration(seconds+2)*time.Second)
 	defer cancel()
+	// The census (list devices) asks the host, not a device.
+	if i := slices.Index(args, "--device"); i >= 0 && i+1 < len(args) {
+		noteContact(parent, args[i+1], "devicectl", strings.Join(args[:i], " "))
+	}
 	full := append([]string{"devicectl", "--timeout",
 		fmt.Sprintf("%d", seconds)}, args...)
 	return runCaptureCtx(ctx, "xcrun", full...)

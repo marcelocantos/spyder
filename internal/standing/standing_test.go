@@ -84,6 +84,8 @@ type world struct {
 	sounding  string // an owner app recording or playing; "" when none
 	reports   []Report
 	probes    map[string]int
+	readies   map[string]int    // how often each device was asked whether it is ready
+	link      map[string]string // the attachment each device is on, "" when unknown
 	// atGate runs inside Install, where the real one holds the device's
 	// gate, before it asks Confirm: what changed while the install waited.
 	atGate func()
@@ -94,8 +96,8 @@ type world struct {
 func newWorld() *world {
 	return &world{
 		usable: map[string]bool{}, connected: map[string]bool{}, installed: map[string]Installed{}, ledger: map[string]Ledger{},
-		probes: map[string]int{},
-		build:  Build{Path: "/b/app-1.apk", BundleID: "com.example.app", VersionCode: "1", BuiltAt: t0, Fingerprint: "fp1"},
+		probes: map[string]int{}, readies: map[string]int{}, link: map[string]string{},
+		build: Build{Path: "/b/app-1.apk", BundleID: "com.example.app", VersionCode: "1", BuiltAt: t0, Fingerprint: "fp1"},
 	}
 }
 
@@ -120,6 +122,7 @@ func (w *world) args(path string) *Args {
 		Ready: func(_ context.Context, _, id string) (bool, string, error) {
 			w.mu.Lock()
 			defer w.mu.Unlock()
+			w.readies[id]++
 			if !w.connected[id] {
 				return false, "", errors.New("gone")
 			}

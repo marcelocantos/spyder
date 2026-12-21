@@ -42,8 +42,13 @@ const (
 	// newer build. A check asks the device what it holds, but never
 	// while a failed install of the same build is held (checkOrder).
 	DefaultInterval = 30 * time.Second
-	maxOrders       = 64
-	maxOutputBytes  = 2000
+	// DefaultVerifyEvery is how long an order that is up to date trusts
+	// what the device last said, when nothing else suggests it changed.
+	// Until then it asks the device nothing: a new build is noticed from
+	// the build's own files, and a reconnect from the device's link.
+	DefaultVerifyEvery = 3 * time.Hour
+	maxOrders          = 64
+	maxOutputBytes     = 2000
 	// waitRetry spaces retries when the device wait itself fails.
 	waitRetry = 5 * time.Second
 	// reportAttempts and reportBackoff bound report delivery.
@@ -134,11 +139,16 @@ type Source struct {
 
 // Status is what the last check of one device found.
 type Status struct {
-	State       string     `json:"state"`
-	Observed    *Installed `json:"observed,omitempty"`
-	Detail      string     `json:"detail,omitempty"`
-	Build       string     `json:"build,omitempty"`
-	CheckedAt   *time.Time `json:"checked_at,omitempty"`
+	State     string     `json:"state"`
+	Observed  *Installed `json:"observed,omitempty"`
+	Detail    string     `json:"detail,omitempty"`
+	Build     string     `json:"build,omitempty"`
+	CheckedAt *time.Time `json:"checked_at,omitempty"`
+	// VerifiedAt is when the device itself last said what it holds. An
+	// order that is up to date checks for a new build every interval but
+	// asks the device only now and then, so this can be hours behind
+	// CheckedAt.
+	VerifiedAt  *time.Time `json:"verified_at,omitempty"`
 	InstalledAt *time.Time `json:"installed_at,omitempty"`
 	Installs    int        `json:"installs,omitempty"`
 	Error       string     `json:"error,omitempty"`
@@ -348,6 +358,15 @@ type Args struct {
 	Install func(ctx context.Context, o Order, d DeviceRef, b Build, confirm Confirm) (string, error)
 	// Report delivers the outcome.
 	Report func(ctx context.Context, r Report) error
+	// Link names the device's current attachment (the USB port, the
+	// Wi-Fi transport, the network route) without asking the device, and
+	// changes whenever the device reconnects. "" means it cannot tell. An
+	// order that is up to date stops asking the device anything while
+	// the link is the one it last verified; without Link it never does.
+	Link func(ctx context.Context, platform, id string) string
+	// VerifyEvery is how long an order trusts what it last learned from
+	// the device while nothing else says it changed (DefaultVerifyEvery).
+	VerifyEvery time.Duration
 	// Interval overrides DefaultInterval (tests).
 	Interval time.Duration
 	// StarveAfter overrides DefaultStarveAfter (tests).
@@ -365,7 +384,26 @@ type Manager struct {
 	inflight map[string]context.CancelFunc
 	// paused counts Pause holds; checks do not start while it is > 0.
 	paused int
+	// settled remembers, by order and device, an "up to date" the device
+	// itself confirmed, so later checks can leave the device alone.
+	settled map[string]settled
 }
+
+// settled is what an order last learned from a device that held the
+// newest build. It is valid while the build, spyder's record of what it
+// installed, the device's attachment and the connection epoch are the
+// same, and for VerifyEvery. Memory only: a restarted daemon asks once.
+type settled struct {
+	Fingerprint string
+	Link        string
+	Ledger      Ledger
+	HasLedger   bool
+	Epoch       int
+	CreatedAt   time.Time
+	At          time.Time
+}
+
+func settledKey(o Order, d DeviceRef) string { return o.ID + "\x00" + d.ID }
 
 type failure struct {
 	Fingerprint string
@@ -401,7 +439,10 @@ func (m *Manager) Pause() (release func(), busy int) {
 
 // Open loads the store.
 func Open(args *Args) (*Manager, error) {
-	m := &Manager{args: *args, records: map[string]record{}, loops: map[string]context.CancelFunc{}, changed: make(chan struct{}), inflight: map[string]context.CancelFunc{}}
+	m := &Manager{args: *args, records: map[string]record{}, loops: map[string]context.CancelFunc{}, changed: make(chan struct{}), inflight: map[string]context.CancelFunc{}, settled: map[string]settled{}}
+	if m.args.VerifyEvery <= 0 {
+		m.args.VerifyEvery = DefaultVerifyEvery
+	}
 	if m.args.Interval <= 0 {
 		m.args.Interval = DefaultInterval
 	}
@@ -610,6 +651,11 @@ func (m *Manager) Remove(id string) (Order, error) {
 		return Order{}, fmt.Errorf("no standing order %q", id)
 	}
 	delete(m.records, id)
+	for key := range m.settled {
+		if strings.HasPrefix(key, id+"\x00") {
+			delete(m.settled, key)
+		}
+	}
 	if err := m.saveLocked(); err != nil {
 		m.records[id] = r
 		m.mu.Unlock()
@@ -686,7 +732,15 @@ func (m *Manager) Run(ctx context.Context) {
 // Recheck makes every device loop check its orders now, instead of at
 // the end of its interval. The daemon calls it when something that can
 // satisfy a deferred order happens: a lease on a device ends.
-func (m *Manager) Recheck() { m.poke() }
+//
+// Whoever held the lease may have changed the app, so every order looks
+// at its device again rather than trusting what it last learned.
+func (m *Manager) Recheck() {
+	m.mu.Lock()
+	clear(m.settled)
+	m.pokeLocked()
+	m.mu.Unlock()
+}
 
 func (m *Manager) poke() {
 	m.mu.Lock()
@@ -748,9 +802,17 @@ func (m *Manager) deviceLoop(ctx context.Context, d DeviceRef) {
 		epoch++
 		slog.Info("standing order: device usable; checking", "device", d.Alias, "epoch", epoch)
 		for ctx.Err() == nil {
-			m.checkDevice(ctx, d, epoch)
-			if !m.pause(ctx, m.args.Interval) {
-				return
+			quiet := m.checkDevice(ctx, d, epoch)
+			for {
+				if !m.pause(ctx, m.args.Interval) {
+					return
+				}
+				// Every order holds the newest build and the device is
+				// where it was: there is nothing to ask it, and no
+				// reason to wake it to find out.
+				if !quiet || !m.stillQuiet(ctx, d, epoch) {
+					break
+				}
 			}
 			ok, _, err := m.args.Ready(ctx, d.Platform, d.ID)
 			if err != nil || !ok {
@@ -804,8 +866,9 @@ func (m *Manager) awaitUsable(ctx context.Context, d DeviceRef) bool {
 	}
 }
 
-// checkDevice evaluates every order that names the device.
-func (m *Manager) checkDevice(ctx context.Context, d DeviceRef, epoch int) {
+// checkDevice evaluates every order that names the device. It returns
+// true when every one of them is up to date and may stay so unasked.
+func (m *Manager) checkDevice(ctx context.Context, d DeviceRef, epoch int) (quiet bool) {
 	m.mu.Lock()
 	var orders []Order
 	for _, r := range m.records {
@@ -815,12 +878,98 @@ func (m *Manager) checkDevice(ctx context.Context, d DeviceRef, epoch int) {
 	}
 	m.mu.Unlock()
 	slices.SortFunc(orders, func(a, b Order) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	quiet = len(orders) > 0
 	for _, o := range orders {
 		if ctx.Err() != nil {
-			return
+			return false
 		}
-		m.checkOrder(ctx, o, d, epoch)
+		if !m.checkOrder(ctx, o, d, epoch) {
+			quiet = false
+		}
 	}
+	return quiet
+}
+
+// stillQuiet says, without asking the device, whether every order that
+// names it still holds the newest build as the device last confirmed it.
+func (m *Manager) stillQuiet(ctx context.Context, d DeviceRef, epoch int) bool {
+	m.mu.Lock()
+	var orders []Order
+	for _, r := range m.records {
+		if slices.ContainsFunc(r.Devices, func(x DeviceRef) bool { return x.ID == d.ID }) {
+			orders = append(orders, r.snapshot())
+		}
+	}
+	m.mu.Unlock()
+	if len(orders) == 0 {
+		return false
+	}
+	for _, o := range orders {
+		build, err := m.args.Resolve(ctx, o)
+		if err != nil || !m.stillSettled(ctx, o, d, epoch, build) {
+			return false
+		}
+		m.markChecked(o.ID, d)
+	}
+	return ctx.Err() == nil
+}
+
+// stillSettled says whether the device's last confirmation of this build
+// still stands. It asks nothing of the device.
+func (m *Manager) stillSettled(ctx context.Context, o Order, d DeviceRef, epoch int, build Build) bool {
+	if m.args.Link == nil || build.Fingerprint == "" {
+		return false
+	}
+	m.mu.Lock()
+	s, ok := m.settled[settledKey(o, d)]
+	r, registered := m.records[o.ID]
+	_, failed := r.Failures[d.ID]
+	m.mu.Unlock()
+	if !ok || !registered || failed || !r.CreatedAt.Equal(s.CreatedAt) || s.Epoch != epoch ||
+		s.Fingerprint != build.Fingerprint || time.Since(s.At) >= m.args.VerifyEvery {
+		return false
+	}
+	if m.args.Busy(d, o.BundleID) != "" {
+		return false
+	}
+	last, has := m.args.Last(d, o.BundleID)
+	if has != s.HasLedger || last != s.Ledger {
+		return false
+	}
+	link := m.args.Link(ctx, d.Platform, d.ID)
+	return link != "" && link == s.Link
+}
+
+// settle records that the device confirmed it holds this build.
+func (m *Manager) settle(ctx context.Context, o Order, d DeviceRef, epoch int, build Build) {
+	if m.args.Link == nil || build.Fingerprint == "" {
+		return
+	}
+	link := m.args.Link(ctx, d.Platform, d.ID)
+	last, has := m.args.Last(d, o.BundleID)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.records[o.ID]
+	if _, failed := r.Failures[d.ID]; !ok || failed || link == "" || ctx.Err() != nil {
+		return
+	}
+	m.settled[settledKey(o, d)] = settled{
+		Fingerprint: build.Fingerprint, Link: link, Ledger: last, HasLedger: has,
+		Epoch: epoch, CreatedAt: r.CreatedAt, At: time.Now(),
+	}
+}
+
+func (m *Manager) unsettle(o Order, d DeviceRef) {
+	m.mu.Lock()
+	delete(m.settled, settledKey(o, d))
+	m.mu.Unlock()
+}
+
+func (m *Manager) isSettled(o Order, d DeviceRef) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.settled[settledKey(o, d)]
+	return ok
 }
 
 // sameVersionBlock is what an order says when the device holds the same
@@ -1027,20 +1176,23 @@ func (m *Manager) assess(ctx context.Context, o Order, d DeviceRef, build Build)
 	return why, nil
 }
 
-func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch int) {
+// checkOrder reports whether the order ended up to date on the device
+// and able to stay so unasked (see checkDevice).
+func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch int) (quiet bool) {
+	defer func() { quiet = m.isSettled(o, d) }()
 	if d.Platform == "android" && !inventory.StableAndroidID(d.ID) {
 		m.setStatus(o.ID, d, Status{State: StateBlocked, Detail: "refused: a wireless adb endpoint is not a stable hardware id"})
-		return
+		return false
 	}
 	// An order acts on the hardware ids it names and nothing else.
 	if !slices.ContainsFunc(o.Devices, func(x DeviceRef) bool { return x.ID == d.ID && x.Platform == d.Platform }) {
 		m.setStatus(o.ID, d, Status{State: StateFailed, Error: "refused: " + d.ID + " is not a device this order names"})
-		return
+		return false
 	}
 	if d.Platform == "ios" && o.When != WhenUsable {
 		// Stored before iOS idle orders were refused at registration.
 		m.setStatus(o.ID, d, Status{State: StateBlocked, Detail: iosIdleRefusal + ". Remove this order and add it again"})
-		return
+		return false
 	}
 	// Everything from here runs under a context that removing the order
 	// cancels, so a removed order cannot go on to install from the copy
@@ -1063,11 +1215,19 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 
 	build, err := m.args.Resolve(ctx, o)
 	if err != nil {
+		m.unsettle(o, d)
 		if ctx.Err() == nil {
 			m.setStatus(o.ID, d, Status{State: StateNoBuild, Detail: err.Error()})
 		}
 		return
 	}
+	if m.stillSettled(ctx, o, d, epoch, build) {
+		// The device held this build when it was last asked and has not
+		// reconnected since. Nothing says that changed, so do not wake it.
+		m.markChecked(o.ID, d)
+		return
+	}
+	m.unsettle(o, d)
 	m.mu.Lock()
 	f, failedBefore := m.records[o.ID].Failures[d.ID]
 	m.mu.Unlock()
@@ -1107,6 +1267,9 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 				m.mu.Unlock()
 			}
 			m.setStatus(o.ID, d, Status{State: skip.State, Detail: skip.Reason, Build: build.Path, Observed: skip.Observed})
+			if skip.State == StateUpToDate && skip.Observed != nil {
+				m.settle(ctx, o, d, epoch, build)
+			}
 			if skip.State == StateDeferred || skip.State == StateBlocked {
 				m.reportStarving(ctx, o, d, build, skip.Reason)
 			}
@@ -1155,7 +1318,7 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 	now := time.Now()
 	rep := Report{Order: o, Device: d, Build: build, Output: truncate(out)}
 	st := Status{Detail: why, Build: build.Path}
-	quiet := false
+	repeat := false
 	if err != nil {
 		st.State, st.Error = StateFailed, truncate(err.Error())
 		rep.State, rep.Error = StateFailed, st.Error
@@ -1166,7 +1329,7 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 			m.mu.Lock()
 			if prev, ok := m.records[o.ID].Failures[d.ID]; ok && prev.Transient && same && prev.Fingerprint == build.Fingerprint {
 				f.Tries = prev.Tries + 1
-				quiet = true // reported the first time; the status says the rest
+				repeat = true // reported the first time; the status says the rest
 			}
 			m.mu.Unlock()
 			f.Transient = true
@@ -1194,9 +1357,10 @@ func (m *Manager) checkOrder(ctx context.Context, o Order, d DeviceRef, epoch in
 		m.mu.Unlock()
 	}
 	m.setStatus(o.ID, d, st)
-	if !quiet {
+	if !repeat {
 		m.deliver(ctx, o.ID, d, rep)
 	}
+	return false
 }
 
 // reportStarving reports, once per run of one state, an order that has
@@ -1300,6 +1464,12 @@ func (m *Manager) setStatus(id string, d DeviceRef, st Status) {
 	st.Installs = old.Installs
 	if st.State == StateInstalled {
 		st.Installs++
+	}
+	// Only an answer from the device moves verified_at.
+	st.VerifiedAt = old.VerifiedAt
+	if st.Observed != nil {
+		verified := time.Now()
+		st.VerifiedAt = &verified
 	}
 	// A failure stays visible until something else happens to the build.
 	if (st.State == StateWaiting || st.State == StateBlocked) && old.State == StateFailed {

@@ -234,6 +234,20 @@ func ConnectionID(parent context.Context, platform, id string) string {
 	return ""
 }
 
+// LinkID names where a device is attached without asking the device, and
+// changes when it reconnects: the adb transport, the USB attachment, or,
+// for a phone only on the network, the stretch of its presence there. ""
+// means it cannot tell, and the caller must then ask the device.
+func LinkID(ctx context.Context, platform, id string) string {
+	if c := ConnectionID(ctx, platform, id); c != "" {
+		return c
+	}
+	if platform == "ios" {
+		return IOSNetworkLink(ctx, id)
+	}
+	return ""
+}
+
 func iosUSBConnection(ctx context.Context, id string) (string, bool) {
 	list, err := goios.AttachmentList(ctx, id, ios.ListDevices)
 	if err != nil {

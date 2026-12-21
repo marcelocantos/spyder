@@ -6,6 +6,7 @@ package device
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -287,5 +288,90 @@ func TestWirelessProbeSchedule(t *testing.T) {
 	p.record(now.Add(time.Minute), "locked", nil)
 	if p.due(now.Add(90 * time.Second)) {
 		t.Fatal("burst did not end")
+	}
+}
+
+// An order that is up to date stops asking a phone anything while its
+// link is unchanged. Over Wi-Fi the link is the phone's presence on the
+// network, which only a successful census can end: a failed one, another
+// phone arriving or a replayed Bonjour record is not a reconnect.
+func TestIOSNetworkLinkChangesOnlyWhenTheDeviceLeavesTheNetwork(t *testing.T) {
+	const id = "A"
+	ctx := AllowWireless(WithUnattended(t.Context()))
+	old := listNetwork
+	defer func() {
+		listNetwork = old
+		networkIOS.Lock()
+		networkIOS.ids, networkIOS.last, networkIOS.until, networkIOS.err = nil, time.Time{}, time.Time{}, nil
+		networkIOS.present, networkIOS.generation = nil, nil
+		networkIOS.Unlock()
+	}()
+	networkIOS.Lock()
+	networkIOS.present, networkIOS.generation = nil, nil
+	networkIOS.Unlock()
+	census := func(fail bool, udids ...string) string {
+		listNetwork = func(context.Context) ([]byte, []byte, error) {
+			if fail {
+				return nil, []byte("CoreDevice is busy"), errors.New("exit status 1")
+			}
+			var devs []string
+			for _, u := range udids {
+				devs = append(devs, `{"properties":{"hardware":{"udid":"`+u+`","reality":"physical"},"connection":{"transportType":"localNetwork","pairingState":"paired"}}}`)
+			}
+			return []byte(`{"result":{"devices":[` + strings.Join(devs, ",") + `]}}`), nil, nil
+		}
+		networkIOS.Lock()
+		networkIOS.until = time.Time{}
+		networkIOS.Unlock()
+		return IOSNetworkLink(ctx, id)
+	}
+	first := census(false, id)
+	if first == "" {
+		t.Fatal("a phone on the network has no link")
+	}
+	if got := census(false, id, "B"); got != first {
+		t.Fatalf("another phone arriving changed the link: %q -> %q", first, got)
+	}
+	if got := census(true); got != "" {
+		t.Fatalf("a failed census gave %q", got)
+	}
+	if got := census(false, id); got != first {
+		t.Fatalf("a failed census counted as a departure: %q -> %q", first, got)
+	}
+	if got := census(false, "B"); got != "" {
+		t.Fatalf("a phone that left has link %q", got)
+	}
+	if got := census(false, id); got == "" || got == first {
+		t.Fatalf("the phone came back on link %q, which was %q before it left", got, first)
+	}
+	if IOSNetworkLink(t.Context(), id) != "" {
+		t.Fatal("a manual request has a wireless link")
+	}
+}
+
+// Every contact spyder makes on its own account is readable from the log,
+// so how often a phone is woken can be counted rather than guessed. What a
+// person asked for is not logged here.
+func TestUnattendedContactsAreLogged(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	if err := os.WriteFile(filepath.Join(dir, "xcrun"), []byte("#!/bin/sh\necho '"+devicectlLockUnlocked+"'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	var buf strings.Builder
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(old)
+	if _, err := devicectlLockState(t.Context(), "PHONE"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "device contact") {
+		t.Fatalf("a manual request was logged as a background contact: %s", buf.String())
+	}
+	if _, err := devicectlLockState(WithUnattended(t.Context()), "PHONE"); err != nil {
+		t.Fatal(err)
+	}
+	if got := buf.String(); strings.Count(got, "device contact") != 1 || !strings.Contains(got, "device=PHONE") || !strings.Contains(got, "via=devicectl") {
+		t.Fatalf("log = %q", got)
 	}
 }

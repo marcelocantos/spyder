@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -360,6 +361,16 @@ func matchesWrite(what string, args []string) bool {
 	return false
 }
 
+// noteContact logs each time spyder, on its own account, reaches a device
+// (a check, a poll, a sample). Every one wakes a radio on a phone that may
+// be on battery, so how often they happen is something to be able to read
+// back from the log. It is not called for what a person asked for.
+func noteContact(ctx context.Context, id, via, what string) {
+	if Unattended(ctx) {
+		slog.Info("device contact", "device", id, "via", via, "what", truncate(what, 60))
+	}
+}
+
 // The unattended read surface is closed. Never pass a caller's arbitrary
 // shell string through the interactive read helper.
 func adbProbe(ctx context.Context, args ...string) ([]byte, []byte, error) {
@@ -387,6 +398,9 @@ func adbProbe(ctx context.Context, args ...string) ([]byte, []byte, error) {
 				}
 			}
 		}
+	}
+	if len(args) >= 3 && args[0] == "-s" {
+		noteContact(ctx, args[1], "adb", strings.Join(args[2:], " "))
 	}
 	c := newAdbCommand(command{ctx: ctx, operation: "probe"}, args)
 	return c.send(c.ticket())
