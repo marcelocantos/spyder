@@ -190,10 +190,18 @@ hardware UDID. An open tunnel is optional. The normal lock, reservation
 and audio checks still apply. CoreDevice handles the network install and
 launch. Interactive deploys and wired installs continue to use go-ios.
 
+A forced look at the CoreDevice list (a Bonjour arrival, or another
+waiting order) runs at most once every 5 seconds, because anything on the
+LAN can advertise. A Bonjour name never chooses a device: the Mac's own
+paired-device list names the hardware UDID. An install over Wi-Fi may run
+for up to 10 minutes; a lost link (connection lost, interrupted,
+disconnected) is retried at 30 seconds, 2 minutes and 5 minutes on the same
+connection, never recorded as installed.
+
 Only an active automation client holding the reservation can prompt the
 owner to tap Allow. A missed prompt is retried when the lab device is
-unlocked, within the existing attempt cap. Personal devices are excluded
-from these notices.
+unlocked, within the existing attempt cap. Personal devices (availability
+`personal-daily`, or tagged `personal`) are excluded from these notices.
 
 ### Desktop targets (🎯T85)
 
