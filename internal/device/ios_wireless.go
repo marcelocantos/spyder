@@ -280,6 +280,7 @@ const (
 
 type networkLockProbe struct {
 	sync.Mutex
+	link             string // an Android phone's adb transport when last probed
 	away             atomic.Bool
 	burstStart, next time.Time
 	reason           string
@@ -295,10 +296,15 @@ func (p *networkLockProbe) due(now time.Time) bool {
 }
 
 func (p *networkLockProbe) record(now time.Time, reason string, err error) {
+	p.recordAfter(now, reason, err, failedRetry)
+}
+
+// recordAfter is record with the wait that follows a failed probe.
+func (p *networkLockProbe) recordAfter(now time.Time, reason string, err error, failed time.Duration) {
 	p.reason, p.err = reason, err
 	delay := lockedRetry
 	if err != nil {
-		delay = failedRetry
+		delay = failed
 	} else if now.Sub(p.burstStart) < returnWindow {
 		delay = returnRetry
 	}

@@ -13,10 +13,12 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danielpaulus/go-ios/ios"
 	"github.com/marcelocantos/spyder/internal/goios"
+	"github.com/marcelocantos/spyder/internal/inventory"
 )
 
 // Usable reports whether a connected device can be driven now: booted
@@ -64,6 +66,53 @@ const androidUsableScript = `echo "boot_completed=$(getprop sys.boot_completed)"
 	`dumpsys lock_settings | grep "CredentialType:"`
 
 func androidUsable(ctx context.Context, id string) (bool, string, error) {
+	if Unattended(ctx) && WirelessAllowed(ctx) && inventory.StableAndroidID(id) {
+		if r := unattendedRoute(ctx, id); r.Wireless {
+			return wirelessAndroidUsable(ctx, id, r.Transport)
+		}
+		androidLocks.Delete(id) // on USB, or not attached: nothing to spare
+	}
+	return probeAndroidUsable(ctx, id)
+}
+
+// wirelessAndroidUsable is androidUsable for a phone reached over Wi-Fi by
+// something that polls (a pending action waiting for an unlock, every few
+// seconds). Each probe is three dumpsys calls and a radio wake-up, so a
+// phone found locked or unreachable is not asked again for two minutes,
+// except at once when it reconnects (its adb transport changes) or when a
+// person asks (a manual request never comes here). The same probe serves
+// every waiter, and a positive answer is never kept.
+func wirelessAndroidUsable(ctx context.Context, id, transport string) (bool, string, error) {
+	v, _ := androidLocks.LoadOrStore(id, &networkLockProbe{})
+	p := v.(*networkLockProbe)
+	p.Lock()
+	defer p.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, "", err
+	}
+	if p.link != transport {
+		if p.link != "" { // not the first time this phone was seen
+			p.away.Store(true)
+		}
+		p.link = transport
+	}
+	if !p.due(time.Now()) {
+		return false, p.reason, p.err
+	}
+	ok, reason, err := probeAndroidUsable(ctx, id)
+	switch {
+	case ok || ctx.Err() != nil:
+		p.next = time.Time{}
+	default:
+		p.recordAfter(time.Now(), reason, err, lockedRetry)
+		if err != nil {
+			slog.Warn("wireless lock probe failed", "device", id, "error", err, "retry", p.next)
+		}
+	}
+	return ok, reason, err
+}
+
+func probeAndroidUsable(ctx context.Context, id string) (bool, string, error) {
 	out, stderr, err := adbProbe(ctx, "-s", id, "shell", androidUsableScript)
 	if err != nil {
 		return false, "", fmt.Errorf("adb: %s", truncate(strings.TrimSpace(string(stderr)+" "+err.Error()), 160))
@@ -260,3 +309,5 @@ func iosUSBConnection(ctx context.Context, id string) (string, bool) {
 	}
 	return "", false
 }
+
+var androidLocks sync.Map // hardware id to *networkLockProbe, for phones reached over Wi-Fi
