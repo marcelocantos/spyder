@@ -97,6 +97,12 @@ type Session struct {
 
 	listener *Listener // the listener that accepted this session; may be nil in tests
 
+	// DialIn is set when the app opened this session on its own through the
+	// dial-in port; Peer names the authenticated sender (tailnet node,
+	// lab device or loopback).
+	DialIn bool
+	Peer   string
+
 	conn   net.Conn
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -675,6 +681,10 @@ type Listener struct {
 	stopOnce          sync.Once
 	stopped           bool
 	lan               bool
+	// dialIn marks a listener that exists only to key sessions an app opened
+	// on its own through the dial-in port (dialin.go). It owns no socket
+	// until a spyder launch for the same key asks for one.
+	dialIn bool
 }
 
 // GetOrCreateListener returns the keyed listener for `key`, creating
@@ -704,6 +714,9 @@ func (m *Manager) AcquireListener(key AppKey, lan bool) (*Listener, bool, error)
 	if l, ok := m.keyed[key]; ok {
 		m.mu.Unlock()
 		l.Touch()
+		if err := l.bindIfDialInOnly(lan); err != nil {
+			return nil, false, err
+		}
 		if l.lan != lan {
 			return nil, false, fmt.Errorf("appchannel: listener %v already uses LAN=%t", key, l.lan)
 		}
@@ -817,6 +830,14 @@ type Connectivity struct {
 func (l *Listener) Connectivity() Connectivity {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.listener == nil {
+		c := Connectivity{ListenAddress: "dial-in", BindFamily: "dial-in", Accepted: l.accepted,
+			HandshakeFailures: l.handshakeFailures, LastRemote: l.lastRemote}
+		if !l.lastAttempt.IsZero() {
+			c.LastAttempt = l.lastAttempt.Format(time.RFC3339Nano)
+		}
+		return c
+	}
 	addr := l.listener.Addr().String()
 	family := "unknown"
 	if tcp, ok := l.listener.Addr().(*net.TCPAddr); ok {
@@ -881,8 +902,13 @@ func (l *Listener) SetCleanup(fn func()) {
 
 func (l *Listener) stop() {
 	l.cancel()
-	_ = l.listener.Close()
-	<-l.done
+	l.mu.Lock()
+	ln := l.listener
+	l.mu.Unlock()
+	if ln != nil {
+		_ = ln.Close()
+		<-l.done
+	}
 	l.mu.Lock()
 	cleanup := l.cleanup
 	l.stopped = true
@@ -970,34 +996,7 @@ func (l *Listener) handleConn(ctx context.Context, conn net.Conn) {
 		return
 	}
 
-	l.mu.Lock()
-	l.sessions = append(l.sessions, s)
-	l.lastTouched = time.Now()
-	l.mu.Unlock()
-	l.mgr.mu.Lock()
-	l.mgr.sessions[id] = s
-	l.mgr.mu.Unlock()
-	l.mgr.sessionEvent("connected", s)
-
-	s.readLoop(sCtx)
-
-	// Session ended; reap from manager and from this listener's
-	// session list. Bump lastTouched so the idle reaper starts the
-	// TTL clock from the disconnect.
-	l.mgr.mu.Lock()
-	delete(l.mgr.sessions, id)
-	l.mgr.noteEndedLocked(id, l.Key)
-	l.mgr.mu.Unlock()
-	l.mu.Lock()
-	for i, ls := range l.sessions {
-		if ls == s {
-			l.sessions = append(l.sessions[:i], l.sessions[i+1:]...)
-			break
-		}
-	}
-	l.lastTouched = time.Now()
-	l.mu.Unlock()
-	l.mgr.sessionEvent("disconnected", s)
+	l.serve(sCtx, s)
 }
 
 // noteEndedLocked records that session id (accepted under key) has

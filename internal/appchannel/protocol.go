@@ -306,6 +306,11 @@ type Hello struct {
 	// exposes without prior knowledge. Bare strings and {name, example}
 	// maps both decode cleanly (see SliceDescriptor).
 	Slices []SliceDescriptor `msgpack:"slices,omitempty"`
+	// BundleID and Device identify an app that dialled in on its own
+	// (dialin.go). A spyder-launched app is already keyed by its launch, so
+	// both are optional there.
+	BundleID string            `msgpack:"bundle_id,omitempty"`
+	Device   map[string]string `msgpack:"device,omitempty"`
 }
 
 // HelloAck is spyder's response.

@@ -151,6 +151,11 @@ func Run(ctx context.Context, cfg Config) error {
 	slog.Info("daemon: starting",
 		"addr", cfg.Addr, "version", cfg.Version)
 	httpHandler, resvStore, mcpHandler, logCapMgr, appChanMgr := Build(cfg)
+	// Development builds that baked in this machine's address open the
+	// same app channel unprompted (dialin.go).
+	if mcpHandler != nil && appChanMgr != nil {
+		startDialIn(ctx, cfg.Guest, mcpHandler, appChanMgr)
+	}
 	// Independent event waits and callbacks must finish before Run returns.
 	if mcpHandler != nil {
 		notificationsDone := make(chan struct{})

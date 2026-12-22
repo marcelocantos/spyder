@@ -62,6 +62,7 @@ Commands:
   run           Run a command under an auto-acquired device reservation
   doctor        Diagnose iOS device-stack state (--fix to restart usbmuxd via the bundled helper)
   status        Print the daemon's live health model (--json for raw JSON)
+  dial-in-address  Print host:port a dev build bakes in to dial this Mac's spyder over the tailnet
   secret        Studio secrets (status|import|mint|missing) — keychain principal; no daemon
   fastlane      Exec fastlane with studio secrets injected into the child only
   ship-audit    List recent ship audit / unfilled reflection stubs
@@ -180,6 +181,8 @@ func main() {
 		fmt.Printf("spyder %s\n", version)
 	case "doctor":
 		runDoctor(os.Args[2:])
+	case "dial-in-address":
+		runDialInAddress()
 	case "status":
 		runStatus(os.Args[2:])
 	case "secret":

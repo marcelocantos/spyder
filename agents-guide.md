@@ -990,6 +990,39 @@ more leverage.
   app-registered). Agents discover the catalogue via `app_methods` and invoke
   game-private methods with `app_call`.
 
+### Dial-in: apps that connect on their own
+
+A development build can open the same channel without spyder launching it.
+The build bakes in spyder's standing address (`spyder dial-in-address` prints
+it: this Mac's MagicDNS name and port 3033; ge's `make ge/android` does this
+for every game). The app dials it on every start and redials whenever it
+drops. Nothing above the connection changes: same frames, same `hello`, same
+methods. The session is filed under the same (device, bundle_id) key a launch
+uses, so `app_channel_list`, `ensure_session`, `app_exec` and every `app_*`
+tool address it by `device` + `bundle_id` exactly as for a launched app.
+`app_channel_list` shows `transport: "dial-in"` and the authenticated `peer`.
+
+- **Where it listens.** The supervised daemon binds this machine's tailnet
+  addresses on port 3033 (retrying each minute until Tailscale is up), never
+  a LAN or public interface. `SPYDER_DIAL_IN=host:port[,host:port]` replaces
+  the binding (a guest/tree build binds only when it is set);
+  `SPYDER_DIAL_IN=off` disables it.
+- **Who may connect.** Checked on the remote address before a byte is read:
+  loopback; a tailnet address whose node belongs to the same Tailscale user
+  as this Mac (`tailscale whois`; shared-in and tagged nodes are refused);
+  the Wi-Fi address of an Android device attached to this Mac by USB; an IP
+  in `SPYDER_DIAL_IN_ALLOW` (lab devices that are not tailnet nodes).
+- **Which device.** The hello carries `bundle_id` (required) and
+  `device: {model, manufacturer}`. The session is keyed to the USB-attached
+  lab device it was admitted as, else to the one attached Android device of
+  that model, else to the peer label (`tailnet:<node>`). Device-level tools
+  (adb screenshots, logcat, OS input) need the device attached as well;
+  everything over the app channel works from anywhere on the tailnet.
+- **Launch and dial-in together.** A spyder launch still injects
+  `SPYDER_APP_CHANNEL`; the app serves that first and falls back to dial-in
+  when it ends. A launch for an app that already dialled in gets a port on
+  the same keyed listener.
+
 ### Worked example
 
 The one-verb path (🎯T118) — `ensure_session` deploys if needed, launches,

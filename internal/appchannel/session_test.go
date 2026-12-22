@@ -30,17 +30,18 @@ type fakeApp struct {
 
 func newFakeApp(t *testing.T, addr string, methods []string) *fakeApp {
 	t.Helper()
+	return newFakeAppHello(t, addr, Hello{AppName: "fake", AppVersion: "test", Methods: MethodDescriptors(methods...)})
+}
+
+func newFakeAppHello(t *testing.T, addr string, hello Hello) *fakeApp {
+	t.Helper()
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
-	app := &fakeApp{t: t, addr: addr, conn: conn, methods: methods, handlers: map[string]func([]byte) (any, error){}}
+	app := &fakeApp{t: t, addr: addr, conn: conn, methods: MethodNames(hello.Methods), handlers: map[string]func([]byte) (any, error){}}
 	// Send hello.
-	helloParams, _ := PackParams(Hello{
-		AppName:    "fake",
-		AppVersion: "test",
-		Methods:    MethodDescriptors(methods...),
-	})
+	helloParams, _ := PackParams(hello)
 	if err := WriteFrame(conn, &Envelope{ID: 1, Method: MethodHello, Params: helloParams}); err != nil {
 		t.Fatalf("write hello: %v", err)
 	}

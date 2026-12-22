@@ -123,6 +123,11 @@ type sessionInfo struct {
 	AppName    string   `json:"app_name,omitempty"`
 	AppVersion string   `json:"app_version,omitempty"`
 	Methods    []string `json:"methods,omitempty"`
+	// Transport is "launch" (spyder started the app with SPYDER_APP_CHANNEL)
+	// or "dial-in" (the app connected on its own); Peer names a dial-in's
+	// authenticated sender.
+	Transport string `json:"transport"`
+	Peer      string `json:"peer,omitempty"`
 }
 
 func listenerInfoFrom(l *appchannel.Listener) listenerInfo {
@@ -151,6 +156,10 @@ func sessionInfoFrom(s *appchannel.Session) sessionInfo {
 		Port:      s.Port,
 		Owner:     s.Owner,
 		StartedAt: s.StartedAt.Format(time.RFC3339),
+		Transport: "launch",
+	}
+	if s.DialIn {
+		info.Transport, info.Peer = "dial-in", s.Peer
 	}
 	if h := s.HelloInfo(); h != nil {
 		info.AppName = h.AppName
