@@ -48,7 +48,13 @@ type chunkParams struct {
 	Length int64  `msgpack:"length"`
 }
 
-func (d *devBuilds) handle(_ context.Context, s *appchannel.Session, method string, params msgpack.RawMessage) (any, error) {
+// handle runs only for dial-in sessions: appchannel services app requests on
+// no other kind (Session.servesAppRequests), so a launch listener, LAN or
+// 0.0.0.0, never serves a build.
+func (d *devBuilds) handle(ctx context.Context, s *appchannel.Session, method string, params msgpack.RawMessage) (any, error) {
+	if !s.DialIn {
+		return nil, &appchannel.RPCError{Code: appchannel.ErrCodeMethodNotFound, Message: "dev builds go only to dial-in sessions"}
+	}
 	pkg := s.BundleID()
 	switch method {
 	case appchannel.MethodBuildOffer:
@@ -63,6 +69,9 @@ func (d *devBuilds) handle(_ context.Context, s *appchannel.Session, method stri
 		var p chunkParams
 		if err := appchannel.UnpackParams(params, &p); err != nil {
 			return nil, &appchannel.RPCError{Code: appchannel.ErrCodeInvalidParams, Message: err.Error()}
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		data, err := d.store.ReadChunk(pkg, p.SHA256, p.Offset, p.Length)
 		if err != nil {
@@ -112,17 +121,30 @@ func (d *devBuilds) watch(ctx context.Context) {
 			}
 		}
 		d.mu.Unlock()
+		// Each push has its own goroutine: a follower that stops reading
+		// holds up only itself, for at most the channel's write timeout.
+		// The round ends before the next, so pushes never pile up.
+		var wg sync.WaitGroup
 		for _, s := range due {
-			o, err := d.offer(s.BundleID())
-			if err != nil {
-				slog.Warn("dev build: publication unreadable", "bundle_id", s.BundleID(), "error", err)
-				continue
-			}
-			if err := s.Notify(appchannel.PushBuildOffered, o); err != nil {
-				slog.Info("dev build: offer push failed", "session_id", s.ID, "error", err)
-				continue
-			}
-			slog.Info("dev build: offered", "session_id", s.ID, "bundle_id", s.BundleID(), "offer", o)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				d.push(s)
+			}()
 		}
+		wg.Wait()
 	}
+}
+
+func (d *devBuilds) push(s *appchannel.Session) {
+	o, err := d.offer(s.BundleID())
+	if err != nil {
+		slog.Warn("dev build: publication unreadable", "bundle_id", s.BundleID(), "error", err)
+		return
+	}
+	if err := s.Notify(appchannel.PushBuildOffered, o); err != nil {
+		slog.Info("dev build: offer push failed", "session_id", s.ID, "error", err)
+		return
+	}
+	slog.Info("dev build: offered", "session_id", s.ID, "bundle_id", s.BundleID(), "offer", o)
 }

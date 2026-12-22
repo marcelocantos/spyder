@@ -282,6 +282,7 @@ func (d *DialIn) handle(conn net.Conn) {
 		onProgress:    d.mgr.progressHook(),
 		onRequest:     d.mgr.requestHook(),
 		requestSlots:  make(chan struct{}, maxAppRequests),
+		globalSlots:   d.mgr.appSlots,
 		DialIn:        true,
 		Peer:          deviceID,
 	}

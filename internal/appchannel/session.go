@@ -156,9 +156,11 @@ type Session struct {
 	onProgress func()
 
 	// onRequest services app → spyder requests (app_requests.go), copied
-	// from Manager at accept time; requestSlots bounds how many run at once.
+	// from Manager at accept time; requestSlots bounds how many this session
+	// has in flight, globalSlots how many run across all sessions.
 	onRequest    RequestHandler
 	requestSlots chan struct{}
+	globalSlots  chan struct{}
 
 	// State captures: per-session table of background pollers that
 	// sample state_query{slice} on a fixed interval. Each captureID
@@ -665,8 +667,10 @@ type Manager struct {
 	// onProgress is copied onto each accepted Session (🎯T103.1).
 	onProgress func()
 
-	// onRequest is copied onto each accepted Session (🎯T345).
+	// onRequest is copied onto each accepted Session (🎯T345); appSlots is
+	// shared by them all (maxAppRequestsTotal).
 	onRequest RequestHandler
+	appSlots  chan struct{}
 }
 
 // NewManager returns a Manager with the GC sweeper running.
@@ -675,6 +679,7 @@ func NewManager() *Manager {
 		sessions: map[string]*Session{},
 		keyed:    map[AppKey]*Listener{},
 		ended:    map[string]AppKey{},
+		appSlots: make(chan struct{}, maxAppRequestsTotal),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m.closeFn = cancel
@@ -1067,8 +1072,9 @@ func (l *Listener) handleConn(ctx context.Context, conn net.Conn) {
 		pending:       map[uint64]*pending{},
 		stateCaptures: map[string]*StateCapture{},
 		onProgress:    l.mgr.progressHook(),
-		onRequest:     l.mgr.requestHook(),
-		requestSlots:  make(chan struct{}, maxAppRequests),
+		// No onRequest: a launch session never services app requests
+		// (servesAppRequests); its refusals still go through the slots.
+		requestSlots: make(chan struct{}, maxAppRequests),
 	}
 
 	if err := s.handshake(); err != nil {

@@ -108,3 +108,40 @@ func TestReadChunkRefusesBytesThatDoNotMatchThePublication(t *testing.T) {
 		t.Fatal("served a file whose size differs from the publication")
 	}
 }
+
+// Publish refuses what it can see is wrong before it copies a byte or
+// creates the package's directory.
+func TestPublishValidatesBeforeCopying(t *testing.T) {
+	s := Store{Root: t.TempDir()}
+	apk := filepath.Join(t.TempDir(), "a.apk")
+	if err := os.WriteFile(apk, []byte("apk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, try := range map[string]func() error{
+		"version 0": func() error {
+			_, err := s.Publish(apk, Identity{Package: "com.a.b", Version: 0}, false, time.Now())
+			return err
+		},
+		"bad package": func() error {
+			_, err := s.Publish(apk, Identity{Package: "../x", Version: 1}, false, time.Now())
+			return err
+		},
+		"directory": func() error {
+			_, err := s.Publish(t.TempDir(), Identity{Package: "com.a.b", Version: 1}, false, time.Now())
+			return err
+		},
+		"empty file": func() error {
+			empty := filepath.Join(t.TempDir(), "e.apk")
+			_ = os.WriteFile(empty, nil, 0o600)
+			_, err := s.Publish(empty, Identity{Package: "com.a.b", Version: 1}, false, time.Now())
+			return err
+		},
+	} {
+		if try() == nil {
+			t.Errorf("%s: published", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(s.Root, "com.a.b")); !os.IsNotExist(err) {
+		t.Fatalf("a refused publish left %v", err)
+	}
+}

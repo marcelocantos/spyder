@@ -1045,8 +1045,13 @@ current publication is refused unless `-force`.
 Over the existing app channel (no new port or protocol), the app asks
 `build_offer` (spyder → its own package's publication, or nil), hears
 `build_offered` pushes when it changes, and pulls `build_chunk {sha256,
-offset, length}` (at most 4 MiB a call; a superseded hash is refused) into
-a cache file it resumes after any interruption. Spyder serves only the
+offset, length}` (at most 1 MiB a call; a superseded hash is refused) into
+a cache file it resumes after any interruption. Only dial-in sessions are
+served: spyder answers app requests on no launched session (a launch
+listener may be a LAN or 0.0.0.0 port with no peer authorization), and the
+app sends them only to its baked `SPYDER_DIAL`. A session may have two
+requests in flight (more closes it) and eight run across all sessions.
+Spyder serves only the
 current publication of the session's own package and decides nothing else:
 the app checks the hash of the bytes it installs, its own package name,
 the offered versionCode (above the running one) and the signer, then

@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -36,8 +37,9 @@ import (
 const MaxSize = 512 << 20
 
 // MaxChunk bounds one build_chunk reply, well under the channel's 16 MiB
-// frame limit.
-const MaxChunk = 4 << 20
+// frame limit. With the channel's bound on handlers running at once
+// (appchannel.maxAppRequestsTotal) it bounds what serving builds may hold.
+const MaxChunk = 1 << 20
 
 // Build is one publication. It is the offer an app sees.
 type Build struct {
@@ -156,8 +158,15 @@ func (s Store) ReadChunk(pkg, sha string, offset, n int64) ([]byte, error) {
 		return nil, errors.New("published file does not match its publication")
 	}
 	buf := make([]byte, n)
-	if _, err := f.ReadAt(buf, offset); err != nil && !errors.Is(err, io.EOF) {
-		return nil, err
+	// ReadAt returns io.EOF with a full read that ends at the file's end, and
+	// a shorter count with any error: the file shrank or failed. Serve only
+	// bytes actually read, never the buffer's zero padding.
+	got, err := f.ReadAt(buf, offset)
+	if int64(got) != n {
+		if err == nil {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, fmt.Errorf("published file short at %d: %w", offset+int64(got), err)
 	}
 	return buf, nil
 }
@@ -171,23 +180,40 @@ type Identity struct {
 // Publish copies apk into the store as pkg's current build. A version not
 // above the current one is refused unless force is set: an app ignores an
 // older build, so publishing one is almost always a mistake (the lab uses it
-// to prove that refusal).
+// to prove that refusal). Everything that can be checked before the copy is,
+// and concurrent publishers of one package take turns (an flock on the
+// package directory), so the version check and the switch are one step.
 func (s Store) Publish(apk string, id Identity, force bool, now time.Time) (Build, error) {
 	if !ValidPackage(id.Package) {
 		return Build{}, fmt.Errorf("invalid package %q", id.Package)
 	}
-	if prev, err := s.Current(id.Package); err == nil && id.Version <= prev.Version && !force {
-		return Build{}, fmt.Errorf("version %d is not above the published %d (stamp a newer versionCode, or -force)",
-			id.Version, prev.Version)
+	if id.Version < 1 || id.Version > 1<<62 {
+		return Build{}, fmt.Errorf("invalid version %d", id.Version)
 	}
 	src, err := os.Open(apk)
 	if err != nil {
 		return Build{}, err
 	}
 	defer src.Close()
+	fi, err := src.Stat()
+	if err != nil {
+		return Build{}, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() < 1 || fi.Size() > MaxSize {
+		return Build{}, fmt.Errorf("%s: not a regular file of 1..%d bytes", apk, int64(MaxSize))
+	}
 	dir := s.dir(id.Package)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return Build{}, err
+	}
+	unlock, err := lockDir(dir)
+	if err != nil {
+		return Build{}, err
+	}
+	defer unlock()
+	if prev, err := s.Current(id.Package); err == nil && id.Version <= prev.Version && !force {
+		return Build{}, fmt.Errorf("version %d is not above the published %d (stamp a newer versionCode, or -force)",
+			id.Version, prev.Version)
 	}
 	tmp, err := os.CreateTemp(dir, ".incoming-*")
 	if err != nil {
@@ -210,6 +236,9 @@ func (s Store) Publish(apk string, id Identity, force bool, now time.Time) (Buil
 	if err := b.valid(); err != nil {
 		return Build{}, err
 	}
+	if size != fi.Size() {
+		return Build{}, fmt.Errorf("%s changed while it was copied (%d bytes, then %d)", apk, fi.Size(), size)
+	}
 	if err := os.Rename(tmp.Name(), filepath.Join(dir, b.SHA256+".apk")); err != nil {
 		return Build{}, err
 	}
@@ -225,6 +254,22 @@ func (s Store) Publish(apk string, id Identity, force bool, now time.Time) (Buil
 		}
 	}
 	return b, nil
+}
+
+// lockDir takes an exclusive flock on dir/.publish.lock until unlock.
+func lockDir(dir string) (unlock func(), err error) {
+	f, err := os.OpenFile(filepath.Join(dir, ".publish.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		f.Close()
+	}, nil
 }
 
 func writeAtomic(path string, data []byte) error {
