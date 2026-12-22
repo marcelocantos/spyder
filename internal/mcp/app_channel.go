@@ -186,6 +186,7 @@ func sessionInfoFrom(s *appchannel.Session) sessionInfo {
 // from firing.
 func (h *Handler) requireSession(args map[string]any) (*appchannel.Session, *mcpgo.CallToolResult) {
 	s, res := h.resolveSession(args)
+	h.muteTakenDialIn(s)
 	// A call over the app channel is someone using the device the app
 	// runs on (🎯T308); the app's own pushes are not.
 	if s != nil && s.Listener() != nil {

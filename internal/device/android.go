@@ -395,9 +395,7 @@ func (a *AndroidAdapter) StageLaunch(ctx context.Context, id, bundleID string, e
 			"-c", "android.intent.category.LAUNCHER",
 			"-n", comp,
 		}
-		for k, v := range env {
-			args = append(args, "--es", k, v)
-		}
+		args = append(args, launchExtras(env)...)
 	}
 	return Staged{commit: func(ctx context.Context) error {
 		out, stderr, err := mutatingAdb(ctx, "launch", args...)
@@ -417,6 +415,34 @@ func (a *AndroidAdapter) StageLaunch(ctx context.Context, id, bundleID string, e
 		}
 		return nil
 	}}, nil
+}
+
+// LaunchIDExtra names the extra that stamps one launch. A development build
+// serves an extra's launch once: Android relaunches a task whose process
+// died with its original intent, and the same stamp coming back tells the
+// app that run is over (its SPYDER_APP_CHANNEL points at a listener that is
+// gone). Fresh for every `am start`.
+const LaunchIDExtra = "SPYDER_LAUNCH_ID"
+
+// launchExtras is the `am start` extras for env: each variable as a string
+// extra, plus the launch's stamp. A caller's own LaunchIDExtra is dropped.
+func launchExtras(env map[string]string) []string {
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		if k != LaunchIDExtra {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	var args []string
+	for _, k := range keys {
+		args = append(args, "--es", k, env[k])
+	}
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err == nil {
+		args = append(args, "--es", LaunchIDExtra, hex.EncodeToString(id[:]))
+	}
+	return args
 }
 
 // androidLauncherComponent returns "package/activity" for the package's

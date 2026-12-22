@@ -6,6 +6,7 @@ package appchannel
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -464,5 +465,52 @@ func TestDialInConcurrentReconcile(t *testing.T) {
 	}
 	if got := d.Addrs(); len(got) != 1 {
 		t.Fatalf("bound %v", got)
+	}
+}
+
+// Whoever finds a dial-in session on its listener finds it in the manager's
+// table too: the manager notes it before the listener lists it, so a tool
+// call, stopIfIdle or a DialInWatch never sees a session that is not yet
+// live in the manager.
+func TestDialInSessionIsNotedBeforeItsListenerListsIt(t *testing.T) {
+	m, _, addr := startDialInForTest(t, asPeer("tailnet:phone.example.ts.net"))
+	for i := 0; i < 40; i++ {
+		bundle := fmt.Sprintf("com.example.game%d", i)
+		key := AppKey{DeviceID: "tailnet:phone.example.ts.net", BundleID: bundle}
+		stop := make(chan struct{})
+		bad := make(chan string, 1)
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if l, ok := m.LookupKeyed(key); ok {
+					for _, s := range l.Sessions() {
+						if _, ok := m.GetSession(s.ID); !ok {
+							select {
+							case bad <- s.ID:
+							default:
+							}
+							return
+						}
+					}
+				}
+			}
+		}()
+		app := newFakeAppHello(t, addr, Hello{AppName: "game", AppVersion: "1", BundleID: bundle})
+		waitKeyedSession(t, m, key)
+		close(stop)
+		wg.Wait()
+		app.close()
+		select {
+		case id := <-bad:
+			t.Fatalf("session %s was on its listener before the manager had it", id)
+		default:
+		}
 	}
 }

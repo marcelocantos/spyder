@@ -999,7 +999,11 @@ for every game). The app dials it on every start and redials whenever it
 drops. Nothing above the connection changes: same frames, same `hello`, same
 methods. The session is keyed by who the network proved the peer to be,
 never by what the hello claims: `device` is `tailnet:<magicdns-name>`,
-`loopback` or `lan:<ip>`, and `bundle_id` comes from the hello. Address it
+`loopback` or `lan:<ip>`, and `bundle_id` comes from the hello. The
+`bundle_id` is self-declared: any peer the network authorizes can name any
+bundle id (the one place a dial-in peer's word is taken), so it says which
+app a peer claims to be, never that it is one; a peer is trusted only as far
+as the network identity that admitted it. Address it
 with that pair (`app_*`, `app_exec`, `ensure_session` all accept it);
 `app_channel_list` shows `transport: "dial-in"` and the `peer`.
 
@@ -1033,7 +1037,19 @@ with that pair (`app_*`, `app_exec`, `ensure_session` all accept it);
   device itself.
 - **Launch and dial-in together.** A spyder launch still injects
   `SPYDER_APP_CHANNEL`; the app serves that first and falls back to dial-in
-  when it ends. The two are separate sessions under separate keys.
+  when it ends or fails (a launch that cannot connect is given about a
+  second, not the full retry ladder). The two are separate sessions under
+  separate keys. On Android every `am start` spyder makes also carries a
+  fresh `SPYDER_LAUNCH_ID`; the app serves a launch's channel and mute once,
+  so Android relaunching the task with its original intent does not send the
+  app back to a listener that is gone.
+- **Lab runs are quiet.** A dial-in build is audible while nobody has taken
+  it over (the owner playing it by hand). The first tool call that takes the
+  session (any `app_*` call, `app_exec`, `ensure_session`) sends it
+  `audio_set_muted {muted: true}`; a failed attempt is retried at the next
+  take, and an app without the method is left alone. A lab run that wants
+  sound unmutes it itself afterwards. A self-update carries the mute to the
+  new version.
 
 ### Dev builds update themselves (Android)
 

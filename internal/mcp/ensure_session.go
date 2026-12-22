@@ -99,6 +99,7 @@ func (h *Handler) handleEnsureSessionContext(ctx context.Context, args map[strin
 		if res != nil {
 			return toolErr("ensure_session: %s is a dial-in peer: spyder cannot launch onto it, so the app must connect on its own (%s)", dev, toolResultText(res))
 		}
+		h.muteTakenDialIn(s) // taking the session is the start of a lab run
 		return toolJSON(ensureSessionResult{Device: dev, BundleID: bundleID, SessionID: s.ID})
 	}
 	h.mu.Lock()

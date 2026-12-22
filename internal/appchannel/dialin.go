@@ -378,12 +378,23 @@ func (l *Listener) IsDialIn() bool { return l.dialIn }
 // one bookkeeping. A listener already stopping refuses the session.
 func (l *Listener) serve(ctx context.Context, s *Session) {
 	id := s.ID
+	// The manager notes the session before the listener lists it, so anyone
+	// who finds it on the listener (a tool call, stopIfIdle) already finds it
+	// live in the manager's table and its DialInWatches — never the reverse.
+	// (Manager lock, then listener lock, as stopIfIdle takes them.)
+	l.mgr.mu.Lock()
+	l.mgr.sessions[id] = s
+	l.mgr.noteLiveLocked(s)
+	l.mgr.mu.Unlock()
 	l.mu.Lock()
 	if s.DialIn && l.dialIn {
 		l.joining-- // taken or refused here, either way no longer joining
 	}
 	if l.stopped {
 		l.mu.Unlock()
+		l.mgr.mu.Lock()
+		delete(l.mgr.sessions, id)
+		l.mgr.mu.Unlock()
 		slog.Info("appchannel: session refused: listener stopped", "session_id", id, "listener_id", l.ID)
 		_ = s.conn.Close()
 		return
@@ -396,10 +407,6 @@ func (l *Listener) serve(ctx context.Context, s *Session) {
 		l.lastRemote = s.conn.RemoteAddr().String()
 	}
 	l.mu.Unlock()
-	l.mgr.mu.Lock()
-	l.mgr.sessions[id] = s
-	l.mgr.noteLiveLocked(s)
-	l.mgr.mu.Unlock()
 	l.mgr.sessionEvent("connected", s)
 
 	s.readLoop(ctx)

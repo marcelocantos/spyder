@@ -121,6 +121,11 @@ type Session struct {
 	DialIn bool
 	Peer   string
 
+	// takeMu / taken: whether a lab run has already taken this session over
+	// (TakeOnce).
+	takeMu sync.Mutex
+	taken  bool
+
 	conn   net.Conn
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -205,6 +210,23 @@ func (s *Session) Supports(method string) bool {
 		}
 	}
 	return false
+}
+
+// TakeOnce runs f the first time a run takes this session over, and again
+// on later takes only while earlier ones failed; concurrent first takes wait
+// for it. A dial-in session is the app's own: the first take is the moment
+// spyder makes it fit for a lab (muted, 🎯T345).
+func (s *Session) TakeOnce(f func() error) error {
+	s.takeMu.Lock()
+	defer s.takeMu.Unlock()
+	if s.taken {
+		return nil
+	}
+	if err := f(); err != nil {
+		return err
+	}
+	s.taken = true
+	return nil
 }
 
 // Call sends a request to the app and waits for the response. Returns
