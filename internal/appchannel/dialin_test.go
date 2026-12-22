@@ -92,12 +92,14 @@ func TestDialInRefusedPeerNeverHandshakes(t *testing.T) {
 
 // An authorizer can only hand out dial-in ids: a serial is refused.
 func TestDialInAuthorizerCannotNameALaunchDevice(t *testing.T) {
-	m, _, addr := startDialInForTest(t, asPeer("R5CT123456"))
-	if env, err := dialHello(t, addr, Hello{AppName: "x", BundleID: "com.example.x"}); err == nil {
-		t.Fatalf("got a reply: %+v", env)
-	}
-	if n := len(m.Sessions()); n != 0 {
-		t.Fatalf("sessions = %d", n)
+	for _, id := range []string{"R5CT123456", DialInTailnetPrefix, DialInLANPrefix} {
+		m, _, addr := startDialInForTest(t, asPeer(id))
+		if env, err := dialHello(t, addr, Hello{AppName: "x", BundleID: "com.example.x"}); err == nil {
+			t.Fatalf("%q got a reply: %+v", id, env)
+		}
+		if n := len(m.Sessions()); n != 0 {
+			t.Fatalf("%q sessions = %d", id, n)
+		}
 	}
 }
 
@@ -330,5 +332,137 @@ func itoa(n int) string {
 		if n == 0 {
 			return string(b[i:])
 		}
+	}
+}
+
+func listenerStopped(l *Listener) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.stopped
+}
+
+func pipeSession(id string) (*Session, net.Conn) {
+	a, b := net.Pipe()
+	return &Session{ID: id, conn: a, cancel: func() {}, done: make(chan struct{}), pending: map[uint64]*pending{},
+		stateCaptures: map[string]*StateCapture{}, DialIn: true, Peer: DialInLoopback}, b
+}
+
+func waitSessionRegistered(t *testing.T, m *Manager, id string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, ok := m.GetSession(id); ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("session %s never registered", id)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// A reconnect that has joined the listener but not yet been served keeps
+// it alive when the old session's end finds the listener empty.
+func TestDialInReconnectKeepsJoinedListener(t *testing.T) {
+	m := NewManager()
+	t.Cleanup(m.Close)
+	key := AppKey{DeviceID: DialInLoopback, BundleID: "com.example.g"}
+	l, err := m.dialInListener(key) // the reconnect has joined
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.stopIfIdle() // the old session ends and finds no session
+	if listenerStopped(l) {
+		t.Fatal("listener stopped under a joining reconnect")
+	}
+	s, app := pipeSession("s2")
+	served := make(chan struct{})
+	go func() { l.serve(context.Background(), s); close(served) }()
+	waitSessionRegistered(t, m, "s2")
+	_ = app.Close()
+	<-served
+	l.stopIfIdle()
+	if !listenerStopped(l) {
+		t.Fatal("idle listener not stopped")
+	}
+	if _, ok := m.LookupKeyed(key); ok {
+		t.Fatal("idle listener still keyed")
+	}
+}
+
+// A session ends with its context even while the app says nothing.
+func TestSessionEndsWithItsContext(t *testing.T) {
+	m := NewManager()
+	t.Cleanup(m.Close)
+	l, _ := m.dialInListener(AppKey{DeviceID: DialInLoopback, BundleID: "com.example.g"})
+	s, app := pipeSession("quiet")
+	defer app.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	go l.serve(ctx, s)
+	waitSessionRegistered(t, m, "quiet")
+	cancel()
+	select {
+	case <-s.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("session outlived its context")
+	}
+}
+
+// A handshake that finishes after Close registers nothing.
+func TestDialInCloseRefusesInFlightHandshake(t *testing.T) {
+	authorized := make(chan struct{})
+	gate := make(chan struct{})
+	m, d, addr := startDialInForTest(t, func(context.Context, net.Conn) (string, error) {
+		close(authorized)
+		<-gate // ignores its context: the handshake goes on past Close
+		return DialInLoopback, nil
+	})
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	<-authorized
+	d.Close()
+	close(gate)
+	raw, _ := PackParams(Hello{AppName: "g", BundleID: "com.example.g"})
+	_ = WriteFrame(conn, &Envelope{ID: 1, Method: MethodHello, Params: raw})
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if env, err := ReadFrame(conn); err == nil && env.Error == nil {
+		t.Fatalf("hello acked after Close: %+v", env)
+	} else if err != nil && isTimeout(err) {
+		t.Fatal("connection left open after Close")
+	}
+	if _, ok := m.LookupKeyed(AppKey{DeviceID: DialInLoopback, BundleID: "com.example.g"}); ok {
+		t.Fatal("listener registered after Close")
+	}
+	if n := len(m.Sessions()); n != 0 {
+		t.Fatalf("%d sessions after Close", n)
+	}
+}
+
+// Concurrent Reconciles bind each address once.
+func TestDialInConcurrentReconcile(t *testing.T) {
+	m := NewManager()
+	t.Cleanup(m.Close)
+	d, err := m.NewDialIn(DialInConfig{Authorize: asPeer(DialInLoopback)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	errs := make(chan error, 8)
+	for range 8 {
+		go func() { errs <- d.Reconcile([]string{addr}) }()
+	}
+	for range 8 {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent Reconcile: %v", err)
+		}
+	}
+	if got := d.Addrs(); len(got) != 1 {
+		t.Fatalf("bound %v", got)
 	}
 }

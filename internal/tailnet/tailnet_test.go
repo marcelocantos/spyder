@@ -39,13 +39,15 @@ func TestAuthorizeOwnUntaggedNodesOnly(t *testing.T) {
 		"100.80.0.5": `{"Node":{"Name":"ci.example.ts.net.","User":7,"Tags":["tag:ci"]},"UserProfile":{"ID":7,"LoginName":"tagged-devices"}}`,
 		"100.80.0.6": `{"Node":{"Name":"shared.example.ts.net.","User":7,"Sharer":9},"UserProfile":{"ID":7,"LoginName":"owner@example.com"}}`,
 		"100.80.0.7": `{"Node":{"Name":"other.example.ts.net.","User":7},"UserProfile":{"ID":7,"LoginName":"tagged-devices"}}`,
+		// An owner node whose name is only the root would key as "tailnet:".
+		"100.80.0.8": `{"Node":{"Name":".","User":7},"UserProfile":{"ID":7,"LoginName":"owner@example.com"}}`,
 	}))
 	ctx := context.Background()
 	p, err := c.Authorize(ctx, netip.MustParseAddr("100.80.0.1"))
 	if err != nil || p.Name != "phone.example.ts.net" {
 		t.Fatalf("owner node: %+v %v", p, err)
 	}
-	for _, ip := range []string{"100.80.0.2", "100.80.0.3", "100.80.0.4", "100.80.0.5", "100.80.0.6", "100.80.0.7"} {
+	for _, ip := range []string{"100.80.0.2", "100.80.0.3", "100.80.0.4", "100.80.0.5", "100.80.0.6", "100.80.0.7", "100.80.0.8"} {
 		if _, err := c.Authorize(ctx, netip.MustParseAddr(ip)); err == nil {
 			t.Errorf("%s admitted", ip)
 		}

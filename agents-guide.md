@@ -1025,7 +1025,10 @@ with that pair (`app_*`, `app_exec`, `ensure_session` all accept it);
   counts as a USB-attached device for development policy, never acts as a
   factory or spawned instance, and never keeps a simulator awake. A launch
   onto a dial-in device id is refused. What a dial-in app returns reaches
-  the agent labelled as untrusted app output and capped at 256 KiB a text.
+  the agent labelled as untrusted app output and capped at 256 KiB a text,
+  errors and verify steps included. A result is labelled when any dial-in
+  peer it may carry was live at any moment of the call, so one that leaves
+  before the result returns is still named.
   Device-level tools (adb screenshots, logcat, OS input) still need the
   device itself.
 - **Launch and dial-in together.** A spyder launch still injects

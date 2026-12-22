@@ -78,6 +78,8 @@ type DialIn struct {
 
 	pending chan struct{} // pre-handshake slots
 
+	reconcileMu sync.Mutex // one Reconcile at a time
+
 	mu      sync.Mutex
 	sockets map[string]net.Listener
 	live    int
@@ -113,6 +115,9 @@ func (m *Manager) StartDialIn(addrs []string, cfg DialInConfig) (*DialIn, error)
 // bound (retrying earlier failures) and closes sockets for addresses no
 // longer wanted, such as a tailnet address that changed.
 func (d *DialIn) Reconcile(addrs []string) error {
+	// Two at once would each see the same address missing and bind it twice.
+	d.reconcileMu.Lock()
+	defer d.reconcileMu.Unlock()
 	d.mu.Lock()
 	if d.closed {
 		d.mu.Unlock()
@@ -240,7 +245,7 @@ func (d *DialIn) handle(conn net.Conn) {
 	ctx, cancel := context.WithTimeout(d.ctx, dialInAuthorizeTimeout)
 	deviceID, err := d.cfg.Authorize(ctx, conn)
 	cancel()
-	if err == nil && !IsDialInDevice(deviceID) {
+	if err == nil && (!IsDialInDevice(deviceID) || deviceID == DialInTailnetPrefix || deviceID == DialInLANPrefix) {
 		err = fmt.Errorf("authorizer returned %q, not a dial-in device id", deviceID)
 	}
 	if err != nil {
@@ -286,7 +291,13 @@ func (d *DialIn) handle(conn net.Conn) {
 		DialIn:        true,
 		Peer:          deviceID,
 	}
-	if err := s.handshakeChecked(checkDialInHello); err != nil {
+	gate := func(h *Hello) error {
+		if d.ctx.Err() != nil { // closed during the handshake: no ack
+			return errors.New("dial-in closed")
+		}
+		return checkDialInHello(h)
+	}
+	if err := s.handshakeChecked(gate); err != nil {
 		slog.Warn("appchannel: dial-in handshake failed", "remote", remote.String(), "peer", deviceID, "error", err)
 		_ = conn.Close()
 		return
@@ -306,7 +317,24 @@ func (d *DialIn) handle(conn net.Conn) {
 	l.serve(sCtx, s)
 	// A dial-in key exists only while its app is connected: an admitted peer
 	// cycling bundle ids cannot leave listeners behind.
-	if len(l.Sessions()) == 0 {
+	l.stopIfIdle()
+}
+
+// stopIfIdle stops a dial-in listener with no session and none joining.
+// The check and the stop are one step under the manager lock, which
+// dialInListener also holds to hand the listener out: a reconnect that has
+// just joined is never stopped under it, and one arriving after gets a new
+// listener.
+func (l *Listener) stopIfIdle() {
+	l.mgr.mu.Lock()
+	l.mu.Lock()
+	idle := len(l.sessions) == 0 && l.joining == 0
+	if idle {
+		l.stopped = true
+	}
+	l.mu.Unlock()
+	l.mgr.mu.Unlock()
+	if idle {
 		l.Stop()
 	}
 }
@@ -321,7 +349,13 @@ func (m *Manager) dialInListener(key AppKey) (*Listener, error) {
 		if !l.dialIn {
 			return nil, fmt.Errorf("appchannel: %v belongs to a launched app", key)
 		}
-		if !l.isStopped() {
+		l.mu.Lock()
+		stopped := l.stopped
+		if !stopped {
+			l.joining++
+		}
+		l.mu.Unlock()
+		if !stopped {
 			return l, nil
 		}
 		// Stopping: replace it. stop only deletes the entry it owns.
@@ -331,15 +365,9 @@ func (m *Manager) dialInListener(key AppKey) (*Listener, error) {
 		return nil, err
 	}
 	l := &Listener{ID: id, Key: key, mgr: m, cancel: func() {}, done: make(chan struct{}),
-		lastTouched: time.Now(), dialIn: true}
+		lastTouched: time.Now(), dialIn: true, joining: 1}
 	m.keyed[key] = l
 	return l, nil
-}
-
-func (l *Listener) isStopped() bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.stopped
 }
 
 // IsDialIn reports whether this listener keys dial-in sessions.
@@ -351,6 +379,9 @@ func (l *Listener) IsDialIn() bool { return l.dialIn }
 func (l *Listener) serve(ctx context.Context, s *Session) {
 	id := s.ID
 	l.mu.Lock()
+	if s.DialIn && l.dialIn {
+		l.joining-- // taken or refused here, either way no longer joining
+	}
 	if l.stopped {
 		l.mu.Unlock()
 		slog.Info("appchannel: session refused: listener stopped", "session_id", id, "listener_id", l.ID)
@@ -367,6 +398,7 @@ func (l *Listener) serve(ctx context.Context, s *Session) {
 	l.mu.Unlock()
 	l.mgr.mu.Lock()
 	l.mgr.sessions[id] = s
+	l.mgr.noteLiveLocked(s)
 	l.mgr.mu.Unlock()
 	l.mgr.sessionEvent("connected", s)
 

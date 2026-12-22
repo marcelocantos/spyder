@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -456,6 +457,9 @@ func (s *Session) writeEnvelopeContext(ctx context.Context, env *Envelope) error
 func (s *Session) readLoop(ctx context.Context) {
 	defer close(s.done)
 	defer s.conn.Close()
+	// The session lives no longer than its context: a stopped listener or
+	// a closed dial-in front end ends it even while the app is silent.
+	defer context.AfterFunc(ctx, func() { _ = s.conn.Close() })()
 
 	for {
 		env, err := ReadFrame(s.conn)
@@ -671,6 +675,66 @@ type Manager struct {
 	// shared by them all (maxAppRequestsTotal).
 	onRequest RequestHandler
 	appSlots  chan struct{}
+
+	// dialInWatches each collect the peer of every dial-in session that
+	// goes live while they are open (WatchDialIn).
+	dialInWatches map[*DialInWatch]struct{}
+}
+
+// DialInWatch records which dial-in peers were live at any moment of a
+// window: the ones live when it opened, every one that went live while it
+// was open, and the ones live when it closed. A tool call that may carry an
+// app's words decides their provenance over its whole run this way, so a
+// peer that comes and goes mid-call is still named.
+type DialInWatch struct {
+	m     *Manager
+	peers map[string]struct{}
+}
+
+// WatchDialIn opens a DialInWatch.
+func (m *Manager) WatchDialIn() *DialInWatch {
+	w := &DialInWatch{m: m, peers: map[string]struct{}{}}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.dialInWatches == nil {
+		m.dialInWatches = map[*DialInWatch]struct{}{}
+	}
+	m.dialInWatches[w] = struct{}{}
+	w.addLiveLocked()
+	return w
+}
+
+func (w *DialInWatch) addLiveLocked() {
+	for _, s := range w.m.sessions {
+		if s.DialIn {
+			w.peers[s.Peer] = struct{}{}
+		}
+	}
+}
+
+// Done closes the watch and returns the peers it saw, sorted.
+func (w *DialInWatch) Done() []string {
+	w.m.mu.Lock()
+	delete(w.m.dialInWatches, w)
+	w.addLiveLocked()
+	w.m.mu.Unlock()
+	out := make([]string, 0, len(w.peers))
+	for p := range w.peers {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// noteLiveLocked tells the open watches a session went live. Caller holds
+// m.mu.
+func (m *Manager) noteLiveLocked(s *Session) {
+	if !s.DialIn {
+		return
+	}
+	for w := range m.dialInWatches {
+		w.peers[s.Peer] = struct{}{}
+	}
 }
 
 // NewManager returns a Manager with the GC sweeper running.
@@ -758,7 +822,11 @@ type Listener struct {
 	cleanup           func() // transport mapping, run once on Stop
 	stopOnce          sync.Once
 	stopped           bool
-	lan               bool
+	// joining counts dial-in sessions handed this listener by
+	// dialInListener that serve has not yet taken or refused; an idle
+	// listener with one joining is not idle (stopIfIdle).
+	joining int
+	lan     bool
 	// dialIn marks a socketless listener that keys sessions an app opened on
 	// its own through the dial-in port (dialin.go). Its key's device id is
 	// the authenticated peer (IsDialInDevice), never a launched device.

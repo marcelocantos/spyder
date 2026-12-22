@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/vmihailenco/msgpack/v5"
 	"github.com/vmihailenco/msgpack/v5/msgpcode"
@@ -148,7 +149,7 @@ func ReadFrameLimit(r io.Reader, limit uint32) (*Envelope, error) {
 	for len(body) < int(length) {
 		n := min(int(length)-len(body), frameReadChunk)
 		start := len(body)
-		body = append(body, make([]byte, n)...)
+		body = slices.Grow(body, n)[:start+n] // no per-chunk temporary
 		if _, err := io.ReadFull(r, body[start:]); err != nil {
 			return nil, fmt.Errorf("appchannel: short frame body (want %d): %w", length, err)
 		}

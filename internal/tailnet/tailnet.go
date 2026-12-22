@@ -227,13 +227,15 @@ func (c *Client) whoisUncached(ctx context.Context, addr netip.Addr) (Peer, erro
 	if err := json.Unmarshal(out, &w); err != nil {
 		return Peer{}, fmt.Errorf("tailscale whois %s: %w", addr, err)
 	}
-	if w.Node.Name == "" {
-		return Peer{}, fmt.Errorf("tailscale whois %s: no node", addr)
+	// The name keys the peer's sessions: a bare "." would leave it empty.
+	name := strings.TrimSuffix(w.Node.Name, ".")
+	if name == "" {
+		return Peer{}, fmt.Errorf("tailscale whois %s: no node name", addr)
 	}
 	return Peer{
 		UserID: w.Node.User,
 		Login:  w.UserProfile.LoginName,
-		Name:   strings.TrimSuffix(w.Node.Name, "."),
+		Name:   name,
 		Tags:   w.Node.Tags,
 		Sharer: w.Node.Sharer,
 	}, nil

@@ -1070,13 +1070,9 @@ func deviceArg(args map[string]any) string {
 }
 
 func (h *Handler) dispatch(ctx context.Context, name string, args map[string]any) (*mcpgo.CallToolResult, error) {
-	res, err := h.dispatchTool(ctx, name, args)
-	if err == nil && res != nil {
-		if peer := h.untrustedAppPeer(name, args); peer != "" {
-			frameUntrustedAppOutput(res, peer)
-		}
-	}
-	return res, err
+	return h.framed(name, args, func() (*mcpgo.CallToolResult, error) {
+		return h.dispatchTool(ctx, name, args)
+	})
 }
 
 func (h *Handler) dispatchTool(ctx context.Context, name string, args map[string]any) (*mcpgo.CallToolResult, error) {

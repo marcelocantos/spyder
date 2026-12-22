@@ -76,7 +76,11 @@ func (h *Handler) execVerifyScript(ctx context.Context, req verify.StepRequest) 
 	if req.Timeout > 0 {
 		args["max_duration_ms"] = float64(req.Timeout / time.Millisecond)
 	}
-	res, err := h.handleAppExecContext(ctx, args)
+	// A verify step is an app_exec: frame it the same way, since its output
+	// reaches the agent through the run's report, not dispatch.
+	res, err := h.framed("app_exec", args, func() (*mcpgo.CallToolResult, error) {
+		return h.handleAppExecContext(ctx, args)
+	})
 	if err != nil {
 		return verify.ExecResult{Code: 1, Output: err.Error()}
 	}

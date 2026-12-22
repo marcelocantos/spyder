@@ -10,6 +10,8 @@ import (
 	"time"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
+
+	"github.com/marcelocantos/spyder/internal/appchannel"
 )
 
 // handleWaitAppSession blocks until app_channel_list reports a session for
@@ -69,16 +71,20 @@ func (h *Handler) handleWaitAppSessionContext(ctx context.Context, args map[stri
 }
 
 func (h *Handler) findLiveSession(dev, bundle string) (sessionID string, port int, listenerID string, ok bool) {
+	// A dial-in peer id names no adapter device: match it exactly and do
+	// not ask the adapters (each poll would enumerate devices for nothing).
 	resolved := dev
-	if _, _, id, err := h.resolveAdapter(dev); err == nil && id != "" {
-		resolved = id
+	if !appchannel.IsDialInDevice(dev) {
+		if _, _, id, err := h.resolveAdapter(dev); err == nil && id != "" {
+			resolved = id
+		}
 	}
 	listeners := h.appChannel.KeyedListeners()
 	for _, l := range listeners {
 		if l.Key.BundleID != bundle {
 			continue
 		}
-		if l.Key.DeviceID != dev && l.Key.DeviceID != resolved {
+		if l.Key.DeviceID != dev && (l.IsDialIn() || l.Key.DeviceID != resolved) {
 			continue
 		}
 		sessions := l.Sessions()

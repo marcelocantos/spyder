@@ -40,29 +40,59 @@ var multiSessionTools = map[string]bool{
 	"app_exec": true, "run_script": true, "app_spawn": true, "app_acquire": true,
 }
 
-// untrustedAppPeer names the dial-in peer whose output a result of tool
-// name may carry, or "" when it carries none.
-func (h *Handler) untrustedAppPeer(name string, args map[string]any) string {
-	if h.appChannel == nil {
-		return ""
+// framed runs call, a tool that may carry an app's words, and frames its
+// result when a dial-in peer could have spoken in it. Provenance is decided
+// over the whole call (a DialInWatch), not only when it returns, so a peer
+// that disconnects mid-call, or joins and leaves during a multi-session
+// tool, is still named. An error is framed too: the app chooses its error
+// text, and it reaches the agent like any other output.
+func (h *Handler) framed(name string, args map[string]any, call func() (*mcpgo.CallToolResult, error)) (*mcpgo.CallToolResult, error) {
+	if h.appChannel == nil || !(appOutputTools[name] || multiSessionTools[name]) {
+		return call()
 	}
+	w := h.appChannel.WatchDialIn()
+	res, err := call()
+	seen := w.Done()
+	peer := h.untrustedAppPeer(name, args, seen)
+	if peer == "" {
+		return res, err
+	}
+	if err != nil {
+		res, err = mcpgo.NewToolResultError(err.Error()), nil
+	}
+	if res != nil {
+		frameUntrustedAppOutput(res, peer)
+	}
+	return res, err
+}
+
+// untrustedAppPeer names the dial-in peer(s) whose output a result of tool
+// name may carry, or "" when it carries none. seen is every dial-in peer
+// live at some moment of the call. Where the source cannot be pinned to a
+// non-dial-in session, it fails closed and names them all.
+func (h *Handler) untrustedAppPeer(name string, args map[string]any, seen []string) string {
 	if multiSessionTools[name] {
-		var peers []string
-		for _, s := range h.appChannel.Sessions() {
-			if s.DialIn {
-				peers = append(peers, s.Peer)
-			}
-		}
-		return strings.Join(peers, ", ")
+		return strings.Join(seen, ", ")
 	}
 	if !appOutputTools[name] {
 		return ""
 	}
 	if id := optString(args, "session_id"); id != "" {
-		if s, ok := h.appChannel.GetSession(id); ok && s.DialIn {
-			return s.Peer
+		if s, ok := h.appChannel.GetSession(id); ok {
+			if s.DialIn {
+				return s.Peer
+			}
+			return ""
 		}
-		return ""
+		// Ended mid-call (or before): the key it was accepted under says
+		// whether a dial-in app spoke.
+		if key, ok := h.appChannel.EndedSessionKey(id); ok {
+			if appchannel.IsDialInDevice(key.DeviceID) {
+				return key.DeviceID
+			}
+			return ""
+		}
+		return strings.Join(seen, ", ")
 	}
 	if dev := optString(args, "device"); dev != "" {
 		if appchannel.IsDialInDevice(dev) {
@@ -70,11 +100,9 @@ func (h *Handler) untrustedAppPeer(name string, args map[string]any) string {
 		}
 		return ""
 	}
-	// No address: the tool used the only live session.
-	if ss := h.appChannel.Sessions(); len(ss) == 1 && ss[0].DialIn {
-		return ss[0].Peer
-	}
-	return ""
+	// No address: the tool used the only live session, which may have been
+	// any dial-in session live during the call.
+	return strings.Join(seen, ", ")
 }
 
 // frameUntrustedAppOutput labels res as an app's output and caps each text
