@@ -89,6 +89,18 @@ func (h *Handler) handleEnsureSessionContext(ctx context.Context, args map[strin
 		wait = min(time.Duration(ms)*time.Millisecond, maxEnsureSessionWait)
 	}
 
+	if appchannel.IsDialInDevice(dev) {
+		// A dial-in app connects on its own; spyder cannot install or
+		// launch onto a peer it knows only by network identity.
+		if bundleID == "" {
+			return toolErr("ensure_session: device %q is a dial-in peer; pass bundle_id", dev)
+		}
+		s, res := h.resolveSession(map[string]any{"device": dev, "bundle_id": bundleID})
+		if res != nil {
+			return toolErr("ensure_session: %s is a dial-in peer: spyder cannot launch onto it, so the app must connect on its own (%s)", dev, toolResultText(res))
+		}
+		return toolJSON(ensureSessionResult{Device: dev, BundleID: bundleID, SessionID: s.ID})
+	}
 	h.mu.Lock()
 	adapter, platform, id, err := h.resolveArgs(args, dev)
 	if err != nil {

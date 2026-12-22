@@ -231,7 +231,9 @@ func (h *Handler) streamOnDevice(d vdevidle.Device) string {
 	}
 	for _, s := range h.appChannel.Sessions() {
 		l, hello := s.Listener(), s.HelloInfo()
-		if l == nil || hello == nil || hello.AppName == "" {
+		// A dial-in session's hello is the app's word, not a device fact:
+		// it never keeps a simulator or emulator awake.
+		if l == nil || s.DialIn || hello == nil || hello.AppName == "" {
 			continue
 		}
 		if !strings.EqualFold(l.Key.DeviceID, d.ID) && !strings.EqualFold(l.Key.DeviceID, d.Name) {

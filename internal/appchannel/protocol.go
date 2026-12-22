@@ -27,6 +27,10 @@ import (
 // allocations from a malformed or hostile peer.
 const MaxFrameBytes = 16 * 1024 * 1024
 
+// frameReadChunk is how much of a frame body ReadFrame allocates ahead of
+// the bytes actually received.
+const frameReadChunk = 64 * 1024
+
 // Standard error codes, JSON-RPC-flavoured. App handlers may return
 // their own codes; these are the ones spyder's framework emits.
 const (
@@ -119,6 +123,13 @@ func writeFrameBody(w io.Writer, body []byte) error {
 // between frames; an unexpected EOF mid-frame is reported as a wrapped
 // io.ErrUnexpectedEOF.
 func ReadFrame(r io.Reader) (*Envelope, error) {
+	return ReadFrameLimit(r, MaxFrameBytes)
+}
+
+// ReadFrameLimit is ReadFrame with a tighter size cap (never above
+// MaxFrameBytes).
+func ReadFrameLimit(r io.Reader, limit uint32) (*Envelope, error) {
+	limit = min(limit, MaxFrameBytes)
 	var hdr [4]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		if errors.Is(err, io.ErrUnexpectedEOF) {
@@ -127,13 +138,20 @@ func ReadFrame(r io.Reader) (*Envelope, error) {
 		return nil, err
 	}
 	length := binary.LittleEndian.Uint32(hdr[:])
-	if length > MaxFrameBytes {
+	if length > limit {
 		return nil, fmt.Errorf("appchannel: frame %d bytes exceeds max %d (code %d)",
-			length, MaxFrameBytes, ErrCodeFrameTooLarge)
+			length, limit, ErrCodeFrameTooLarge)
 	}
-	body := make([]byte, length)
-	if _, err := io.ReadFull(r, body); err != nil {
-		return nil, fmt.Errorf("appchannel: short frame body (want %d): %w", length, err)
+	// Grow the body as bytes arrive rather than trusting the prefix: a peer
+	// that sends four bytes and stalls must not pin MaxFrameBytes of heap.
+	body := make([]byte, 0, min(int(length), frameReadChunk))
+	for len(body) < int(length) {
+		n := min(int(length)-len(body), frameReadChunk)
+		start := len(body)
+		body = append(body, make([]byte, n)...)
+		if _, err := io.ReadFull(r, body[start:]); err != nil {
+			return nil, fmt.Errorf("appchannel: short frame body (want %d): %w", length, err)
+		}
 	}
 	var env Envelope
 	if err := msgpack.Unmarshal(body, &env); err != nil {

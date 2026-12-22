@@ -40,7 +40,9 @@ func ProbeConnectivity(m *Manager, launches map[AppKey]time.Time, now time.Time)
 	}
 	var out ConnectivityReport
 	for _, l := range m.KeyedListeners() {
-		if skipDevice(l.Key.DeviceID) {
+		// A dial-in peer reaches spyder over the tailnet or loopback, not
+		// this Mac's Wi-Fi: its silence says nothing about the host link.
+		if l.dialIn || skipDevice(l.Key.DeviceID) {
 			continue
 		}
 		sessions := l.Sessions()

@@ -96,6 +96,8 @@ func TestBuild_DoesNotAttachAgentSupervisor(t *testing.T) {
 
 func TestRun_PersistsListenAddr(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	// Unit tests never bind the real dial-in port or ask Tailscale.
+	t.Setenv(DialInEnv, "off")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	errCh := make(chan error, 1)
@@ -353,6 +355,8 @@ func TestRun_ShutsDownOnContextCancel(t *testing.T) {
 	// (the happy-path for signal-driven shutdown). Uses ":0" so the
 	// kernel picks a free port.
 	t.Setenv("HOME", t.TempDir())
+	// Unit tests never bind the real dial-in port or ask Tailscale.
+	t.Setenv(DialInEnv, "off")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {

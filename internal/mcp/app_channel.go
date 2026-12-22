@@ -210,10 +210,15 @@ func (h *Handler) resolveSession(args map[string]any) (*appchannel.Session, *mcp
 	dev := optString(args, "device")
 	bundleID := optString(args, "bundle_id")
 	if dev != "" && bundleID != "" {
-		_, _, deviceID, err := h.resolveAdapter(dev)
-		if err != nil {
-			res, _ := toolErr("resolve %q: %v", dev, err)
-			return nil, res
+		// A dial-in peer (tailnet:<node>, loopback, lan:<ip>) is its own
+		// device id; it names no adapter and must not be parsed as one.
+		deviceID := dev
+		if !appchannel.IsDialInDevice(dev) {
+			var err error
+			if _, _, deviceID, err = h.resolveAdapter(dev); err != nil {
+				res, _ := toolErr("resolve %q: %v", dev, err)
+				return nil, res
+			}
 		}
 		key := appchannel.AppKey{DeviceID: deviceID, BundleID: bundleID}
 		l, ok := h.appChannel.LookupKeyed(key)
@@ -843,19 +848,21 @@ func (h *Handler) handleAppScreenshot(args map[string]any) (*mcpgo.CallToolResul
 	if err := appchannel.UnpackParams(res, &resp); err != nil {
 		return toolErr("screenshot_app: decode: %v", err)
 	}
+	// The format is the app's word: it names a file extension and a MIME
+	// type, so only known image formats pass.
+	format, ok := screenshotFormat(resp.Format)
+	if !ok {
+		return toolErr("screenshot_app: app reported unsupported image format %q (want png, jpg or webp)", truncateRunes(resp.Format, 32))
+	}
 	if inline, _ := args["inline"].(bool); inline {
 		return mcpgo.NewToolResultImage(
 			fmt.Sprintf("app screenshot %dx%d (%d bytes)", resp.Width, resp.Height, len(resp.Data)),
 			base64.StdEncoding.EncodeToString(resp.Data),
-			"image/"+resp.Format,
+			"image/"+format,
 		), nil
 	}
 	// 🎯T114: default is a filesystem-path result, not multi-MB inline
 	// base64 in the transcript. Pass inline=true for the old behaviour.
-	format := resp.Format
-	if format == "" {
-		format = "png"
-	}
 	outPath := optString(args, "path")
 	if outPath == "" {
 		outPath = defaultScreenshotPath("app-screenshot-"+sanitizeFilename(s.ID), format)

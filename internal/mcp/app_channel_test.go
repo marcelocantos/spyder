@@ -47,6 +47,8 @@ type smokeClient struct {
 	lastMetricsParams map[string]any
 	lastAppCallMethod string
 	lastAppCallParams any
+	// screenshotFormat overrides the reported format (default png).
+	screenshotFormat string
 }
 
 func dialSmoke(t *testing.T, port int, methods []string) *smokeClient {
@@ -181,8 +183,12 @@ func (c *smokeClient) serve() {
 			c.restoredState = p.State
 			result = map[string]int{"restored_bytes": len(p.State)}
 		case appchannel.MethodScreenshotApp:
+			format := "png"
+			if c.screenshotFormat != "" {
+				format = c.screenshotFormat
+			}
 			result = map[string]any{
-				"format": "png",
+				"format": format,
 				"width":  100,
 				"height": 50,
 				"data":   []byte("\x89PNG\r\n\x1a\n fake png bytes"),

@@ -997,31 +997,40 @@ The build bakes in spyder's standing address (`spyder dial-in-address` prints
 it: this Mac's MagicDNS name and port 3033; ge's `make ge/android` does this
 for every game). The app dials it on every start and redials whenever it
 drops. Nothing above the connection changes: same frames, same `hello`, same
-methods. The session is filed under the same (device, bundle_id) key a launch
-uses, so `app_channel_list`, `ensure_session`, `app_exec` and every `app_*`
-tool address it by `device` + `bundle_id` exactly as for a launched app.
-`app_channel_list` shows `transport: "dial-in"` and the authenticated `peer`.
+methods. The session is keyed by who the network proved the peer to be,
+never by what the hello claims: `device` is `tailnet:<magicdns-name>`,
+`loopback` or `lan:<ip>`, and `bundle_id` comes from the hello. Address it
+with that pair (`app_*`, `app_exec`, `ensure_session` all accept it);
+`app_channel_list` shows `transport: "dial-in"` and the `peer`.
 
-- **Where it listens.** The supervised daemon binds this machine's tailnet
-  addresses on port 3033 (retrying each minute until Tailscale is up), never
-  a LAN or public interface. `SPYDER_DIAL_IN=host:port[,host:port]` replaces
-  the binding (a guest/tree build binds only when it is set);
-  `SPYDER_DIAL_IN=off` disables it.
-- **Who may connect.** Checked on the remote address before a byte is read:
-  loopback; a tailnet address whose node belongs to the same Tailscale user
-  as this Mac (`tailscale whois`; shared-in and tagged nodes are refused);
-  the Wi-Fi address of an Android device attached to this Mac by USB; an IP
-  in `SPYDER_DIAL_IN_ALLOW` (lab devices that are not tailnet nodes).
-- **Which device.** The hello carries `bundle_id` (required) and
-  `device: {model, manufacturer}`. The session is keyed to the USB-attached
-  lab device it was admitted as, else to the one attached Android device of
-  that model, else to the peer label (`tailnet:<node>`). Device-level tools
-  (adb screenshots, logcat, OS input) need the device attached as well;
-  everything over the app channel works from anywhere on the tailnet.
+- **Where it listens.** The supervised daemon binds 127.0.0.1 and this
+  machine's tailnet addresses on port 3033, re-reading Tailscale each minute
+  so a late tailscaled, a failed bind or a changed address recovers. It
+  never binds a LAN or wildcard address on its own.
+  `SPYDER_DIAL_IN=ip:port[,ip:port]` replaces the binding (a guest/tree
+  build binds only when it is set) and `SPYDER_DIAL_IN=off` disables it.
+  Entries must be literal, specified addresses: `:3033`, `0.0.0.0`, `[::]`,
+  names and typos disable dial-in with an error in the log.
+- **Who may connect.** Checked before a byte is read, on both ends of the
+  connection: loopback arriving on loopback (this Mac's simulators, and USB
+  devices through `adb reverse tcp:3033 tcp:3033` with the build baked to
+  `127.0.0.1:3033`); a tailnet address arriving on this Mac's own tailnet
+  address, whose node is an untagged, unshared node of the same Tailscale
+  user as this Mac (`tailscale whois`; nothing is admitted while this Mac is
+  itself tagged); an IP in `SPYDER_DIAL_IN_ALLOW` (single unicast addresses
+  only; CIDRs, wildcards, loopback and tailnet addresses are refused).
+  A device's Wi-Fi address is not trusted on its own.
+- **What a dial-in session is not.** It never joins, displaces or answers
+  for a session spyder launched, even with the same bundle id; it never
+  counts as a USB-attached device for development policy, never acts as a
+  factory or spawned instance, and never keeps a simulator awake. A launch
+  onto a dial-in device id is refused. What a dial-in app returns reaches
+  the agent labelled as untrusted app output and capped at 256 KiB a text.
+  Device-level tools (adb screenshots, logcat, OS input) still need the
+  device itself.
 - **Launch and dial-in together.** A spyder launch still injects
   `SPYDER_APP_CHANNEL`; the app serves that first and falls back to dial-in
-  when it ends. A launch for an app that already dialled in gets a port on
-  the same keyed listener.
+  when it ends. The two are separate sessions under separate keys.
 
 ### Worked example
 

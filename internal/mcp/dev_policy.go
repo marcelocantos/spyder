@@ -36,7 +36,9 @@ func (h *Handler) developmentPolicy() *devpolicy.Controller {
 			var out []devpolicy.Peer
 			for _, s := range h.appChannel.Sessions() {
 				l := s.Listener()
-				if l == nil || l.Key.BundleID == "" || l.Key.DeviceID == "" {
+				// A dial-in session is not a device spyder holds; its id
+				// can never be a USB serial, and it takes no device policy.
+				if l == nil || s.DialIn || l.Key.BundleID == "" || l.Key.DeviceID == "" {
 					continue
 				}
 				out = append(out, devpolicy.Peer{ID: s.ID, DeviceID: l.Key.DeviceID, BundleID: l.Key.BundleID, Capable: s.Supports("dev_session_configure") || s.Supports("dev_session_configure_v2"), AdsCapable: s.Supports("dev_session_configure_v2")})

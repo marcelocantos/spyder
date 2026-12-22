@@ -37,7 +37,24 @@ const (
 
 	// DefaultPerfBufferSamples bounds the per-session perf push buffer.
 	DefaultPerfBufferSamples = 10_000
+
+	// DefaultLogBufferBytes and DefaultPerfBufferBytes bound the same
+	// buffers by size: a line cap alone lets 100k large lines pin gigabytes.
+	DefaultLogBufferBytes  = 32 << 20
+	DefaultPerfBufferBytes = 8 << 20
+
+	// DefaultWriteTimeout bounds every frame write that has no tighter
+	// deadline, so a peer that stops reading cannot park a writer forever.
+	DefaultWriteTimeout = 10 * time.Second
+
+	// MaxHelloBytes caps the hello frame, which a session keeps for life.
+	MaxHelloBytes = 2 << 20
 )
+
+// MaxCallDuration is the absolute bound on a Call whose context has no
+// deadline. Progress pushes extend the idle budget, never this. A var so
+// tests can shorten it.
+var MaxCallDuration = 10 * time.Minute
 
 // DefaultRequestTimeout is the idle-silence budget used when Call is
 // passed timeout<=0. Kept as an alias so existing call sites that mean
@@ -118,10 +135,15 @@ type Session struct {
 	closed   bool
 	closeErr error
 
-	// Push buffers (drain on read).
+	// Push buffers (drain on read). logSizes/perfSizes parallel the
+	// buffers with each entry's wire size; logBytes/perfBytes are the sums.
 	logBuf      []LogPush
+	logSizes    []int
+	logBytes    int
 	logDropped  int
 	perfBuf     []PerfPush
+	perfSizes   []int
+	perfBytes   int
 	perfDropped int
 
 	// lastProgress is updated whenever the session sees evidence that
@@ -203,6 +225,14 @@ func (s *Session) Call(ctx context.Context, method string, params any, timeout t
 	}
 	s.mu.Unlock()
 
+	// Progress resets only the idle budget; this is the wall-clock bound
+	// for callers that brought none, so a peer trickling pushes cannot hold
+	// a tool call open forever.
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, MaxCallDuration)
+		defer cancel()
+	}
 	idle := timeout
 	if idle <= 0 {
 		idle = DefaultIdleSilence
@@ -303,7 +333,7 @@ func (s *Session) DrainLogs() ([]LogPush, int) {
 		out = []LogPush{}
 	}
 	dropped := s.logDropped
-	s.logBuf = nil
+	s.logBuf, s.logSizes, s.logBytes = nil, nil, 0
 	s.logDropped = 0
 	return out, dropped
 }
@@ -317,7 +347,7 @@ func (s *Session) DrainPerf() ([]PerfPush, int) {
 		out = []PerfPush{}
 	}
 	dropped := s.perfDropped
-	s.perfBuf = nil
+	s.perfBuf, s.perfSizes, s.perfBytes = nil, nil, 0
 	s.perfDropped = 0
 	return out, dropped
 }
@@ -361,6 +391,14 @@ func (s *Session) writeEnvelope(env *Envelope) error {
 // Context bounds both waiting behind another writer and the actual TCP write.
 // A timed-out frame must never sit queued and apply a stale development lease.
 func (s *Session) writeEnvelopeContext(ctx context.Context, env *Envelope) error {
+	// Every write is bounded: a caller without a deadline gets
+	// DefaultWriteTimeout, so a peer that stops reading never parks a
+	// writer (or the read loop answering it) forever.
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, DefaultWriteTimeout)
+		defer cancel()
+	}
 	body, err := encodeFrameBody(env)
 	if err != nil {
 		return err
@@ -448,7 +486,12 @@ func (s *Session) handleFrame(env *Envelope) {
 				"session_id", s.ID, "id", env.ID)
 			return
 		}
-		p.done <- env
+		// done holds one response; a duplicate id must not block the read loop.
+		select {
+		case p.done <- env:
+		default:
+			slog.Warn("appchannel: duplicate response id", "session_id", s.ID, "id", env.ID)
+		}
 	case env.IsPush():
 		s.handlePush(env)
 	case env.IsRequest():
@@ -471,12 +514,19 @@ func (s *Session) handlePush(env *Envelope) {
 			return
 		}
 		lp.Source = s.conn.RemoteAddr().String()
+		size := len(env.Params)
 		s.mu.Lock()
-		if len(s.logBuf) >= DefaultLogBufferLines {
-			s.logBuf = s.logBuf[1:]
+		for len(s.logBuf) > 0 && (len(s.logBuf) >= DefaultLogBufferLines || s.logBytes+size > DefaultLogBufferBytes) {
+			s.logBytes -= s.logSizes[0]
+			s.logBuf, s.logSizes = s.logBuf[1:], s.logSizes[1:]
 			s.logDropped++
 		}
-		s.logBuf = append(s.logBuf, lp)
+		if size > DefaultLogBufferBytes {
+			s.logDropped++
+		} else {
+			s.logBuf, s.logSizes = append(s.logBuf, lp), append(s.logSizes, size)
+			s.logBytes += size
+		}
 		s.mu.Unlock()
 	case PushPerfCounters:
 		s.noteProgress()
@@ -486,12 +536,19 @@ func (s *Session) handlePush(env *Envelope) {
 			return
 		}
 		pp.Source = s.conn.RemoteAddr().String()
+		size := len(env.Params)
 		s.mu.Lock()
-		if len(s.perfBuf) >= DefaultPerfBufferSamples {
-			s.perfBuf = s.perfBuf[1:]
+		for len(s.perfBuf) > 0 && (len(s.perfBuf) >= DefaultPerfBufferSamples || s.perfBytes+size > DefaultPerfBufferBytes) {
+			s.perfBytes -= s.perfSizes[0]
+			s.perfBuf, s.perfSizes = s.perfBuf[1:], s.perfSizes[1:]
 			s.perfDropped++
 		}
-		s.perfBuf = append(s.perfBuf, pp)
+		if size > DefaultPerfBufferBytes {
+			s.perfDropped++
+		} else {
+			s.perfBuf, s.perfSizes = append(s.perfBuf, pp), append(s.perfSizes, size)
+			s.perfBytes += size
+		}
 		s.mu.Unlock()
 	case PushProgress:
 		// Channel-thread heartbeats while main work is queued. Counts as
@@ -515,11 +572,15 @@ func (s *Session) handlePush(env *Envelope) {
 // the read loop before handing off to normal frame routing — but
 // implemented as a one-shot ReadFrame here so the dispatcher logic
 // stays simple.
-func (s *Session) handshake() error {
+func (s *Session) handshake() error { return s.handshakeChecked(nil) }
+
+// handshakeChecked is handshake with a gate on the hello: check runs before
+// any HelloAck is sent, so a refused app never sees the channel go live.
+func (s *Session) handshakeChecked(check func(*Hello) error) error {
 	if err := s.conn.SetReadDeadline(time.Now().Add(HelloTimeout)); err != nil {
 		return err
 	}
-	env, err := ReadFrame(s.conn)
+	env, err := ReadFrameLimit(s.conn, MaxHelloBytes)
 	if err != nil {
 		return fmt.Errorf("appchannel: hello read: %w", err)
 	}
@@ -539,6 +600,15 @@ func (s *Session) handshake() error {
 			Error: &RPCError{Code: ErrCodeInvalidParams, Message: "malformed hello: " + err.Error()},
 		})
 		return fmt.Errorf("appchannel: bad hello: %w", err)
+	}
+	if check != nil {
+		if err := check(&hello); err != nil {
+			_ = s.writeEnvelope(&Envelope{
+				ID:    env.ID,
+				Error: &RPCError{Code: ErrCodeInvalidParams, Message: "hello refused: " + err.Error()},
+			})
+			return fmt.Errorf("appchannel: hello refused: %w", err)
+		}
 	}
 
 	// Accept every method the app advertised (engine + app-registered).
@@ -681,9 +751,10 @@ type Listener struct {
 	stopOnce          sync.Once
 	stopped           bool
 	lan               bool
-	// dialIn marks a listener that exists only to key sessions an app opened
-	// on its own through the dial-in port (dialin.go). It owns no socket
-	// until a spyder launch for the same key asks for one.
+	// dialIn marks a socketless listener that keys sessions an app opened on
+	// its own through the dial-in port (dialin.go). Its key's device id is
+	// the authenticated peer (IsDialInDevice), never a launched device.
+	// ID, Port, Key, listener, cancel, lan and dialIn are fixed at creation.
 	dialIn bool
 }
 
@@ -710,13 +781,18 @@ func (m *Manager) AcquireListener(key AppKey, lan bool) (*Listener, bool, error)
 	if key.DeviceID == "" || key.BundleID == "" {
 		return nil, false, fmt.Errorf("appchannel: GetOrCreateListener: key.DeviceID and key.BundleID are required")
 	}
+	if IsDialInDevice(key.DeviceID) {
+		return nil, false, fmt.Errorf("appchannel: device %q names a dial-in peer; spyder cannot launch onto it", key.DeviceID)
+	}
 	m.mu.Lock()
 	if l, ok := m.keyed[key]; ok {
 		m.mu.Unlock()
-		l.Touch()
-		if err := l.bindIfDialInOnly(lan); err != nil {
-			return nil, false, err
+		if l.dialIn {
+			// Unreachable while dial-in device ids keep their own namespace;
+			// a launch must never join or displace an app's own connection.
+			return nil, false, fmt.Errorf("appchannel: %v is held by a dial-in session", key)
 		}
+		l.Touch()
 		if l.lan != lan {
 			return nil, false, fmt.Errorf("appchannel: listener %v already uses LAN=%t", key, l.lan)
 		}
@@ -734,6 +810,9 @@ func (m *Manager) AcquireListener(key AppKey, lan bool) (*Listener, bool, error)
 		m.mu.Unlock()
 		// We lost the race; tear down the duplicate.
 		l.Stop()
+		if existing.dialIn {
+			return nil, false, fmt.Errorf("appchannel: %v is held by a dial-in session", key)
+		}
 		existing.Touch()
 		if existing.lan != lan {
 			return nil, false, fmt.Errorf("appchannel: listener %v already uses LAN=%t", key, existing.lan)
@@ -902,16 +981,17 @@ func (l *Listener) SetCleanup(fn func()) {
 
 func (l *Listener) stop() {
 	l.cancel()
+	// stopped is set first: serve refuses a session that arrives after this
+	// point, so none can register on a listener that is going away.
 	l.mu.Lock()
-	ln := l.listener
+	l.stopped = true
 	l.mu.Unlock()
-	if ln != nil {
-		_ = ln.Close()
+	if l.listener != nil {
+		_ = l.listener.Close()
 		<-l.done
 	}
 	l.mu.Lock()
 	cleanup := l.cleanup
-	l.stopped = true
 	l.mu.Unlock()
 	if cleanup != nil {
 		cleanup()

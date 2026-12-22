@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -226,6 +227,17 @@ func parseTimeArg(s string) (time.Time, error) {
 // than treating it as a transport fault.
 func toolErr(format string, args ...any) (*mcpgo.CallToolResult, error) {
 	return mcpgo.NewToolResultError(fmt.Sprintf(format, args...)), nil
+}
+
+// toolResultText joins a result's text content.
+func toolResultText(r *mcpgo.CallToolResult) string {
+	var parts []string
+	for _, c := range r.Content {
+		if t, ok := c.(mcpgo.TextContent); ok {
+			parts = append(parts, t.Text)
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 // toolText returns a successful CallToolResult carrying text.
@@ -620,9 +632,39 @@ func (h *Handler) handleScreenshotContext(ctx context.Context, args map[string]a
 // screenshots directory (~/.spyder/screenshots) for the 🎯T114 default
 // save-to-disk behaviour of the screenshot verbs.
 func defaultScreenshotPath(prefix, ext string) string {
+	// Every part is reduced to a plain file name, so the result is always
+	// a direct child of the screenshots directory whatever the caller passes.
+	if f, ok := screenshotFormat(ext); ok {
+		ext = f
+	} else {
+		ext = "png"
+	}
 	name := fmt.Sprintf("%s-%s.%s",
-		prefix, time.Now().UTC().Format("20060102-150405.000000000"), ext)
-	return filepath.Join(paths.ScreenshotsBase(), name)
+		sanitizeFilename(prefix), time.Now().UTC().Format("20060102-150405.000000000"), ext)
+	return filepath.Join(paths.ScreenshotsBase(), filepath.Base(name))
+}
+
+// screenshotFormat maps a reported image format onto the file extension
+// spyder writes and the MIME subtype it serves. Empty means png.
+func screenshotFormat(f string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(f)) {
+	case "", "png":
+		return "png", true
+	case "jpg", "jpeg":
+		return "jpeg", true
+	case "webp":
+		return "webp", true
+	}
+	return "", false
+}
+
+// truncateRunes shortens s to at most n runes for quoting in messages.
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
 }
 
 // pngDimensions best-effort decodes a PNG header for its dimensions.
@@ -1783,8 +1825,15 @@ func isADBTransportAddress(ref string) bool {
 	if strings.HasPrefix(ref, "emulator-") {
 		return true
 	}
+	if appchannel.IsDialInDevice(ref) {
+		return false // tailnet:<node> would otherwise parse as host:port
+	}
 	host, port, err := net.SplitHostPort(ref)
-	return err == nil && host != "" && port != ""
+	if err != nil || host == "" {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n > 0 && n <= 65535
 }
 
 func listWithTimeout(a device.Adapter, d time.Duration) []device.Info {

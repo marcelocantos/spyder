@@ -32,6 +32,11 @@ func (m *Manager) SpawnInstance(ctx context.Context, factory *Session, req Spawn
 	if factory == nil {
 		return nil, fmt.Errorf("appchannel: spawn: nil factory session")
 	}
+	if factory.DialIn {
+		// A factory hands out sessions spyder then trusts as its own; an app
+		// that dialled in is trusted only as itself.
+		return nil, fmt.Errorf("appchannel: session %s dialled in on its own and cannot act as a factory", factory.ID)
+	}
 	if hi := factory.HelloInfo(); hi != nil && !slices.Contains(MethodNames(hi.Methods), MethodSpawnInstance) {
 		return nil, fmt.Errorf("appchannel: session %s is not a factory (no %s capability)",
 			factory.ID, MethodSpawnInstance)
@@ -49,7 +54,8 @@ func (m *Manager) SpawnInstance(ctx context.Context, factory *Session, req Spawn
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		for _, s := range m.Sessions() {
-			if !before[s.ID] {
+			// A dial-in arriving meanwhile is never the spawned instance.
+			if !before[s.ID] && !s.DialIn {
 				return s, nil
 			}
 		}

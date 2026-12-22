@@ -245,7 +245,7 @@ func (h *Handler) handleGames(args map[string]any) (*mcpgo.CallToolResult, error
 	factories := []map[string]string{}
 	if h.appChannel != nil {
 		for _, s := range h.appChannel.Sessions() {
-			if s.Supports(appchannel.MethodSpawnInstance) {
+			if s.Supports(appchannel.MethodSpawnInstance) && !s.DialIn {
 				factories = append(factories, map[string]string{
 					"session_id": s.ID,
 					"app_name":   s.HelloInfo().AppName,
