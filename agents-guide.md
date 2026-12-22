@@ -1050,6 +1050,13 @@ with that pair (`app_*`, `app_exec`, `ensure_session` all accept it);
   take, and an app without the method is left alone. A lab run that wants
   sound unmutes it itself afterwards. A self-update carries the mute to the
   new version.
+- **No dialogs in the lab.** Before any launch (`launch_app`, `app_spawn`,
+  `deploy_app`, `ensure_session`, `launch_player`) of an Android app the
+  device reports as a debug build (`FLAG_DEBUGGABLE`), spyder grants it
+  `POST_NOTIFICATIONS` with `pm grant`, so a dev build's "Updated — tap to
+  reopen" notice never meets the Android 13+ permission dialog. Release
+  builds, apps that do not declare the permission and devices older than
+  Android 13 are left alone; a failed grant is logged, never fatal.
 
 ### Dev builds update themselves (Android)
 

@@ -26,6 +26,11 @@ func (h *Handler) muteTakenDialIn(s *appchannel.Session) {
 	if s == nil || !s.DialIn {
 		return
 	}
+	if !s.Supports("audio_set_muted") {
+		// An app that never announced the call has nothing to mute: ask no
+		// question it cannot answer, and nothing to retry.
+		return
+	}
 	err := s.TakeOnce(func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), muteCallTimeout)
 		defer cancel()

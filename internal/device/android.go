@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -439,7 +440,11 @@ func launchExtras(env map[string]string) []string {
 		args = append(args, "--es", k, env[k])
 	}
 	var id [16]byte
-	if _, err := rand.Read(id[:]); err == nil {
+	if _, err := rand.Read(id[:]); err != nil {
+		// No stamp: the app cannot tell a relaunch from a launch, so a
+		// restored task may redial a stale channel or re-apply a mute.
+		slog.Warn("android launch: no launch id stamped; a relaunch of this launch cannot be recognised", "err", err)
+	} else {
 		args = append(args, "--es", LaunchIDExtra, hex.EncodeToString(id[:]))
 	}
 	return args

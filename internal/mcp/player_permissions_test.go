@@ -150,3 +150,88 @@ func TestLaunchPlayer_AndroidDeployGrantsBetweenInstallAndLaunch(t *testing.T) {
 		t.Fatalf("steps = %v, want %v", steps, want)
 	}
 }
+
+// debuggableAdapter is a granting adapter that also knows which apps are
+// debug builds.
+type debuggableAdapter struct {
+	*grantingAdapter
+	debuggable map[string]bool
+	err        error
+}
+
+func (d *debuggableAdapter) IsDebuggableApp(ctx context.Context, id, pkg string) (bool, error) {
+	return d.debuggable[pkg], d.err
+}
+
+// A debug build gets POST_NOTIFICATIONS before it launches, so a lab run
+// never meets the Android 13+ dialog; a release build is left alone.
+func TestLaunchApp_AndroidDebugBuildGrantsNotifications(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		debuggable bool
+		want       int
+	}{{"debug build", true, 1}, {"release build", false, 0}} {
+		t.Run(c.name, func(t *testing.T) {
+			var order []string
+			g := &grantingAdapter{}
+			android := &debuggableAdapter{grantingAdapter: g, debuggable: map[string]bool{"com.squz.tiltbuggy": c.debuggable}}
+			g.stubAdapter = &stubAdapter{launchApp: func(id, bundle string, env map[string]string) error {
+				order = append(order, fmt.Sprintf("launch after %d grant(s)", len(g.calls)))
+				return nil
+			}}
+			h := newHandlerWithStubs(t, nil, android)
+			r := dispatchJSON(t, h, "launch_app", map[string]any{"device": "Raspberry", "bundle_id": "com.squz.tiltbuggy"})
+			if r.IsError {
+				t.Fatalf("launch_app: %s", resultText(t, &r))
+			}
+			if len(g.calls) != c.want {
+				t.Fatalf("grants = %v, want %d", g.calls, c.want)
+			}
+			if c.want == 1 {
+				if got := g.calls[0]; got.pkg != "com.squz.tiltbuggy" || got.perm != device.AndroidNotificationsPermission {
+					t.Fatalf("grant = %+v", got)
+				}
+				if len(order) != 1 || order[0] != "launch after 1 grant(s)" {
+					t.Fatalf("launch order = %v, want the grant first", order)
+				}
+			}
+		})
+	}
+}
+
+// Failures to probe or to grant never fail the launch.
+func TestLaunchApp_AndroidDebugBuildNotificationGrantNotFatal(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		probe  error
+		result error
+	}{
+		{"probe fails", fmt.Errorf("adb: offline"), nil},
+		{"pre-Android 13", nil, fmt.Errorf("pm grant: %w", device.ErrAndroidPermissionUnknown)},
+		{"undeclared", nil, fmt.Errorf("pm grant: %w", device.ErrAndroidPermissionNotRequested)},
+		{"pm fails", nil, fmt.Errorf("pm grant: exit status 255")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			launched := 0
+			g := &grantingAdapter{result: c.result, stubAdapter: &stubAdapter{
+				launchApp: func(id, bundle string, env map[string]string) error { launched++; return nil },
+			}}
+			android := &debuggableAdapter{grantingAdapter: g, debuggable: map[string]bool{"com.squz.tiltbuggy": true}, err: c.probe}
+			h := newHandlerWithStubs(t, nil, android)
+			r := dispatchJSON(t, h, "launch_app", map[string]any{"device": "Raspberry", "bundle_id": "com.squz.tiltbuggy"})
+			if r.IsError || launched != 1 {
+				t.Fatalf("IsError=%v launched=%d", r.IsError, launched)
+			}
+		})
+	}
+}
+
+// The real Android adapter can tell debug builds; the iOS one cannot.
+func TestDebuggableAppCheckerImplementations(t *testing.T) {
+	if _, ok := any(&device.AndroidAdapter{}).(device.DebuggableAppChecker); !ok {
+		t.Fatal("AndroidAdapter must implement DebuggableAppChecker")
+	}
+	if _, ok := any(&device.IOSAdapter{}).(device.DebuggableAppChecker); ok {
+		t.Fatal("IOSAdapter must not implement DebuggableAppChecker")
+	}
+}
