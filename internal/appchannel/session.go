@@ -155,6 +155,11 @@ type Session struct {
 	// copied from Manager at accept time. Invoked from noteProgress.
 	onProgress func()
 
+	// onRequest services app → spyder requests (app_requests.go), copied
+	// from Manager at accept time; requestSlots bounds how many run at once.
+	onRequest    RequestHandler
+	requestSlots chan struct{}
+
 	// State captures: per-session table of background pollers that
 	// sample state_query{slice} on a fixed interval. Each captureID
 	// is unique within a session.
@@ -495,12 +500,7 @@ func (s *Session) handleFrame(env *Envelope) {
 	case env.IsPush():
 		s.handlePush(env)
 	case env.IsRequest():
-		// App-initiated requests aren't currently used; respond with
-		// "method not found" rather than dropping silently.
-		_ = s.writeEnvelope(&Envelope{
-			ID:    env.ID,
-			Error: &RPCError{Code: ErrCodeMethodNotFound, Message: fmt.Sprintf("spyder does not service %q", env.Method)},
-		})
+		s.handleAppRequest(env)
 	}
 }
 
@@ -664,6 +664,9 @@ type Manager struct {
 
 	// onProgress is copied onto each accepted Session (🎯T103.1).
 	onProgress func()
+
+	// onRequest is copied onto each accepted Session (🎯T345).
+	onRequest RequestHandler
 }
 
 // NewManager returns a Manager with the GC sweeper running.
@@ -1064,6 +1067,8 @@ func (l *Listener) handleConn(ctx context.Context, conn net.Conn) {
 		pending:       map[uint64]*pending{},
 		stateCaptures: map[string]*StateCapture{},
 		onProgress:    l.mgr.progressHook(),
+		onRequest:     l.mgr.requestHook(),
+		requestSlots:  make(chan struct{}, maxAppRequests),
 	}
 
 	if err := s.handshake(); err != nil {

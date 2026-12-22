@@ -117,3 +117,9 @@ func CaptureDir(id string) string {
 func PigeonDir() string {
 	return filepath.Join(Base(), "pigeon")
 }
+
+// AndroidDevBuildsBase returns the store of published Android development
+// builds (~/.spyder/builds/android), one directory per package (🎯T345).
+func AndroidDevBuildsBase() string {
+	return filepath.Join(Base(), "builds", "android")
+}

@@ -1032,6 +1032,29 @@ with that pair (`app_*`, `app_exec`, `ensure_session` all accept it);
   `SPYDER_APP_CHANNEL`; the app serves that first and falls back to dial-in
   when it ends. The two are separate sessions under separate keys.
 
+### Dev builds update themselves (Android)
+
+A dev build that dials in also keeps itself current (🎯T345). `spyder
+publish-build <app.apk>` (ge: `make ge/android-publish`) reads the APK's
+package and versionCode and makes it the build spyder offers to running
+copies of that package. It writes the store under
+`~/.spyder/builds/android/<package>/` directly, so any daemon serving that
+data directory picks it up within two seconds; a versionCode not above the
+current publication is refused unless `-force`.
+
+Over the existing app channel (no new port or protocol), the app asks
+`build_offer` (spyder → its own package's publication, or nil), hears
+`build_offered` pushes when it changes, and pulls `build_chunk {sha256,
+offset, length}` (at most 4 MiB a call; a superseded hash is refused) into
+a cache file it resumes after any interruption. Spyder serves only the
+current publication of the session's own package and decides nothing else:
+the app checks the hash of the bytes it installs, its own package name,
+the offered versionCode (above the running one) and the signer, then
+installs through PackageInstaller when it is paused or at its next launch.
+Android asks the user once per update until the app installed its own
+running build; after that updates are silent. `app_channel_list` shows each
+session's `version_code`.
+
 ### Worked example
 
 The one-verb path (🎯T118) — `ensure_session` deploys if needed, launches,

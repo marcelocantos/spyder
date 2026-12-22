@@ -329,6 +329,9 @@ type Hello struct {
 	// both are optional there.
 	BundleID string            `msgpack:"bundle_id,omitempty"`
 	Device   map[string]string `msgpack:"device,omitempty"`
+	// VersionCode is the installed build's Android versionCode, which a dev
+	// build that updates itself reports so its build is visible (🎯T345).
+	VersionCode int64 `msgpack:"version_code,omitempty"`
 }
 
 // HelloAck is spyder's response.

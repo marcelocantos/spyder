@@ -128,6 +128,9 @@ type sessionInfo struct {
 	// authenticated sender.
 	Transport string `json:"transport"`
 	Peer      string `json:"peer,omitempty"`
+	// VersionCode is the running build's Android versionCode when the app
+	// reports it (dev builds that update themselves, 🎯T345).
+	VersionCode int64 `json:"version_code,omitempty"`
 }
 
 func listenerInfoFrom(l *appchannel.Listener) listenerInfo {
@@ -164,6 +167,7 @@ func sessionInfoFrom(s *appchannel.Session) sessionInfo {
 	if h := s.HelloInfo(); h != nil {
 		info.AppName = h.AppName
 		info.AppVersion = h.AppVersion
+		info.VersionCode = h.VersionCode
 		info.Methods = appchannel.MethodNames(h.Methods)
 	}
 	return info

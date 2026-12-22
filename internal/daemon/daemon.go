@@ -32,6 +32,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/baselines"
 	"github.com/marcelocantos/spyder/internal/dashboard"
 	"github.com/marcelocantos/spyder/internal/datalock"
+	"github.com/marcelocantos/spyder/internal/devbuild"
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/goios"
 	"github.com/marcelocantos/spyder/internal/health"
@@ -154,6 +155,11 @@ func Run(ctx context.Context, cfg Config) error {
 	// Development builds that baked in this machine's address open the
 	// same app channel unprompted (dialin.go).
 	if mcpHandler != nil && appChanMgr != nil {
+		// Dev builds pull their newer published builds over that channel
+		// (devbuilds.go). Installed before any session can be accepted.
+		builds := newDevBuilds(devbuild.Store{Root: paths.AndroidDevBuildsBase()}, appChanMgr)
+		appChanMgr.SetRequestHandler(builds.handle)
+		go builds.watch(ctx)
 		startDialIn(ctx, cfg.Guest, mcpHandler, appChanMgr)
 	}
 	// Independent event waits and callbacks must finish before Run returns.
