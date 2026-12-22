@@ -1872,6 +1872,9 @@ func TestLaunchRefusalUnwindsOnlyNewReverse(t *testing.T) {
 		if strings.Contains(strings.Join(args, " "), "resolve-activity") {
 			return []byte("com.example.app/.Main"), nil, nil
 		}
+		if len(args) > 4 && args[2] == "shell" && args[3] == "dumpsys" && args[4] == "package" {
+			return nil, nil, nil // the debug-build probe: not installed, not debuggable, no write
+		}
 		writes = append(writes, strings.Join(args, " "))
 		return nil, nil, nil
 	})
@@ -1957,6 +1960,8 @@ func TestReusedChannelRepairsOnlyMissingReverse(t *testing.T) {
 					return nil, nil, nil
 				case strings.Contains(op, "resolve-activity"):
 					return []byte("com.example.app/.Main"), nil, nil
+				case strings.HasPrefix(op, "shell dumpsys package "):
+					return nil, nil, nil // the debug-build probe: not debuggable, no write
 				default:
 					writes = append(writes, op)
 					return nil, nil, nil
