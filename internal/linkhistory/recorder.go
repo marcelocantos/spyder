@@ -94,17 +94,23 @@ func (r *Recorder) Link(id string) (telemetry.Link, bool) {
 func (r *Recorder) Observe(source, platform string, at time.Time, links map[string]telemetry.Link) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.looked[platform] {
-		r.looked[platform] = true
+	first := !r.looked[platform]
+	if first {
 		source = SourceStartup
 	}
+	stored := true
 	for id, l := range links {
-		r.apply(source, platform, id, at, l)
+		stored = r.apply(source, platform, id, at, l) && stored
 	}
 	for id, was := range r.last {
 		if _, still := links[id]; !still && r.platform[id] == platform && was.Attached() {
-			r.apply(source, platform, id, at, telemetry.Link{Transport: telemetry.TransportNone})
+			stored = r.apply(source, platform, id, at, telemetry.Link{Transport: telemetry.TransportNone}) && stored
 		}
+	}
+	// A first look whose events could not be stored is still the first
+	// look next time, so its retry keeps the startup label.
+	if first && stored {
+		r.looked[platform] = true
 	}
 }
 
@@ -136,8 +142,9 @@ func (r *Recorder) Refine(id string, at time.Time, speed, port string) {
 	r.apply(SourceSample, r.platform[id], id, at, now)
 }
 
-// apply records the change from the last known link to now, if any.
-func (r *Recorder) apply(source, platform, id string, at time.Time, now telemetry.Link) {
+// apply records the change from the last known link to now, if any, and
+// reports whether the observation is now stored (or needed no storing).
+func (r *Recorder) apply(source, platform, id string, at time.Time, now telemetry.Link) bool {
 	was := r.last[id]
 	if was.Transport == "" {
 		was.Transport = telemetry.TransportNone
@@ -158,12 +165,12 @@ func (r *Recorder) apply(source, platform, id string, at time.Time, now telemetr
 		now.USBSpeed, now.USBPort = "", ""
 	}
 	kind := Classify(was, now)
-	r.last[id] = now
 	if platform != "" {
 		r.platform[id] = platform
 	}
 	if kind == "" {
-		return
+		r.last[id] = now
+		return true
 	}
 	alias := ""
 	if r.names != nil {
@@ -174,12 +181,16 @@ func (r *Recorder) apply(source, platform, id string, at time.Time, now telemetr
 		ev.Detail = "found when spyder started; it was not watching before this"
 	}
 	if err := r.db.AddEvent(ev, alias, platform); err != nil {
-		slog.Warn("linkhistory: store event failed", "device", id, "kind", kind, "error", err)
-		return
+		// The new link is not remembered, so the next observation still
+		// differs from the last stored one and the event is retried.
+		slog.Warn("linkhistory: store event failed; will retry on the next observation", "device", id, "kind", kind, "error", err)
+		return false
 	}
+	r.last[id] = now
 	slog.Info("device link changed", "device", id, "alias", alias, "kind", kind,
 		"transport", now.Transport, "was", was.Transport, "auth", now.Auth,
 		"usb_speed", now.USBSpeed, "usb_port", now.USBPort, "source", source)
+	return true
 }
 
 // Classify names the most significant difference between two links, or

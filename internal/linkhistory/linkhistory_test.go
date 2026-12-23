@@ -273,3 +273,29 @@ func TestClassifyPriority(t *testing.T) {
 		}
 	}
 }
+
+// A link whose event could not be stored is not remembered as seen: the
+// next observation tries again instead of finding "no change".
+func TestRecorderRetriesAnEventTheDatabaseRefused(t *testing.T) {
+	rec, db := newRecorder(t)
+	at := func(s int) time.Time { return base.Add(time.Duration(s) * time.Second) }
+	if _, err := db.SQL().Exec(`ALTER TABLE link_events RENAME TO link_events_away`); err != nil {
+		t.Fatal(err)
+	}
+	rec.Observe(SourceADB, "android", at(0), map[string]telemetry.Link{s24: usb("5 Gb/s", "14:2.1")})
+	if _, ok := rec.Link(s24); ok {
+		t.Error("a link whose insert failed was remembered as current")
+	}
+	if _, err := db.SQL().Exec(`ALTER TABLE link_events_away RENAME TO link_events`); err != nil {
+		t.Fatal(err)
+	}
+	rec.Observe(SourceADB, "android", at(5), map[string]telemetry.Link{s24: usb("5 Gb/s", "14:2.1")})
+	evs, err := db.Events(telemetry.EventQuery{})
+	if err != nil || len(evs) != 1 || evs[0].Kind != telemetry.KindConnected {
+		t.Fatalf("after retry: %+v, %v", evs, err)
+	}
+	// The failed first look is still a first look: its retry says so.
+	if evs[0].Source != SourceStartup {
+		t.Errorf("retried first look source = %q, want %q", evs[0].Source, SourceStartup)
+	}
+}
