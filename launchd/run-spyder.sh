@@ -50,5 +50,13 @@ if [ "${1:-}" = "--print-bin" ]; then
   exit 0
 fi
 
+# The relay's registration token lives in the login keychain, never in a file.
+# A lookup that fails leaves it unset: an open relay still works, a restricted
+# one refuses the registration and spyder logs it and retries (🎯T93.2).
+if [ -z "${SPYDER_PIGEON_RELAY_TOKEN:-}" ] && command -v security >/dev/null 2>&1; then
+  SPYDER_PIGEON_RELAY_TOKEN="$(timeout 5 security find-generic-password -s carrier-pigeon-token -a "$USER" -w 2>/dev/null || true)"
+  export SPYDER_PIGEON_RELAY_TOKEN
+fi
+
 echo "spyder: running $BIN serve (SPYDER_ADDR=$SPYDER_ADDR)" >&2
 exec "$BIN" serve

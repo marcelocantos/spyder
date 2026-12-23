@@ -94,6 +94,9 @@ type Config struct {
 	// PigeonRelayCA is an optional PEM file of certificates to trust for
 	// a private relay (otherwise the system roots).
 	PigeonRelayCA string
+	// PigeonRelayToken is the bearer token presented when registering with
+	// the relay; "" sends none (an open relay).
+	PigeonRelayToken string
 	// PigeonStateDir overrides where the pigeon identity and bindings
 	// live (default paths.PigeonDir()).
 	PigeonStateDir string
@@ -733,7 +736,7 @@ func buildPigeon(cfg Config, relay *streamrelay.Relay) (*pigeonback.Backend, err
 	if dir == "" {
 		dir = paths.PigeonDir()
 	}
-	pcfg := pigeonback.Config{StreamRelay: relay, StateDir: dir, RelayURL: cfg.PigeonRelay, LAN: true}
+	pcfg := pigeonback.Config{StreamRelay: relay, StateDir: dir, RelayURL: cfg.PigeonRelay, Token: cfg.PigeonRelayToken, LAN: true}
 	if cfg.PigeonRelay != "" && cfg.PigeonRelayCA != "" {
 		// A relay CA that cannot be trusted is a fault the operator must see
 		// (🎯T290): silently dropping the relay would make the pigeon verbs

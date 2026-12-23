@@ -25,6 +25,14 @@ import (
 // relay's URL and a client TLS config that trusts it.
 func StartRelay(t testing.TB) (string, *tls.Config) {
 	t.Helper()
+	return StartRelayAuth(t, pigeon.Auth{})
+}
+
+// StartRelayAuth is StartRelay with the relay's admission rules set, as
+// the public relay's are when it has a registration token
+// (pigeon.BearerTokenAuth).
+func StartRelayAuth(t testing.TB, auth pigeon.Auth) (string, *tls.Config) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +53,7 @@ func StartRelay(t testing.TB) (string, *tls.Config) {
 	}
 	srvTLS := &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
 
-	wt, err := pigeon.NewWebTransportServer("127.0.0.1:0", srvTLS, pigeon.Auth{})
+	wt, err := pigeon.NewWebTransportServer("127.0.0.1:0", srvTLS, auth)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +62,7 @@ func StartRelay(t testing.TB) (string, *tls.Config) {
 		t.Fatal(err)
 	}
 	port := udp.LocalAddr().(*net.UDPAddr).Port
-	q := pigeon.NewQUICServer(fmt.Sprintf("127.0.0.1:%d", port), srvTLS, pigeon.Auth{}, wt.Hub())
+	q := pigeon.NewQUICServer(fmt.Sprintf("127.0.0.1:%d", port), srvTLS, auth, wt.Hub())
 	go q.ServeWithTLS(udp, srvTLS)
 	t.Cleanup(func() { _ = q.Close(); _ = wt.Close() })
 

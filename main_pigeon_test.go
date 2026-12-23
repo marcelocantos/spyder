@@ -21,6 +21,7 @@ func TestParsePigeonFlags(t *testing.T) {
 		rest     []string
 		relay    string
 		ca       string
+		token    string
 		parseErr bool
 	}{
 		{name: "default", args: []string{"--addr", ":3131"}, rest: []string{"--addr", ":3131"}, relay: pigeonback.DefaultRelayURL},
@@ -29,6 +30,7 @@ func TestParsePigeonFlags(t *testing.T) {
 		{name: "flag wins", args: []string{"--pigeon-relay", "https://f.example", "--addr", ":1"}, env: map[string]string{pigeonRelayEnv: "https://r.example"}, rest: []string{"--addr", ":1"}, relay: "https://f.example"},
 		{name: "flag empty disables", args: []string{"--pigeon-relay", ""}, relay: ""},
 		{name: "ca flag", args: []string{"--pigeon-relay-ca", "/x.pem"}, relay: pigeonback.DefaultRelayURL, ca: "/x.pem"},
+		{name: "token from env only", args: []string{"--addr", ":1"}, env: map[string]string{pigeonRelayTokenEnv: "t0k"}, rest: []string{"--addr", ":1"}, relay: pigeonback.DefaultRelayURL, token: "t0k"},
 		{name: "missing value", args: []string{"--pigeon-relay"}, parseErr: true},
 	}
 	for _, tc := range cases {
@@ -43,7 +45,7 @@ func TestParsePigeonFlags(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(rest, tc.rest) || cfg.relay != tc.relay || cfg.ca != tc.ca {
+			if !reflect.DeepEqual(rest, tc.rest) || cfg.relay != tc.relay || cfg.ca != tc.ca || cfg.token != tc.token {
 				t.Fatalf("rest=%q cfg=%+v", rest, cfg)
 			}
 		})

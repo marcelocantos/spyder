@@ -142,7 +142,9 @@ Serve:
   machine from anywhere. --pigeon-relay, then SPYDER_PIGEON_RELAY, then
   https://carrier-pigeon.fly.dev; an empty value disables pigeon.
   --pigeon-relay-ca / SPYDER_PIGEON_RELAY_CA trusts a private relay's
-  certificate. An unreachable relay is retried and never stops serve.
+  certificate. SPYDER_PIGEON_RELAY_TOKEN is the bearer token a relay that
+  restricts registration expects (environment only). An unreachable relay
+  is retried and never stops serve.
 
 Run:
   spyder run [--device <alias> | --on PREDICATE] [--timeout DURATION]
@@ -247,6 +249,7 @@ func runServe(args []string) {
 		// iOS tunnel and runners, and manages none of them.
 		Guest:       version == "dev" && os.Getenv("SPYDER_OWNER") != "1",
 		PigeonRelay: pigeonCfg.relay, PigeonRelayCA: pigeonCfg.ca,
+		PigeonRelayToken: pigeonCfg.token,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "serve: %v\n", err)
 		exitlog.Record(1, "serve: "+err.Error())
@@ -259,12 +262,16 @@ func runServe(args []string) {
 type pigeonServeConfig struct {
 	relay string // "" disables the pigeon path
 	ca    string // optional PEM file to trust for the relay
+	token string // optional registration token, from SPYDER_PIGEON_RELAY_TOKEN
 }
 
 // Environment overrides for the pigeon relay (🎯T93.2).
 const (
 	pigeonRelayEnv   = "SPYDER_PIGEON_RELAY"
 	pigeonRelayCAEnv = "SPYDER_PIGEON_RELAY_CA"
+	// pigeonRelayTokenEnv carries the relay's registration token. It is
+	// environment-only, never a flag: a flag shows in the process list.
+	pigeonRelayTokenEnv = "SPYDER_PIGEON_RELAY_TOKEN"
 )
 
 // parsePigeonFlags removes --pigeon-relay / --pigeon-relay-ca from args and
@@ -300,6 +307,7 @@ func parsePigeonFlags(args []string, lookupEnv func(string) (string, bool)) ([]s
 	if !caSet {
 		cfg.ca, _ = lookupEnv(pigeonRelayCAEnv)
 	}
+	cfg.token, _ = lookupEnv(pigeonRelayTokenEnv)
 	return rest, cfg, nil
 }
 
