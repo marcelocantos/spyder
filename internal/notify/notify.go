@@ -100,7 +100,7 @@ type Manager struct {
 
 func Open(path string, wait WaitConnected) (*Manager, error) {
 	m := &Manager{path: path, records: map[string]record{}, jobs: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), notices: map[string]chan struct{}{}, sourceWake: make(chan struct{}, 1), wait: wait,
-		client: &http.Client{Timeout: deliveryTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+		client: newClient()}
 	b, err := os.ReadFile(path)
 	if err == nil {
 		if err = json.Unmarshal(b, &m.records); err != nil {
@@ -412,14 +412,45 @@ func (m *Manager) deliverEvent(ctx context.Context, webhook string, event Event)
 	if err != nil {
 		return err
 	}
+	return post(ctx, m.client, webhook, event.EventID, body)
+}
+
+// newClient is the HTTP client every spyder webhook is posted with. It
+// never follows a redirect: the receiver named one URL, and a redirect
+// would send the body (and resend the request) somewhere it did not name.
+func newClient() *http.Client {
+	return &http.Client{Timeout: deliveryTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+var sharedClient = newClient()
+
+// Post sends body to a webhook as JSON. It is the one way spyder posts to
+// a webhook (notifications, pending actions, standing orders). A webhook
+// URL is a bearer credential, so no error from here carries it, or
+// anything the receiver sent back: Go's transport errors quote the full
+// URL, and these errors are stored and listed to callers.
+func Post(ctx context.Context, webhook, eventID string, body []byte) error {
+	return post(ctx, sharedClient, webhook, eventID, body)
+}
+
+func post(ctx context.Context, client *http.Client, webhook, eventID string, body []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, webhook, bytes.NewReader(body))
 	if err != nil {
 		return errors.New("invalid callback request")
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Spyder-Event-ID", event.EventID)
-	res, err := m.client.Do(req)
+	if eventID != "" {
+		req.Header.Set("X-Spyder-Event-ID", eventID)
+	}
+	res, err := client.Do(req)
 	if err != nil {
+		// Say what kind of failure it was without quoting the error.
+		switch {
+		case errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err):
+			return errors.New("callback transport failed: timed out (URL redacted)")
+		case errors.Is(err, context.Canceled):
+			return errors.New("callback transport failed: cancelled (URL redacted)")
+		}
 		return errors.New("callback transport failed (URL redacted)")
 	}
 	defer res.Body.Close()

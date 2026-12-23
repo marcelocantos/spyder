@@ -9,13 +9,11 @@
 package mcp
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -322,20 +320,9 @@ func postStandingWebhook(ctx context.Context, r standing.Report) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, pendingWebhookTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.WebhookURL, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("webhook: %w", err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("webhook: HTTP %d", resp.StatusCode)
-	}
-	return nil
+	// notify.Post never follows a redirect and never puts the URL in an
+	// error: this error is stored as report_error and listed by `orders`.
+	return notify.Post(ctx, r.WebhookURL, "", body)
 }
 
 func retryAtJSON(t time.Time) any {
