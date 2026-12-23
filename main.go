@@ -35,6 +35,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/reservations"
 	"github.com/marcelocantos/spyder/internal/runs"
 	"github.com/marcelocantos/spyder/internal/scriptlib"
+	"github.com/marcelocantos/spyder/internal/secretenv"
 )
 
 //go:embed agents-guide.md
@@ -225,7 +226,7 @@ func runServe(args []string) {
 	if err := exitlog.InstallCrashOutput(version); err != nil {
 		fmt.Fprintf(os.Stderr, "serve: exit log unavailable: %v\n", err)
 	}
-	args, pigeonCfg, err := parsePigeonFlags(args, os.LookupEnv)
+	args, pigeonCfg, err := parsePigeonFlags(args, serveEnv)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		exitlog.Record(2, err.Error())
@@ -273,6 +274,16 @@ const (
 	// environment-only, never a flag: a flag shows in the process list.
 	pigeonRelayTokenEnv = "SPYDER_PIGEON_RELAY_TOKEN"
 )
+
+// serveEnv is `spyder serve`'s environment lookup. A secret is taken, not
+// just read: it is unset in this process the moment it is read, so no
+// child the daemon starts inherits it (internal/secretenv).
+func serveEnv(key string) (string, bool) {
+	if key == pigeonRelayTokenEnv {
+		return secretenv.Take(key)
+	}
+	return os.LookupEnv(key)
+}
 
 // parsePigeonFlags removes --pigeon-relay / --pigeon-relay-ca from args and
 // resolves the relay: the flag, then SPYDER_PIGEON_RELAY (set but empty

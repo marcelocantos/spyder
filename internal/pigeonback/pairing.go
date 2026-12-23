@@ -160,17 +160,37 @@ func (b *Backend) BeginPairing(ctx context.Context, args BeginPairingArgs) (Pair
 		return PairingInfo{}, err
 	}
 	var cer *pairing.Ceremony
+	// A relay that refuses the registration (a missing or wrong token)
+	// answers at once, so retrying without a pause would hammer it; back
+	// off as the backend's own registration does. An attempt that only ran
+	// out of time says nothing about why the relay is not answering, so the
+	// error returned when ctx ends is the last one that had a cause.
+	backoff := registerBackoffMin
+	var cause error
 	for {
 		actx, stop := context.WithTimeout(ctx, pairDialAttempt)
 		cer, err = p.Accept(actx)
+		timedOut := actx.Err() != nil
 		stop()
 		if err == nil {
 			break
 		}
+		if !timedOut {
+			cause = err
+		}
 		if ctx.Err() != nil || b.ctx.Err() != nil {
+			if cause != nil {
+				err = cause
+			}
 			return PairingInfo{}, fmt.Errorf("pigeon pairing: %w", err)
 		}
-		slog.Warn("pigeon: pairing registration attempt failed; retrying", "error", err)
+		slog.Warn("pigeon: pairing registration attempt failed; retrying", "error", err, "retry_in", backoff)
+		select {
+		case <-time.After(backoff):
+		case <-ctx.Done():
+		case <-b.ctx.Done():
+		}
+		backoff = min(backoff*2, registerBackoffMax)
 	}
 	var idBytes [pairingIDBytes]byte
 	if _, err := rand.Read(idBytes[:]); err != nil {
@@ -238,7 +258,7 @@ func (b *Backend) ensurePairer() (*pairing.Pairer, error) {
 		return b.pairer, nil
 	}
 	p, err := pairing.Register(b.ctx, &pairing.Args{
-		Relay: b.cfg.RelayURL, Identity: b.identity, TLS: b.cfg.TLS, TokenTTL: b.cfg.TokenTTL,
+		Relay: b.cfg.RelayURL, Identity: b.identity, TLS: b.cfg.TLS, Token: b.cfg.Token, TokenTTL: b.cfg.TokenTTL,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("pigeon pairing: %w", err)

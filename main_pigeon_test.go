@@ -4,7 +4,9 @@
 package main
 
 import (
+	"os/exec"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/marcelocantos/spyder/internal/pigeonback"
@@ -49,5 +51,33 @@ func TestParsePigeonFlags(t *testing.T) {
 				t.Fatalf("rest=%q cfg=%+v", rest, cfg)
 			}
 		})
+	}
+}
+
+// Secrets read from the environment are unset at read: `spyder serve`
+// starts adb, xcrun, fastlane and the owner's own commands, and each would
+// inherit the relay token. A spawned child must not see it, and the
+// ordinary settings stay in place.
+func TestServeEnvTakesTheRelayToken(t *testing.T) {
+	t.Setenv(pigeonRelayTokenEnv, "child-must-not-see-this")
+	t.Setenv(pigeonRelayEnv, "https://relay.example.test")
+
+	_, cfg, err := parsePigeonFlags(nil, serveEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.token != "child-must-not-see-this" || cfg.relay != "https://relay.example.test" {
+		t.Fatalf("config = %+v; want the token and the relay read", cfg)
+	}
+
+	out, err := exec.Command("env").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), pigeonRelayTokenEnv) || strings.Contains(string(out), "child-must-not-see-this") {
+		t.Errorf("a child process inherited the relay token:\n%s", out)
+	}
+	if !strings.Contains(string(out), pigeonRelayEnv+"=") {
+		t.Errorf("the relay setting should stay in the environment, not be taken with the secret")
 	}
 }

@@ -97,7 +97,7 @@ func pigeonDefinitions() []mcpgo.Tool {
 			mcpgo.WithBoolean("accept", mcpgo.Description("false rejects the pairing; default true")),
 		),
 		mcpgo.NewTool("pairings",
-			mcpgo.WithDescription("Pigeon backend status and the players bound to this spyder: {enabled, relay, instance_id, registered, last_error, lan_addr, bindings:[{peer_id, paired_at, connected}]}."),
+			mcpgo.WithDescription("Pigeon backend status and the players bound to this spyder: {enabled, relay, instance_id, registered, token_configured, last_error, lan_addr, bindings:[{peer_id, paired_at, connected}]}."),
 		),
 		mcpgo.NewTool("pairing_revoke",
 			mcpgo.WithDescription("Unbind a player (by peer_id from pairings) and end its live sessions. It must pair again to reconnect."),

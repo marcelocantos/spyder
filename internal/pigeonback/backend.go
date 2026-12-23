@@ -133,13 +133,16 @@ func (b *Backend) Enabled() bool { return b != nil && b.cfg.RelayURL != "" }
 
 // Status is the backend's state for `spyder pairings`.
 type Status struct {
-	Enabled    bool          `json:"enabled"`
-	Relay      string        `json:"relay,omitempty"`
-	InstanceID string        `json:"instance_id"`
-	Registered bool          `json:"registered"`
-	LastError  string        `json:"last_error,omitempty"`
-	LANAddr    string        `json:"lan_addr,omitempty"`
-	Bindings   []BindingInfo `json:"bindings"`
+	Enabled    bool   `json:"enabled"`
+	Relay      string `json:"relay,omitempty"`
+	InstanceID string `json:"instance_id"`
+	Registered bool   `json:"registered"`
+	// TokenConfigured reports whether a relay registration token is set.
+	// Never the token itself.
+	TokenConfigured bool          `json:"token_configured"`
+	LastError       string        `json:"last_error,omitempty"`
+	LANAddr         string        `json:"lan_addr,omitempty"`
+	Bindings        []BindingInfo `json:"bindings"`
 }
 
 // Status reports registration state and the bound players.
@@ -148,7 +151,7 @@ func (b *Backend) Status() Status {
 	defer b.mu.Unlock()
 	return Status{
 		Enabled: b.Enabled(), Relay: b.cfg.RelayURL, InstanceID: b.instanceID,
-		Registered: b.registered, LastError: b.lastErr, LANAddr: b.lanAddr,
+		Registered: b.registered, TokenConfigured: b.cfg.Token != "", LastError: b.lastErr, LANAddr: b.lanAddr,
 		Bindings: b.store.list(),
 	}
 }

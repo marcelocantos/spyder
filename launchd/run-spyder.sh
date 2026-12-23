@@ -50,13 +50,29 @@ if [ "${1:-}" = "--print-bin" ]; then
   exit 0
 fi
 
-# The relay's registration token lives in the login keychain, never in a file.
-# A lookup that fails leaves it unset: an open relay still works, a restricted
-# one refuses the registration and spyder logs it and retries (🎯T93.2).
-if [ -z "${SPYDER_PIGEON_RELAY_TOKEN:-}" ] && command -v security >/dev/null 2>&1; then
-  SPYDER_PIGEON_RELAY_TOKEN="$(timeout 5 security find-generic-password -s carrier-pigeon-token -a "$USER" -w 2>/dev/null || true)"
+# The relay's registration token lives in the login keychain, never in a file,
+# and goes only to the default relay: a token loaded for any other relay would
+# be sent to whatever host SPYDER_PIGEON_RELAY names (🎯T93.2). The log says
+# which way the lookup went and never the value. A failed lookup leaves the
+# variable unset, not exported empty; an open relay still works, a restricted
+# one refuses the registration and spyder logs that and retries.
+# (Orthograph's LaunchAgent runs the same lookup, with its own names.)
+# SPYDER_KEYCHAIN_TOOL replaces `security` for launchd_script_test.go only.
+DEFAULT_RELAY="https://carrier-pigeon.fly.dev"
+if [ -n "${SPYDER_PIGEON_RELAY_TOKEN:-}" ]; then
+  echo "spyder: relay token supplied by the environment" >&2
+elif [ "${SPYDER_PIGEON_RELAY-$DEFAULT_RELAY}" != "$DEFAULT_RELAY" ]; then
+  unset SPYDER_PIGEON_RELAY_TOKEN
+  echo "spyder: no relay token loaded (the relay is not $DEFAULT_RELAY)" >&2
+elif t="$(timeout 5 "${SPYDER_KEYCHAIN_TOOL:-security}" find-generic-password -s carrier-pigeon-token -a "$USER" -w 2>/dev/null)" && [ -n "$t" ]; then
+  SPYDER_PIGEON_RELAY_TOKEN="$t"
   export SPYDER_PIGEON_RELAY_TOKEN
+  echo "spyder: relay token loaded from the keychain item carrier-pigeon-token" >&2
+else
+  unset SPYDER_PIGEON_RELAY_TOKEN
+  echo "spyder: NO relay token (keychain item carrier-pigeon-token: lookup failed or empty); registering without one" >&2
 fi
+unset t
 
 echo "spyder: running $BIN serve (SPYDER_ADDR=$SPYDER_ADDR)" >&2
 exec "$BIN" serve
