@@ -274,7 +274,6 @@ func Run(ctx context.Context, cfg Config) error {
 		if err := mcpHandler.OpenTelemetry(); err != nil {
 			slog.Warn("telemetry: database unavailable; battery and connection history disabled", "error", err)
 		}
-		go mcpHandler.StartBatterySampler(ctx)
 		if cfg.Guest {
 			slog.Info("daemon: dev build is a guest; not running the wireless, adb server, logcat, stay-awake, LAN probe, idle-halt, power-policy, sim-lease, pigeon, wedge or host Wi-Fi managers (set SPYDER_OWNER=1 to run them)")
 		}
@@ -310,7 +309,9 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		// 🎯T347: record every connect, disconnect, authorisation, transport,
 		// port and speed change of the lab's devices.
-		go mcpHandler.StartLinkHistory(ctx)
+		// The minute sampler follows the same rule: a guest sharing the
+		// owner's database would write every sample twice.
+		startTelemetryRecorders(ctx, mcpHandler, cfg.Guest)
 		// 🎯T308: halt emulators and simulators nobody is using.
 		go mcpHandler.StartIdleHalt(ctx)
 		go mcpHandler.StartDevelopmentPolicy(ctx)
@@ -936,4 +937,23 @@ func envInt(key string, fallback int) int {
 		return fallback
 	}
 	return n
+}
+
+// telemetryRecorder is what a daemon runs to record into the telemetry
+// database: the minute battery and link sampler, and the connection
+// history. *spydermcp.Handler satisfies it.
+type telemetryRecorder interface {
+	StartBatterySampler(ctx context.Context)
+	StartLinkHistory(ctx context.Context)
+}
+
+// startTelemetryRecorders starts the recorders in the background, unless
+// this daemon is a guest on state the owner's daemon shares: it would
+// record every sample and event a second time.
+func startTelemetryRecorders(ctx context.Context, r telemetryRecorder, guest bool) {
+	if guest {
+		return
+	}
+	go r.StartBatterySampler(ctx)
+	go r.StartLinkHistory(ctx)
 }

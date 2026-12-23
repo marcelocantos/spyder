@@ -20,8 +20,10 @@ package telemetry
 import (
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -56,8 +58,25 @@ type DB struct {
 }
 
 // Open opens (creating if needed) the database at path and brings its
-// schema up to date.
+// schema up to date. A file SQLite reports as corrupt is moved aside to
+// path.corrupt-<timestamp> (with its WAL and shared-memory files), once,
+// and a fresh database takes its place: the history in it is lost, but
+// recording resumes, and the damaged file stays for inspection.
 func Open(path string) (*DB, error) {
+	d, err := openFile(path)
+	if err == nil || !isCorrupt(err) {
+		return d, err
+	}
+	moved, merr := setAsideCorrupt(path, time.Now())
+	if merr != nil {
+		return nil, fmt.Errorf("%w (and it could not be set aside: %v)", err, merr)
+	}
+	slog.Warn("telemetry: database is corrupt; moved it aside and starting a fresh one",
+		"database", path, "moved_to", moved, "error", err)
+	return openFile(path)
+}
+
+func openFile(path string) (*DB, error) {
 	if path == "" {
 		return nil, fmt.Errorf("telemetry: empty database path")
 	}
@@ -76,6 +95,32 @@ func Open(path string) (*DB, error) {
 	}
 	_ = os.Chmod(path, 0o600)
 	return &DB{db: db, path: path}, nil
+}
+
+// isCorrupt reports whether err is SQLite saying the file is damaged
+// (SQLITE_CORRUPT, SQLITE_NOTADB), as opposed to busy, locked or
+// unreadable for some other reason, which must not cost the history.
+func isCorrupt(err error) bool {
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "database disk image is malformed") ||
+		strings.Contains(msg, "file is not a database") ||
+		strings.Contains(msg, "(11)") && strings.Contains(msg, "corrupt") ||
+		strings.Contains(msg, "(26)")
+}
+
+// setAsideCorrupt renames the database and its sidecar files to
+// <path>.corrupt-<timestamp>[-wal|-shm] and returns the main file's new name.
+func setAsideCorrupt(path string, now time.Time) (string, error) {
+	suffix := ".corrupt-" + now.UTC().Format("20060102T150405Z")
+	for _, ext := range []string{"", "-wal", "-shm"} {
+		if _, err := os.Stat(path + ext); err != nil {
+			continue
+		}
+		if err := os.Rename(path+ext, path+suffix+ext); err != nil {
+			return "", err
+		}
+	}
+	return path + suffix, nil
 }
 
 // Close releases the database.

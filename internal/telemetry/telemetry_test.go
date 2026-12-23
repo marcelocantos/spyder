@@ -6,6 +6,7 @@ package telemetry
 import (
 	"context"
 	"database/sql"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -299,5 +300,58 @@ func TestPruneRetriesAfterAFailure(t *testing.T) {
 	_ = db.SQL().QueryRow(`SELECT count(*) FROM samples`).Scan(&n)
 	if n != 0 {
 		t.Errorf("retry skipped for an hour: %d old samples left", n)
+	}
+}
+
+// A damaged database is set aside once and replaced; recording is not
+// left off with a warning on every start.
+func TestOpenSetsACorruptDatabaseAsideOnce(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "telemetry.db")
+	junk := []byte(strings.Repeat("this is not a sqlite database ", 400))
+	if err := os.WriteFile(path, junk, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := Open(path)
+	if err != nil {
+		t.Fatalf("open over a corrupt file: %v", err)
+	}
+	if err := db.AddEvent(ev(0, KindConnected, TransportNone, TransportUSB), "S24", "android"); err != nil {
+		t.Fatalf("fresh database unusable: %v", err)
+	}
+	_ = db.Close()
+	moved, _ := filepath.Glob(path + ".corrupt-*")
+	if len(moved) != 1 {
+		t.Fatalf("set-aside files = %v", moved)
+	}
+	if got, _ := os.ReadFile(moved[0]); string(got) != string(junk) {
+		t.Error("the damaged file was not kept intact")
+	}
+	// The next start finds a healthy database and moves nothing.
+	db, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if evs, err := db.Events(EventQuery{}); err != nil || len(evs) != 1 {
+		t.Errorf("history not kept across a healthy reopen: %v, %v", evs, err)
+	}
+	if moved, _ = filepath.Glob(path + ".corrupt-*"); len(moved) != 1 {
+		t.Errorf("a healthy database was moved aside: %v", moved)
+	}
+}
+
+// Anything that is not corruption keeps its file where it is.
+func TestOpenDoesNotMoveAFileItCannotOpenForOtherReasons(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "telemetry.db")
+	if err := os.Mkdir(path, 0o700); err != nil { // a directory where the file should be
+		t.Fatal(err)
+	}
+	if _, err := Open(path); err == nil {
+		t.Fatal("opened a directory")
+	}
+	if moved, _ := filepath.Glob(path + ".corrupt-*"); len(moved) != 0 {
+		t.Errorf("moved aside for a non-corruption error: %v", moved)
 	}
 }

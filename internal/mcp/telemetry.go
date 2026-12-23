@@ -191,7 +191,12 @@ type deviceHistoryEvent struct {
 	Detail   string         `json:"detail,omitempty"`
 }
 
-const defaultHistoryLimit = 500
+const (
+	defaultHistoryLimit = 500
+	// maxHistoryLimit caps one device_history answer: a caller cannot ask
+	// for the whole 90 days of events in a single reply.
+	maxHistoryLimit = 5000
+)
 
 func (h *Handler) handleDeviceHistory(args map[string]any) (*mcpgo.CallToolResult, error) {
 	until := time.Now().UTC()
@@ -214,6 +219,7 @@ func (h *Handler) handleDeviceHistory(args map[string]any) (*mcpgo.CallToolResul
 	if limit <= 0 {
 		limit = defaultHistoryLimit
 	}
+	limit = min(limit, maxHistoryLimit)
 	kind := optString(args, "kind")
 
 	h.mu.Lock()
@@ -313,7 +319,15 @@ func (h *Handler) historyDeviceIDs(db *telemetry.DB, ref string) []string {
 	return ids
 }
 
+// handleTelemetryQuery is the Starlark-bridge form: no caller context.
 func (h *Handler) handleTelemetryQuery(args map[string]any) (*mcpgo.CallToolResult, error) {
+	return h.handleTelemetryQueryContext(context.Background(), args)
+}
+
+// handleTelemetryQueryContext runs the query under the caller's context,
+// so the statement ends when the dispatch deadline does and the client
+// and the database agree on when the call is over.
+func (h *Handler) handleTelemetryQueryContext(ctx context.Context, args map[string]any) (*mcpgo.CallToolResult, error) {
 	query := optString(args, "sql")
 	if strings.TrimSpace(query) == "" {
 		return toolErr("sql is required: one SELECT statement")
@@ -325,7 +339,7 @@ func (h *Handler) handleTelemetryQuery(args map[string]any) (*mcpgo.CallToolResu
 		return toolErr("the telemetry database is not open")
 	}
 	timeout := time.Duration(optNumber(args, "timeout_s")) * time.Second
-	res, err := store.DB().ReadOnly(context.Background(), query, int(optNumber(args, "max_rows")), timeout)
+	res, err := store.DB().ReadOnly(ctx, query, int(optNumber(args, "max_rows")), timeout)
 	if err != nil {
 		return toolErr("telemetry_query: %v", err)
 	}

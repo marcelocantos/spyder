@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/installdeadline"
+	"github.com/marcelocantos/spyder/internal/telemetry"
 )
 
 // Tool-class deadlines (🎯T99.1). Tunable vars so tests can shorten them.
@@ -72,11 +73,14 @@ var toolDeadlineByName = func() map[string]func() time.Duration {
 	// ceiling maxExecDuration). FastRead (15s) was killing multi-step
 	// device recipes that correctly request 60–120s budgets.
 	add(func() time.Duration { return maxExecDuration + 5*time.Second }, "app_exec", "run_script", "list_scripts")
+	// telemetry_query may run for its own ceiling (30s); the dispatch
+	// deadline must not undercut a timeout_s the verb accepts.
+	add(func() time.Duration { return telemetry.MaxTimeout + 5*time.Second }, "telemetry_query")
 	// lan_check probes up to lanProbeParallel devices at a time;
 	// wifi_reconnect waits for Wi-Fi to come back, then probes (🎯T260).
 	add(func() time.Duration { return 90 * time.Second }, "lan_check", "wifi_reconnect")
 	add(func() time.Duration { return DeadlineFastRead },
-		"devices", "resolve", "device_state", "battery_history", "device_history", "telemetry_query", "list_apps", "installed_version", "is_running",
+		"devices", "resolve", "device_state", "battery_history", "device_history", "list_apps", "installed_version", "is_running",
 		"notify_when_connected", "notifications", "notification_cancel",
 		"notification_subscribe", "notification_events", "event_publish",
 		"pending_add", "pending", "pending_cancel", "order_add", "orders", "order_remove",

@@ -4,11 +4,15 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/marcelocantos/spyder/internal/battery"
 	"github.com/marcelocantos/spyder/internal/linkhistory"
@@ -198,5 +202,57 @@ func TestOpenTelemetry_ReimportAfterCrashBeforeRenameAddsNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(old + importedSuffix); err != nil {
 		t.Errorf("directory not set aside: %v", err)
+	}
+}
+
+// telemetry_query runs under the dispatch context: when the caller's
+// deadline passes, the statement stops then, not at its own timeout_s.
+func TestTelemetryQuery_HonoursTheDispatchDeadline(t *testing.T) {
+	h, _ := historyHandler(t)
+	slow := `WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c`
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	res, err := h.dispatch(ctx, "telemetry_query", map[string]any{"sql": slow, "timeout_s": float64(20)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("statement ran %s past a 150ms dispatch deadline", took)
+	}
+	if !res.IsError {
+		t.Fatal("slow query returned success")
+	}
+	text := ""
+	if len(res.Content) > 0 {
+		if tc, ok := res.Content[0].(mcpgo.TextContent); ok {
+			text = tc.Text
+		}
+	}
+	if !strings.Contains(text, "exceeded") || strings.Contains(text, "20s") {
+		t.Errorf("error = %q", text)
+	}
+}
+
+func TestTelemetryQueryHasItsOwnDeadlineClass(t *testing.T) {
+	if got, want := toolDeadlineClass("telemetry_query"), telemetry.MaxTimeout; got <= want {
+		t.Errorf("telemetry_query deadline %s does not cover its %s ceiling", got, want)
+	}
+}
+
+func TestDeviceHistory_LimitHasACeiling(t *testing.T) {
+	h, st := historyHandler(t)
+	now := time.Now().Unix()
+	if _, err := st.DB().SQL().Exec(`INSERT INTO devices VALUES ('D','android','',0,0)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().SQL().Exec(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i < 5400)
+		INSERT INTO link_events (device_id, ts, kind, source, transport, prev_transport)
+		SELECT 'D', ?1 - 6000 + i, 'transport_changed', 'adb', 'usb', 'wireless' FROM n`, now); err != nil {
+		t.Fatal(err)
+	}
+	body := dispatchJSONMap(t, h, "device_history", map[string]any{"limit": float64(1000000), "since": "-24h"})
+	if n := len(body["events"].([]any)); n != maxHistoryLimit {
+		t.Errorf("events = %d, want the ceiling %d", n, maxHistoryLimit)
 	}
 }

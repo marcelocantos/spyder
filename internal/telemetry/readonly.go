@@ -49,6 +49,11 @@ func (d *DB) ReadOnly(ctx context.Context, query string, maxRows int, timeout ti
 		timeout = DefaultTimeout
 	}
 	timeout = min(timeout, MaxTimeout)
+	// The caller's own deadline may be sooner; the error then names the
+	// limit that applied, not the one asked for.
+	if dl, ok := ctx.Deadline(); ok {
+		timeout = min(timeout, max(time.Until(dl), time.Millisecond))
+	}
 
 	ro, err := d.readOnlyHandle()
 	if err != nil {

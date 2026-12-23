@@ -1167,6 +1167,7 @@ func (h *Handler) contextHandlers() map[string]contextToolFunc {
 		"sim_prune_runtimes": h.handleSimPruneRuntimesContext,
 		"lan_check":          h.handleLANCheck,
 		"wifi_reconnect":     h.handleWiFiReconnect,
+		"telemetry_query":    h.handleTelemetryQueryContext,
 		"wifi_resume": func(_ context.Context, args map[string]any) (*mcpgo.CallToolResult, error) {
 			return h.handleWiFiResume(args)
 		},
@@ -1496,7 +1497,7 @@ func allBaseDefinitions() []mcpgo.Tool {
 				mcpgo.Description("Only events of this kind: connected, disconnected, transport_changed, port_changed, auth_changed or speed_changed. flaps still cover every kind."),
 			),
 			mcpgo.WithNumber("limit",
-				mcpgo.Description("Most events to return, newest kept. Default 500."),
+				mcpgo.Description("Most events to return, newest kept. Default 500, at most 5000."),
 			),
 		),
 		mcpgo.NewTool("telemetry_query",
