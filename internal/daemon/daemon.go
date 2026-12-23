@@ -94,6 +94,13 @@ type Config struct {
 	// tests leave it nil so they never ask the real sudo.
 	ProbeSudoGrants func(context.Context) wedge.SudoGrants
 
+	// SweepControlReverses removes, at start, every `adb reverse` that maps
+	// a device port to this daemon's control port. An older daemon's
+	// launch_player left such mappings, and through one every app on the
+	// device reaches the daemon's verbs. `spyder serve` sets it for the
+	// owning daemon; tests and guests leave it false.
+	SweepControlReverses bool
+
 	// PigeonRelay is the pigeon relay players bind through (🎯T93.2); ""
 	// disables the pigeon path. `spyder serve` defaults it to
 	// pigeonback.DefaultRelayURL; tests leave it empty.
@@ -415,6 +422,11 @@ func Run(ctx context.Context, cfg Config) error {
 	defer stopDeviceRelay()
 	if cfg.ProbeSudoGrants != nil {
 		go reportSudoGrants(ctx, cfg.ProbeSudoGrants)
+	}
+	if cfg.SweepControlReverses && !cfg.Guest {
+		if port := spydermcpParseListenPort(cfg.Addr); port > 0 {
+			go sweepControlReverses(ctx, port)
+		}
 	}
 
 	select {
@@ -1072,5 +1084,20 @@ func reportSudoGrants(ctx context.Context, probe func(context.Context) wedge.Sud
 		} else {
 			slog.Warn("sudo grant: "+p, "legacy_helper_grant", g.LegacyHelper, "recovery_grant", g.Recovery, "source", g.Source)
 		}
+	}
+}
+
+// sweepControlReverses removes adb reverses to the control port on the
+// devices attached now. A reverse lasts only while its device stays
+// attached, so a device that attaches later carries none from an older
+// daemon.
+func sweepControlReverses(ctx context.Context, port int) {
+	removed, err := device.SweepReversesToHostPort(ctx, port)
+	for serial, specs := range removed {
+		slog.Warn("removed adb reverse mappings to the control port that an older spyder left; apps on the device reached every verb through them",
+			"device", serial, "device_ports", strings.Join(specs, ","), "control_port", port)
+	}
+	if err != nil {
+		slog.Warn("adb reverse sweep of the control port incomplete", "control_port", port, "error", err)
 	}
 }

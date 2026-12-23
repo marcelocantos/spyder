@@ -254,7 +254,8 @@ func runServe(args []string) {
 		// iOS tunnel and runners, and manages none of them.
 		Guest:       version == "dev" && os.Getenv("SPYDER_OWNER") != "1",
 		PigeonRelay: pigeonCfg.relay, PigeonRelayCA: pigeonCfg.ca,
-		PigeonRelayToken: pigeonCfg.token,
+		PigeonRelayToken:     pigeonCfg.token,
+		SweepControlReverses: true,
 		ProbeSudoGrants: func(ctx context.Context) wedge.SudoGrants {
 			return wedge.ProbeSudoGrants(ctx, wedge.RealSudoProbe())
 		},

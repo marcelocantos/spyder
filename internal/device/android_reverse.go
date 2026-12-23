@@ -4,10 +4,13 @@ package device
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
 	"sync"
+
+	"github.com/marcelocantos/spyder/internal/adbserver"
 )
 
 // ReverseTCP maps device localhost:port to host localhost:port over USB.
@@ -125,4 +128,56 @@ func HasReverseTCP(ctx context.Context, id string, port int) (bool, error) {
 		return true, nil
 	}
 	return false, nil
+}
+
+// reversesToHostPort parses `adb reverse --list` and returns the device
+// ends (tcp:N) of the mappings whose host end is tcp:hostPort.
+func reversesToHostPort(list string, hostPort int) []string {
+	host := fmt.Sprintf("tcp:%d", hostPort)
+	var device []string
+	for line := range strings.SplitSeq(list, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 3 && fields[2] == host && strings.HasPrefix(fields[1], "tcp:") {
+			device = append(device, fields[1])
+		}
+	}
+	return device
+}
+
+// SweepReversesToHostPort removes, on every online Android device, each
+// `adb reverse` whose host end is hostPort, and returns the removed
+// device ends by serial. The daemon passes its control port: a mapping of
+// it, left by an older daemon's launch_player, would let every app on
+// the device reach the daemon's verbs.
+func SweepReversesToHostPort(ctx context.Context, hostPort int) (map[string][]string, error) {
+	if hostPort <= 0 || hostPort > 65535 {
+		return nil, fmt.Errorf("adb reverse sweep: invalid port %d", hostPort)
+	}
+	if _, err := exec.LookPath("adb"); err != nil {
+		return nil, nil
+	}
+	rows, err := adbserver.Census(ctx, "adb")
+	if err != nil {
+		return nil, err
+	}
+	removed := map[string][]string{}
+	var errs []error
+	for _, row := range rows {
+		if !row.Online || ctx.Err() != nil {
+			continue
+		}
+		out, stderr, err := adbProbe(ctx, "-s", row.Name, "reverse", "--list")
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: list reverses: %w: %s", row.Name, err, truncate(string(stderr), 160)))
+			continue
+		}
+		for _, spec := range reversesToHostPort(string(out), hostPort) {
+			if _, stderr, err := mutatingAdb(manualRequest(), "port reverse removal", "-s", row.Name, "reverse", "--remove", spec); err != nil {
+				errs = append(errs, fmt.Errorf("%s: remove %s: %w: %s", row.Name, spec, err, truncate(string(stderr), 160)))
+				continue
+			}
+			removed[row.Name] = append(removed[row.Name], spec)
+		}
+	}
+	return removed, errors.Join(errs...)
 }
