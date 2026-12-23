@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marcelocantos/spyder/internal/appchannel"
 )
@@ -135,11 +136,32 @@ func TestPhysicalIOSAppChannelIsLANBound(t *testing.T) {
 	if len(hosts) == 0 {
 		t.Skip("no LAN interface available")
 	}
-	conn, err := net.Dial("tcp", net.JoinHostPort(hosts[0], strconv.Itoa(l.Port)))
+	if l.BindHost() == "" {
+		// 192.168.1.217 is not an address of this machine, so the listener
+		// fell back to every interface: any LAN address reaches it.
+		conn, err := net.Dial("tcp", net.JoinHostPort(hosts[0], strconv.Itoa(l.Port)))
+		if err != nil {
+			t.Fatalf("iOS listener not reachable on LAN interface: %v", err)
+		}
+		conn.Close()
+		return
+	}
+	// The address is this machine's: the listener answers on it and on no
+	// other interface.
+	conn, err := net.Dial("tcp", env["SPYDER_APP_CHANNEL"])
 	if err != nil {
-		t.Fatalf("iOS listener not reachable on LAN interface: %v", err)
+		t.Fatalf("iOS listener not reachable on its injected address: %v", err)
 	}
 	conn.Close()
+	for _, other := range append(hosts, "127.0.0.1") {
+		if other == l.BindHost() {
+			continue
+		}
+		if c, err := net.DialTimeout("tcp", net.JoinHostPort(other, strconv.Itoa(l.Port)), time.Second); err == nil {
+			c.Close()
+			t.Fatalf("iOS listener bound to %s also answers on %s", l.BindHost(), other)
+		}
+	}
 }
 
 func TestAndroidLANExceptionIsPerSerial(t *testing.T) {

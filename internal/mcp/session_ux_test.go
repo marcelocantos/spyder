@@ -40,12 +40,10 @@ func dialSmokeFromEnv(env map[string]string, methods []string) {
 	if !ok {
 		return
 	}
-	_, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return
-	}
+	// The injected address is the only one the listener answers on: a
+	// physical iOS device's listener is bound to that one address.
 	go func() {
-		conn, err := net.Dial("tcp", "127.0.0.1:"+port)
+		conn, err := net.Dial("tcp", addr)
 		if err != nil {
 			return
 		}

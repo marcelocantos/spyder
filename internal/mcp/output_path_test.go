@@ -69,7 +69,7 @@ func TestWriteOutputFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o644 {
-		t.Errorf("mode = %o, want 644", perm)
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("mode = %o, want 600 (a capture is the owner's)", perm)
 	}
 }
