@@ -32,6 +32,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/goios"
 	"github.com/marcelocantos/spyder/internal/health"
 	"github.com/marcelocantos/spyder/internal/inventory"
+	"github.com/marcelocantos/spyder/internal/linkhistory"
 	"github.com/marcelocantos/spyder/internal/logcapture"
 	"github.com/marcelocantos/spyder/internal/network"
 	"github.com/marcelocantos/spyder/internal/notice"
@@ -195,10 +196,20 @@ type Handler struct {
 	usbCeilings *usbspeed.Store
 
 	// batteryStore holds fleet charge history (🎯T137). Nil until
-	// SetBatteryStore or StartBatterySampler opens ~/.spyder/battery/.
+	// SetBatteryStore or OpenTelemetry opens ~/.spyder/telemetry.db.
 	batteryStore *battery.Store
-	powerMu      sync.Mutex
-	lastPower    map[string]powerReading // 🎯T194.1, by device id
+	// telOpenMu serialises openTelemetry so that h.mu need not be held
+	// while the old JSONL is imported.
+	telOpenMu sync.Mutex
+	// Connection history (🎯T347): the recorder over the telemetry
+	// database, the channel adb frames wake its Android observer on, and
+	// whether this daemon is the one recording.
+	linkMu    sync.Mutex
+	linkRec   *linkhistory.Recorder
+	linkWake  chan struct{}
+	linkLive  atomic.Bool
+	powerMu   sync.Mutex
+	lastPower map[string]powerReading // 🎯T194.1, by device id
 	// Drain policy state (🎯T194.3), by device id. levels is nil until
 	// seeded from battery history.
 	levels     map[string][]battery.Point
@@ -1158,6 +1169,7 @@ func (h *Handler) contextHandlers() map[string]contextToolFunc {
 		"sim_prune_runtimes": h.handleSimPruneRuntimesContext,
 		"lan_check":          h.handleLANCheck,
 		"wifi_reconnect":     h.handleWiFiReconnect,
+		"telemetry_query":    h.handleTelemetryQueryContext,
 		"wifi_resume": func(_ context.Context, args map[string]any) (*mcpgo.CallToolResult, error) {
 			return h.handleWiFiResume(args)
 		},
@@ -1190,6 +1202,8 @@ func (h *Handler) toolHandlers() map[string]toolFunc {
 		"resolve":                h.handleResolve,
 		"device_state":           h.handleDeviceState,
 		"battery_history":        h.handleBatteryHistory,
+		"device_history":         h.handleDeviceHistory,
+		"telemetry_query":        h.handleTelemetryQuery,
 		"stream_stats":           h.handleStreamStats,
 		"lan_check": func(args map[string]any) (*mcpgo.CallToolResult, error) {
 			return h.handleLANCheck(context.Background(), args)
@@ -1452,7 +1466,7 @@ func allBaseDefinitions() []mcpgo.Tool {
 			),
 		),
 		mcpgo.NewTool("battery_history",
-			mcpgo.WithDescription("Fleet battery charge history for connected iOS/Android devices (🎯T137). The daemon samples every minute into ~/.spyder/battery/. Read-only; not subject to reservations. Returns {since, until, bucket_s?, samples, latest}."),
+			mcpgo.WithDescription("Fleet battery charge history for connected iOS/Android devices (🎯T137). The daemon samples every minute into ~/.spyder/telemetry.db; each sample also carries transport (usb, wireless, both), usb_speed, usb_ceiling and usb_port where they apply (🎯T347). Read-only; not subject to reservations. Returns {since, until, bucket_s?, samples, latest}."),
 			mcpgo.WithString("since",
 				mcpgo.Description("Lower bound: Go duration (e.g. -6h) or RFC3339. Default -24h."),
 			),
@@ -1467,6 +1481,38 @@ func allBaseDefinitions() []mcpgo.Tool {
 			),
 			mcpgo.WithBoolean("sample",
 				mcpgo.Description("When true, take a live tick of currently connected devices before reading history."),
+			),
+		),
+
+		mcpgo.NewTool("device_history",
+			mcpgo.WithDescription("Connection history of the phones and tablets spyder watches (🎯T347): every connect, disconnect, adb authorisation change (device, unauthorized, offline), move between USB and Wi-Fi, USB host-port change and USB speed change, with the state before and after each. Recorded as it happens from adb's and usbmuxd's own event streams into ~/.spyder/telemetry.db and kept 90 days. Returns {since, until, events, flaps, now}. flaps summarises each device over the window: connects, disconnects, usb_drops (the cable leaving the link), worst_burst (most USB drops in any 10 minutes) and flaky (worst_burst >= 3), so a failing port stands out. Read-only; not subject to reservations. For anything else, telemetry_query runs your own SELECT."),
+			mcpgo.WithString("device",
+				mcpgo.Description("Optional alias or serial/UDID; omit for the whole fleet."),
+			),
+			mcpgo.WithString("since",
+				mcpgo.Description("Lower bound: Go duration (e.g. -24h) or RFC3339. Default -24h."),
+			),
+			mcpgo.WithString("until",
+				mcpgo.Description("Upper bound: Go duration or RFC3339. Default now."),
+			),
+			mcpgo.WithString("kind",
+				mcpgo.Description("Only events of this kind: connected, disconnected, transport_changed, port_changed, auth_changed or speed_changed. flaps still cover every kind."),
+			),
+			mcpgo.WithNumber("limit",
+				mcpgo.Description("Most events to return, newest kept. Default 500, at most 5000."),
+			),
+		),
+		mcpgo.NewTool("telemetry_query",
+			mcpgo.WithDescription("Run one read-only SELECT against the telemetry database (~/.spyder/telemetry.db): the minute samples (battery, power, transport, USB speed and port) and the connection events behind device_history. Tables: devices, samples, link_events; views sample_log and event_log show readable times and aliases. Times are Unix seconds, so use datetime(ts,'unixepoch') or ts > strftime('%s','now','-1 day'). SELECT sqlite_master lists the schema. Opened read-only; anything but a single SELECT, WITH or VALUES statement is refused. Returns {columns, rows, row_count, truncated?, elapsed_ms}; rows are capped (default 500, at most 5000) and so is time (default 5s, at most 30s)."),
+			mcpgo.WithString("sql",
+				mcpgo.Required(),
+				mcpgo.Description("One SELECT statement."),
+			),
+			mcpgo.WithNumber("max_rows",
+				mcpgo.Description("Row cap; default 500, ceiling 5000."),
+			),
+			mcpgo.WithNumber("timeout_s",
+				mcpgo.Description("Time cap in seconds; default 5, ceiling 30."),
 			),
 		),
 

@@ -33,8 +33,10 @@ const neverEnrolled = "it is on Wi-Fi but was never enrolled on this Mac; connec
 // store it in the inventory, a reservation, a build ledger or an order.
 type Transport struct {
 	Name, Number, Model string
-	Online, USB         bool
-	frame               *attachmentFrame
+	// State is adb's own word for the row: device, unauthorized, offline.
+	State       string
+	Online, USB bool
+	frame       *attachmentFrame
 }
 
 func ParseTransports(out string) []Transport {
@@ -44,7 +46,7 @@ func ParseTransports(out string) []Transport {
 		if len(f) < 2 || strings.HasPrefix(line, "List of devices") || f[0] == "*" {
 			continue
 		}
-		t := Transport{Name: f[0], Online: f[1] == "device"}
+		t := Transport{Name: f[0], State: f[1], Online: f[1] == "device"}
 		for _, field := range f[2:] {
 			k, v, _ := strings.Cut(field, ":")
 			switch k {

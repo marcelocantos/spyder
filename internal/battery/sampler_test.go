@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/device"
+	"github.com/marcelocantos/spyder/internal/telemetry"
 )
 
 func TestSampler_TickPersistsConnectedDevices(t *testing.T) {
@@ -157,5 +158,46 @@ func TestSampler_TickWritesNothingAfterCancel(t *testing.T) {
 	}
 	if len(got) != 0 || afterTicks != 0 {
 		t.Fatalf("cancelled tick wrote %d samples and ran AfterTick %d times", len(got), afterTicks)
+	}
+}
+
+func TestSampler_LinkHookFillsTransportAndKeepsMeasuredUSB(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lvl := 80
+	infos := []device.Info{
+		{UUID: "wired", Platform: "android", Alias: "S24", USBSpeed: "5 Gb/s", USBCeiling: "5 Gb/s", USBPort: "14:2.1"},
+		{UUID: "other", Platform: "android", Alias: "B"},
+	}
+	s := NewSampler(SamplerArgs{
+		Store: st,
+		List:  func() ([]device.Info, error) { return infos, nil },
+		State: func(string) (device.State, error) { return device.State{BatteryLevel: &lvl}, nil },
+		Link: func(id string) (telemetry.Link, bool) {
+			if id == "wired" {
+				return telemetry.Link{Transport: telemetry.TransportBoth, USBSpeed: "480 Mb/s", USBPort: "9:9"}, true
+			}
+			return telemetry.Link{Transport: telemetry.TransportWireless}, true
+		},
+	})
+	if err := s.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := st.Query(Query{})
+	if len(got) != 2 {
+		t.Fatalf("samples = %+v", got)
+	}
+	by := map[string]Sample{}
+	for _, g := range got {
+		by[g.DeviceID] = g
+	}
+	// The sample's own ioreg reading wins over the recorder's older view.
+	if w := by["wired"]; w.Transport != "both" || w.USBSpeed != "5 Gb/s" || w.USBPort != "14:2.1" || w.USBCeiling != "5 Gb/s" {
+		t.Errorf("wired = %+v", w)
+	}
+	if o := by["other"]; o.Transport != "wireless" || o.USBSpeed != "" || o.USBPort != "" {
+		t.Errorf("other = %+v", o)
 	}
 }

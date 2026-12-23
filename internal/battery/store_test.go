@@ -56,22 +56,61 @@ func TestStore_AppendQueryRoundTrip(t *testing.T) {
 	}
 }
 
-func TestStore_QuerySkipsMalformedLine(t *testing.T) {
-	dir := t.TempDir()
-	st, err := Open(dir)
+func TestStore_ImportJSONLSkipsMalformedLine(t *testing.T) {
+	st, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	day := filepath.Join(dir, "2026-09-26.jsonl")
-	if err := os.WriteFile(day, []byte("not json\n{\"ts\":\"2026-09-26T12:00:00Z\",\"device_id\":\"ok\",\"battery_level\":7}\n"), 0o600); err != nil {
+	old := t.TempDir()
+	day := filepath.Join(old, "2026-09-26.jsonl")
+	if err := os.WriteFile(day, []byte("not json\n{\"ts\":\"2026-09-26T12:00:00Z\",\"device_id\":\"ok\",\"alias\":\"Pad\",\"platform\":\"ios\",\"battery_level\":7,\"details\":{\"level\":7},\"power\":{\"source\":\"usb\",\"temperature_c\":31.5}}\n"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	n, err := st.ImportJSONL(old)
+	if err != nil || n != 1 {
+		t.Fatalf("import = %d, %v", n, err)
 	}
 	got, err := st.Query(Query{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0].DeviceID != "ok" {
+	if len(got) != 1 || got[0].DeviceID != "ok" || got[0].Alias != "Pad" || got[0].Platform != "ios" {
 		t.Fatalf("got %+v", got)
+	}
+	if got[0].Power == nil || got[0].Power.Source != "usb" || got[0].Details["level"] == nil {
+		t.Errorf("power/details lost: %+v", got[0])
+	}
+	var temp float64
+	if err := st.DB().SQL().QueryRow(`SELECT temperature_c FROM samples`).Scan(&temp); err != nil || temp != 31.5 {
+		t.Errorf("temperature column = %v, %v", temp, err)
+	}
+}
+
+func TestStore_LinkFieldsRoundTrip(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := 50
+	in := Sample{TS: time.Unix(1_700_000_000, 0), DeviceID: "s24", Alias: "S24", Platform: "android", BatteryLevel: &l,
+		Transport: "both", USBSpeed: "5 Gb/s", USBCeiling: "5 Gb/s", USBPort: "14:2.1"}
+	if err := st.Append(in); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.Query(Query{DeviceID: "s24"})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("query = %+v, %v", got, err)
+	}
+	if got[0].Transport != "both" || got[0].USBSpeed != "5 Gb/s" || got[0].USBCeiling != "5 Gb/s" || got[0].USBPort != "14:2.1" {
+		t.Errorf("link fields = %+v", got[0])
+	}
+	// A wireless sample has no speed or port: those columns stay NULL, not "".
+	if err := st.Append(Sample{TS: in.TS.Add(time.Minute), DeviceID: "s24", BatteryLevel: &l, Transport: "wireless"}); err != nil {
+		t.Fatal(err)
+	}
+	var nulls int
+	if err := st.DB().SQL().QueryRow(`SELECT count(*) FROM samples WHERE transport='wireless' AND usb_speed IS NULL AND usb_port IS NULL`).Scan(&nulls); err != nil || nulls != 1 {
+		t.Errorf("null speed/port rows = %d, %v", nulls, err)
 	}
 }
 

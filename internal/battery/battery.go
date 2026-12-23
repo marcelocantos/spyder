@@ -3,8 +3,8 @@
 
 // Package battery records connected-device charge over time (🎯T137).
 // The daemon samples iOS/Android adapters on a one-minute interval and
-// persists daily JSONL under ~/.spyder/battery/; the dashboard and the
-// battery_history verb read that store.
+// stores each sample in the telemetry database (~/.spyder/telemetry.db);
+// the dashboard and the battery_history verb read that store.
 package battery
 
 import (
@@ -13,13 +13,14 @@ import (
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/device"
+	"github.com/marcelocantos/spyder/internal/telemetry"
 )
 
 const (
 	// DefaultInterval is how often the daemon probes connected devices.
 	DefaultInterval = time.Minute
-	// DefaultRetention is how long daily JSONL files are kept.
-	DefaultRetention = 14 * 24 * time.Hour
+	// DefaultRetention is how long samples are kept.
+	DefaultRetention = telemetry.SampleRetention
 )
 
 // Sample is one battery observation for one device.
@@ -33,6 +34,13 @@ type Sample struct {
 	Details      map[string]any `json:"details,omitempty"`
 	// Power is the device's power and lock reading (🎯T194.1).
 	Power *device.Power `json:"power,omitempty"`
+	// Link fields (🎯T347) say how the device was attached when the
+	// sample was taken. Each is omitted when it does not apply: a
+	// device off USB has no speed or port.
+	Transport  string `json:"transport,omitempty"` // usb | wireless | both
+	USBSpeed   string `json:"usb_speed,omitempty"`
+	USBCeiling string `json:"usb_ceiling,omitempty"`
+	USBPort    string `json:"usb_port,omitempty"`
 }
 
 // Collect reads State for each connected mobile device and returns
@@ -67,6 +75,10 @@ func Collect(now time.Time, infos []device.Info, state func(id string) (device.S
 		}
 		if sm.Alias == "" {
 			sm.Alias = info.Name
+		}
+		if info.USBSpeed != "" {
+			sm.Transport = telemetry.TransportUSB
+			sm.USBSpeed, sm.USBCeiling, sm.USBPort = info.USBSpeed, info.USBCeiling, info.USBPort
 		}
 		if st.Charging != nil {
 			c := *st.Charging

@@ -103,7 +103,7 @@ has signatures.
 
 | Group | Verbs |
 |---|---|
-| Device | `devices`, `resolve`, `device_state`, `battery_history`, `screenshot`, `list_apps`, `launch_app`, `terminate_app`, `install_app`, `uninstall_app`, `deploy_app`, `launch_player`, `pull_parity_frame`, `stream_stats`, `is_running` |
+| Device | `devices`, `resolve`, `device_state`, `battery_history`, `device_history`, `telemetry_query`, `screenshot`, `list_apps`, `launch_app`, `terminate_app`, `install_app`, `uninstall_app`, `deploy_app`, `launch_player`, `pull_parity_frame`, `stream_stats`, `is_running` |
 | Reservations / runs | `reserve`, `release`, `renew`, `reservations`, `reservation_status`, `runs_list`, `runs_show` |
 | Observe | `rotate`, `posture`, `crashes`, `logs`, `log_capture_start`, `log_capture_get`, `log_capture_stop`, `log_capture_list` |
 | Sim leases | `sim_acquire`, `sim_release`, `sim_renew`, `sim_leases` — spyder alone boots and shuts down simulators; expired leases are reaped; each lease records its `requester` {pid, t3_thread_id, name} |
@@ -205,6 +205,8 @@ spyder runs list
 spyder runs show 20260419-143022-a3f1b2
 spyder runs artefacts 20260419-143022-a3f1b2
 spyder battery-history --since -6h --json
+spyder device-history --device S24 --since -24h   # connects, USB drops, port and speed changes
+spyder telemetry-query "SELECT * FROM event_log ORDER BY ts DESC LIMIT 10"
 spyder verify workflows/smoke.yaml --answer look=pass
 ```
 
@@ -214,7 +216,7 @@ The daemon serves a browser cockpit at
 `http://127.0.0.1:3030/dashboard`:
 
 - `#battery` — fleet charge over time (sampled every minute into
-  `~/.spyder/battery/`)
+  `~/.spyder/telemetry.db`)
 - `#verify` — live DAG workflow progress, logs, screenshots, and owner
   gates for `spyder verify`
 

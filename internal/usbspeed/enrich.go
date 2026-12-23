@@ -20,21 +20,23 @@ import (
 // seeds maps a device uuid/serial to an optional inventory usb_max
 // label used only when the store has no ceiling yet.
 func Enrich(devices []device.Info, census []byte, store *Store, seeds map[string]string) {
-	parsed := ParseCensus(census)
+	parsed := ParseCensusDetail(census)
 	dirty := false
 	for i := range devices {
 		if skipUSBMeta(devices[i]) {
 			continue
 		}
-		live, ok := SpeedForID(devices[i].UUID, parsed)
+		entry, ok := parsed[CanonicalID(devices[i].UUID)]
 		if !ok {
 			continue
 		}
+		live := entry.Speed
 		label, ok := Label(live)
 		if !ok {
 			continue
 		}
 		devices[i].USBSpeed = label
+		devices[i].USBPort = entry.Port
 
 		if store == nil {
 			continue

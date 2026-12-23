@@ -141,7 +141,7 @@ func TestWirelessProbeIsolationAndCache(t *testing.T) {
 	write("devices", "192.168.1.8:12345 device transport_id:8\n192.168.1.2:12345 device transport_id:3\n")
 	c, server := net.Pipe()
 	done := make(chan struct{})
-	go func() { defer close(done); drain(c, true) }()
+	go func() { defer close(done); drain(c, true, nil) }()
 	defer func() { server.Close(); <-done; c.Close() }()
 	change := func() {
 		before := attachments.Load()
