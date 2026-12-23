@@ -272,3 +272,43 @@ func TestEnrich_EqualLiveAndCeilingNotAnomaly(t *testing.T) {
 		t.Fatalf("equal live/ceiling should not be an anomaly: %+v", devices[0])
 	}
 }
+
+func TestPortPath(t *testing.T) {
+	for _, c := range []struct {
+		loc  uint32
+		want string
+	}{
+		{0x14210000, "14:2.1"},
+		{0x14200000, "14:2"},
+		{0x01100000, "1:1"},
+		{0x14123456, "14:1.2.3.4.5.6"},
+		{0x14000000, "14:"},
+	} {
+		if got := PortPath(c.loc); got != c.want {
+			t.Errorf("PortPath(%#x) = %q, want %q", c.loc, got, c.want)
+		}
+	}
+}
+
+func TestParseCensusDetailCarriesPortOfFastestNode(t *testing.T) {
+	node := func(speed int, loc uint32) string {
+		return fmt.Sprintf(`  +-o S24  <class IOUSBHostDevice, id 0x100000001>
+        {
+          "USB Product Name" = "SAMSUNG_Android"
+          "bDeviceClass" = 0
+          "Device Speed" = %d
+          "locationID" = %d
+          "USB Serial Number" = "RFCX20VKMAR"
+        }
+`, speed, loc)
+	}
+	got := ParseCensusDetail(census(node(USBDeviceSpeedHigh, 0x14100000), node(USBDeviceSpeedSuper, 0x14210000)))
+	e := got[CanonicalID("RFCX20VKMAR")]
+	if e.Speed != USBDeviceSpeedSuper || e.Port != "14:2.1" {
+		t.Errorf("entry = %+v", e)
+	}
+	// A node with no locationID has no port, not a junk one.
+	if e := ParseCensusDetail(census(ioregNode("a", "Phone", "NOLOC", 0, USBDeviceSpeedHigh)))["NOLOC"]; e.Port != "" || e.Speed != USBDeviceSpeedHigh {
+		t.Errorf("no-location entry = %+v", e)
+	}
+}

@@ -309,6 +309,12 @@ device_state(device="iPad")
 emit(battery_history(since="-6h"))
 emit(battery_history(device="iPad", since="-24h", bucket_s=300))
 
+# why does a phone keep leaving USB? events plus a per-device flap summary
+emit(device_history(device="S24", since="-24h"))
+
+# anything else the telemetry database holds (read-only SELECT)
+emit(telemetry_query(sql="SELECT at, alias, kind, transport_change FROM event_log ORDER BY ts DESC LIMIT 20"))
+
 # OS screenshot (works even if someone else holds the device)
 emit(screenshot(device="iPad"))
 

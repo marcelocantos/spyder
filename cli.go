@@ -63,6 +63,8 @@ func init() {
 		{"resolve", "spyder resolve (<name>|--on PREDICATE) [--json]", runResolve},
 		{"device-state", "spyder device-state <device> [--json]", runDeviceState},
 		{"battery-history", "spyder battery-history [--since -24h] [--until now] [--device ALIAS] [--bucket-s N] [--sample] [--json]", runBatteryHistory},
+		{"device-history", "spyder device-history [--device ALIAS] [--since -24h] [--until now] [--kind KIND] [--limit N] [--flaps] [--json]  (connects, drops, transport, port and speed changes; flaky ports flagged)", runDeviceHistory},
+		{"telemetry-query", "spyder telemetry-query \"SELECT ...\" [--max-rows N] [--timeout-s N] [--json]  (read-only SQL over ~/.spyder/telemetry.db)", runTelemetryQuery},
 		{"screenshot", "spyder screenshot <device> [--output FILE] [--display ID] [--as OWNER]", runScreenshot},
 		{"list-apps", "spyder list-apps <device> [--json]", runListApps},
 		{"dev-policy", "spyder dev-policy <show|set FILE|clear> [--bundle-id ID] [--as OWNER]", runDevPolicy},

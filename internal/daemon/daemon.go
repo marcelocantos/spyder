@@ -269,6 +269,11 @@ func Run(ctx context.Context, cfg Config) error {
 		// 🎯T194.2: remember launched apps across restarts so the idle
 		// policy can stop a game left running.
 		mcpHandler.SetLaunchRegistryPath(filepath.Join(paths.Base(), "launched.json"))
+		// 🎯T347: the telemetry database opens here, before the sampler and
+		// the adb supervisor that feeds the connection history start.
+		if err := mcpHandler.OpenTelemetry(); err != nil {
+			slog.Warn("telemetry: database unavailable; battery and connection history disabled", "error", err)
+		}
 		go mcpHandler.StartBatterySampler(ctx)
 		if cfg.Guest {
 			slog.Info("daemon: dev build is a guest; not running the wireless, adb server, logcat, stay-awake, LAN probe, idle-halt, power-policy, sim-lease, pigeon, wedge or host Wi-Fi managers (set SPYDER_OWNER=1 to run them)")
@@ -299,10 +304,13 @@ func Run(ctx context.Context, cfg Config) error {
 			} else {
 				slog.Info("adb: private data directory; leaving wireless discovery to the release daemon (set SPYDER_OWNER=1 to run it here)")
 			}
-			go adbserver.New(adbserver.Args{Adb: adb, OnRestart: mcpHandler.OnADBServerRestart, Quiesce: mcpHandler.QuiesceADB}).Run(ctx)
+			go adbserver.New(adbserver.Args{Adb: adb, OnRestart: mcpHandler.OnADBServerRestart, Quiesce: mcpHandler.QuiesceADB, OnFrame: mcpHandler.LinkFrame()}).Run(ctx)
 		} else {
 			slog.Info("adb server supervisor: adb not on PATH; not watching")
 		}
+		// 🎯T347: record every connect, disconnect, authorisation, transport,
+		// port and speed change of the lab's devices.
+		go mcpHandler.StartLinkHistory(ctx)
 		// 🎯T308: halt emulators and simulators nobody is using.
 		go mcpHandler.StartIdleHalt(ctx)
 		go mcpHandler.StartDevelopmentPolicy(ctx)

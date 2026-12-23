@@ -76,6 +76,8 @@ Device tools (proxy to a running daemon; see SPYDER_DAEMON_URL):
   resolve       Resolve a device alias to platform identifiers
   device-state  Report battery, thermal, foreground app
   battery-history  Fleet battery charge history (--since, --device, --json)
+  device-history  Connection history: connects, drops, USB/Wi-Fi, port, speed (--device, --since, --flaps)
+  telemetry-query  Read-only SQL over the telemetry database (battery, link events)
   screenshot    Capture a PNG to a file (--output FILE, --as OWNER)
   list-apps     List installed third-party apps
   launch-app    Launch an app by bundle id (--as OWNER)

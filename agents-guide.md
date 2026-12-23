@@ -677,7 +677,9 @@ Arguments below are shown in keyword-call form. A `?` suffix means optional.
 | `lan_check(device?)` | Probe Wi-Fi reachability between the Mac and USB-attached Android devices now (🎯T260); returns one row per device. The daemon also probes every minute, and `devices` rows and `device_state` carry the result as `lan`. See "Wi-Fi reachability". | Read-only. iOS is 🎯T260.1 and is refused with that reference. |
 | `wifi_resume(device?)` | Retry wireless-debugging reconnects now. spyder spaces them out when an attachment keeps dropping or fails its identity proof (each notifies the phone), and retries by itself when the device rejoins the network or the Mac wakes. Returns `{device?, resumed, blocked?}`. | Not reservation-gated; does not touch the device. |
 | `wifi_reconnect(device, owner?)` | Toggle an Android device's Wi-Fi off and on (`svc wifi disable`, then `enable`), wait up to 30 s for an address, and probe again. Returns `{device, wifi, before?, after?, error?}`. | Never automatic. Reservation-gated: refused when another owner holds the device. |
-| `battery_history(since?, until?, device?, bucket_s?, sample?)` | Fleet charge history the daemon records every minute for connected iOS/Android devices (🎯T137). Returns `{since, until, bucket_s?, samples, latest}`. Each sample may include `details` (greedy native dump). | Default window `-24h`..now. `sample=True` takes a live tick first. Dashboard: `/dashboard#battery`. Desktop hosts are not sampled. |
+| `battery_history(since?, until?, device?, bucket_s?, sample?)` | Fleet charge history the daemon records every minute for connected iOS/Android devices (🎯T137). Each sample also carries `transport` (`usb`/`wireless`/`both`), `usb_speed`, `usb_ceiling` and `usb_port` where they apply (🎯T347). Returns `{since, until, bucket_s?, samples, latest}`. Each sample may include `details` (greedy native dump). | Default window `-24h`..now. `sample=True` takes a live tick first. Dashboard: `/dashboard#battery`. Desktop hosts are not sampled. |
+| `device_history(device?, since?, until?, kind?, limit?)` | Connection history (🎯T347): every connect, disconnect, adb authorisation change, USB↔Wi-Fi transport change, USB host-port change and USB speed change, each with the link before and after. Returns `{since, until, events, flaps, now?}`. `flaps` is per device over the window: `connects`, `disconnects`, `usb_drops` (the cable leaving the link), `usb_returns`, `worst_burst` (most USB drops in any 10 minutes) and `flaky` (`worst_burst >= 3`). | Default window `-24h`..now. `kind` filters events only; `flaps` always cover the window. Recorded from adb's `track-devices` and usbmuxd's attach stream, kept 90 days. A row with `source: startup` was found when spyder started, so the change happened while it was not watching. CLI: `spyder device-history`. Read-only; not reservation-gated. |
+| `telemetry_query(sql, max_rows?, timeout_s?)` | One read-only `SELECT` over `~/.spyder/telemetry.db`. Returns `{columns, rows, row_count, truncated?, elapsed_ms}`. | See "Telemetry database" below for the schema. Anything but a single `SELECT`/`WITH`/`VALUES` is refused; the connection is also opened read-only. Rows capped at 500 (ceiling 5000), time at 5 s (ceiling 30 s), text cells at 4 KB. CLI: `spyder telemetry-query "SELECT …"`. |
 | `verify(workflow?, workflow_path?, cwd?, params?, answers?, wait?, validate_only?, allow_waive?, defer_human_gates?, review_deferred?, owner?)` | Run a product-neutral verification workflow YAML on the daemon-wide DAG scheduler (🎯T138). Step kinds: `shell`, `spyder_script` (in-process `app_exec`), `model` (Claudia-selected task), `human_gate`. | `wait=True` (default) blocks until the run ends. `defer_human_gates` completes automation without asking the owner and returns `prepared` (exit 4). `review_deferred` replays pending owner checks with fresh staging and model checks, showing model verdicts on static gates for confirmation. `owner` (default basename(cwd)) is the only caller that may `verify_dismiss` the finished run. Pass records: `<cwd>/verify-runs/resume/<workflow>.json`. Dashboard: `/dashboard#verify`. CLI: `spyder verify`. |
 | `verify_status()` | Snapshot of active and retained verification runs plus the single in-flight owner gate. | Read-only REST. Finished runs stay until their creator dismisses them; their screenshots are omitted (use `verify_detail`). The dashboard uses `/ws/verify` instead of polling this. |
 | `verify_dismiss(run_id, owner?, cwd?)` | Remove a finished run from the live view; its bundle stays on disk. | Refused while the run is active or when the caller is not its creator (owner defaults to basename(cwd)). CLI: `spyder verify-dismiss --run ID [--as OWNER]`. |
@@ -2132,6 +2134,53 @@ spyder verify workflows/smoke.yaml --validate
 spyder verify-dismiss --run 3cea48bfacc0
 ```
 
+## Telemetry database (🎯T347)
+
+`~/.spyder/telemetry.db` is one SQLite file holding what the daemon
+observed about devices. It replaced the daily JSONL under
+`~/.spyder/battery/` (the old files were imported once and the directory
+renamed `battery.imported`). Query it with `device_history` for the common
+questions, or `telemetry_query` / `spyder telemetry-query "SELECT …"` for
+anything else. Times are Unix seconds (UTC): use
+`datetime(ts,'unixepoch')` to read them and
+`ts > strftime('%s','now','-1 day')` to filter.
+
+| Table | One row per | Columns |
+|---|---|---|
+| `devices` | physical device | `device_id` (serial or UDID), `platform`, `alias`, `first_seen`, `last_seen` |
+| `samples` | device per minute (kept 14 days) | `device_id`, `ts`, `battery_level`, `charging`, `power_source`, `temperature_c`, `transport`, `usb_speed`, `usb_ceiling`, `usb_port`, `power` (JSON), `details` (JSON, the native battery dump) |
+| `link_events` | change in a device's link (kept 90 days) | `device_id`, `ts`, `kind`, `source`, `transport`, `auth`, `usb_speed`, `usb_port` (the state after), `prev_transport`, `prev_auth`, `prev_usb_speed`, `prev_usb_port` (before), `detail` |
+
+Views `sample_log` and `event_log` join the alias and show `at` as text.
+`transport` is `usb`, `wireless`, `both` or (events only) `none`. `auth` is
+adb's state: `device`, `unauthorized` or `offline`; empty for iOS.
+`usb_speed` and `usb_ceiling` are labels such as `5 Gb/s`; `usb_port` is the
+host port decoded from the IOUSB location, e.g. `14:2.1` (controller, then
+the port at each hub tier). Speed and port are absent when the device is not
+on USB. `kind` is `connected`, `disconnected`, `transport_changed`,
+`port_changed`, `auth_changed` or `speed_changed`; one event carries every
+difference between before and after, `kind` names the most significant.
+`source` is `adb`, `usbmux`, `sample` (the minute sample noticed a speed or
+port change) or `startup`.
+
+```sql
+-- USB drops per device in the last 3 days
+SELECT alias, count(*) AS drops FROM event_log
+WHERE ts > strftime('%s','now','-3 days')
+  AND transport_change IN ('usb -> wireless','usb -> none','both -> wireless','both -> none')
+GROUP BY alias ORDER BY drops DESC;
+
+-- did the S24's temperature or speed change around a drop?
+SELECT at, battery_level, temperature_c, transport, usb_speed, usb_port
+FROM sample_log WHERE alias='S24' AND ts > strftime('%s','now','-2 hours');
+```
+
+Reading the history: events come from adb's and usbmuxd's own streams, so a
+drop is stamped when the event arrived. While spyder is stopped nothing is
+recorded; the first look after a start is marked `source: startup`. The
+database is only written by the release daemon (a dev build is a guest and
+records nothing but battery samples).
+
 ## Reservations
 
 For parallel dev sessions (e.g. one agent working on TiltBuggy while another
@@ -3109,9 +3158,14 @@ holder).
   file to rerun. At most one `human_gate` is in flight anywhere on the
   daemon. A `STATUS passed` block with exit 0 is final.
 - **`battery_history` is empty after a fresh start** → the daemon
-  samples connected iOS/Android devices every minute into
-  `~/.spyder/battery/` (14-day JSONL). Desktop hosts are not sampled.
-  Dashboard: `/dashboard#battery`.
+  samples connected iOS/Android devices every minute into the telemetry
+  database `~/.spyder/telemetry.db` (14 days of samples). Desktop hosts
+  are not sampled. Dashboard: `/dashboard#battery`.
+- **A phone keeps dropping off USB** → `spyder device-history --device
+  NAME --since -24h` shows each drop with the link before and after, and
+  the per-device `flaky` flag. A different `usb_port` after a drop says
+  the cable moved; a lower `usb_speed` than `usb_ceiling` says a bad
+  cable or port.
 - **"tunneld unavailable"** in a tool error → the bundled `ios tunnel
   start --userspace` child process is meant to be running. If spyder
   started it but it crashed, `svc restart spyder` or

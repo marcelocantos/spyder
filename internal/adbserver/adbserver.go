@@ -64,6 +64,11 @@ type Args struct {
 	// its release, or nil and what is busy. Nil disables restarting the
 	// server to regain Local Network access (🎯T196.1).
 	Quiesce func() (release func(), busy string)
+	// OnFrame runs after every change the adb server reports (a device
+	// attached, detached, or changed state), on the supervisor's
+	// goroutine. It must return quickly: hand slow work to another
+	// goroutine. The link history uses it as its event source (🎯T347).
+	OnFrame func()
 }
 
 // Supervisor watches and restarts the adb server.
@@ -74,12 +79,13 @@ type Supervisor struct {
 	onRestart func(Event)
 	evidence  func() string
 	quiesce   func() (func(), string)
+	onFrame   func()
 	healing   atomic.Bool // the next loss is Spyder's own Local Network restart
 }
 
 // New returns a Supervisor.
 func New(args Args) *Supervisor {
-	s := &Supervisor{adb: args.Adb, addr: args.Addr, onRestart: args.OnRestart, evidence: args.Evidence, quiesce: args.Quiesce}
+	s := &Supervisor{adb: args.Adb, addr: args.Addr, onRestart: args.OnRestart, evidence: args.Evidence, quiesce: args.Quiesce, onFrame: args.OnFrame}
 	if s.addr == "" {
 		s.addr = serverAddress()
 		s.external = s.addr != DefaultAddr
@@ -140,7 +146,7 @@ func (s *Supervisor) Run(ctx context.Context) {
 			backoff = retryMin
 			first = false
 			// Blocks until the server goes away or ctx ends.
-			drain(conn, s.addr == DefaultAddr || s.external)
+			drain(conn, s.addr == DefaultAddr || s.external, s.onFrame)
 			_ = conn.Close()
 			if ctx.Err() != nil {
 				return
@@ -256,7 +262,7 @@ func (s *Supervisor) track(ctx context.Context) (net.Conn, error) {
 	return conn, nil
 }
 
-func drain(conn net.Conn, cache bool) {
+func drain(conn net.Conn, cache bool, onFrame func()) {
 	if cache {
 		defer attachments.Store(nil)
 	}
@@ -275,6 +281,9 @@ func drain(conn net.Conn, cache bool) {
 		}
 		if _, err := io.CopyN(io.Discard, r, int64(n)); err != nil {
 			return
+		}
+		if onFrame != nil {
+			onFrame()
 		}
 	}
 }

@@ -12,7 +12,6 @@ import (
 
 	"github.com/marcelocantos/spyder/internal/battery"
 	"github.com/marcelocantos/spyder/internal/device"
-	"github.com/marcelocantos/spyder/internal/paths"
 )
 
 type batteryHistoryResult struct {
@@ -23,33 +22,38 @@ type batteryHistoryResult struct {
 	Latest  []battery.Sample `json:"latest"`
 }
 
-// StartBatterySampler opens ~/.spyder/battery/ if needed and runs the
-// connected-device charge sampler until ctx is cancelled (🎯T137).
+// StartBatterySampler opens the telemetry database if needed and runs
+// the connected-device charge sampler until ctx is cancelled (🎯T137).
 func (h *Handler) StartBatterySampler(ctx context.Context) {
 	if h == nil {
 		return
 	}
-	h.mu.Lock()
-	if h.batteryStore == nil {
-		st, err := battery.Open(paths.BatteryDir())
-		if err != nil {
-			h.mu.Unlock()
-			slog.Warn("battery: store unavailable; history disabled", "error", err)
-			return
-		}
-		h.batteryStore = st
+	store, err := h.openTelemetry()
+	if err != nil {
+		slog.Warn("battery: store unavailable; history disabled", "error", err)
+		return
 	}
-	store := h.batteryStore
-	h.mu.Unlock()
-
 	slog.Info("battery: sampler started",
-		"dir", store.Dir(), "interval", battery.DefaultInterval)
-	battery.NewSampler(battery.SamplerArgs{
+		"db", store.DB().Path(), "interval", battery.DefaultInterval)
+	h.newSampler(store).Run(ctx)
+}
+
+func (h *Handler) newSampler(store *battery.Store) *battery.Sampler {
+	rec := h.linkRecorder()
+	args := battery.SamplerArgs{
 		Store:     store,
 		List:      h.listMobileDevices,
 		State:     h.stateForBattery,
 		AfterTick: h.afterBatteryTick,
-	}).Run(ctx)
+	}
+	if rec != nil {
+		args.Link = rec.Link
+		args.AfterTick = func(now time.Time, samples []battery.Sample) {
+			h.refineLinks(rec, now, samples)
+			h.afterBatteryTick(now, samples)
+		}
+	}
+	return battery.NewSampler(args)
 }
 
 func (h *Handler) handleBatteryHistory(args map[string]any) (*mcpgo.CallToolResult, error) {
@@ -155,12 +159,7 @@ func (h *Handler) sampleBatteriesOnce() {
 	if store == nil {
 		return
 	}
-	_ = battery.NewSampler(battery.SamplerArgs{
-		Store:     store,
-		List:      h.listMobileDevices,
-		State:     h.stateForBattery,
-		AfterTick: h.afterBatteryTick,
-	}).Tick(context.Background())
+	_ = h.newSampler(store).Tick(context.Background())
 }
 
 func (h *Handler) listMobileDevices() ([]device.Info, error) {
@@ -196,6 +195,8 @@ func (h *Handler) listMobileDevices() ([]device.Info, error) {
 			}
 		}
 	}
+	// 🎯T347: each sample records the live USB speed and host port.
+	h.annotateUSB(devices)
 	return devices, nil
 }
 

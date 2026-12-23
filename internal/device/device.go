@@ -57,6 +57,11 @@ type Info struct {
 	// USBAnomaly is true when USBSpeed is slower than USBCeiling.
 	// Equal live and ceiling is not an anomaly.
 	USBAnomaly bool `json:"usb_anomaly,omitempty"`
+	// USBPort is the host USB port the device is plugged into, decoded
+	// from the IOUSB location ID: the controller in hex, then the port
+	// number at each hub tier, e.g. "14:2.1" (🎯T347). A different value
+	// after a replug says the cable moved to another port or hub.
+	USBPort string `json:"usb_port,omitempty"`
 
 	// LAN is the latest Wi-Fi reachability probe between the Mac and the
 	// device, when it is fresh (🎯T260): one_way means the device reaches

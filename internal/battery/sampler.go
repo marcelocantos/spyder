@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/device"
+	"github.com/marcelocantos/spyder/internal/telemetry"
 )
 
 // SamplerArgs constructs a Sampler. Interval and Retention default to
@@ -23,6 +24,10 @@ type SamplerArgs struct {
 	// AfterTick, when set, sees each tick's samples after they are
 	// stored (🎯T194.3 drain policy).
 	AfterTick func(now time.Time, samples []Sample)
+	// Link, when set, says how a device is attached right now (🎯T347),
+	// from the link recorder's live view. It fills the sample's transport
+	// and, where the sample has none, its USB speed and port.
+	Link func(deviceID string) (telemetry.Link, bool)
 }
 
 // Sampler periodically Collects connected-device battery and appends
@@ -35,6 +40,7 @@ type Sampler struct {
 	retention time.Duration
 	now       func() time.Time
 	afterTick func(now time.Time, samples []Sample)
+	link      func(deviceID string) (telemetry.Link, bool)
 }
 
 // NewSampler returns a sampler. Store, List, and State must be set.
@@ -59,6 +65,7 @@ func NewSampler(args SamplerArgs) *Sampler {
 		retention: retention,
 		now:       now,
 		afterTick: args.AfterTick,
+		link:      args.Link,
 	}
 }
 
@@ -88,8 +95,17 @@ func (s *Sampler) Tick(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	for _, sm := range samples {
-		if err := s.store.Append(sm); err != nil {
+	for i := range samples {
+		sm := &samples[i]
+		if s.link != nil {
+			if l, ok := s.link(sm.DeviceID); ok && l.Attached() {
+				sm.Transport = l.Transport
+				if sm.USBSpeed == "" && l.HasUSB() {
+					sm.USBSpeed, sm.USBPort = l.USBSpeed, l.USBPort
+				}
+			}
+		}
+		if err := s.store.Append(*sm); err != nil {
 			slog.Warn("battery: append failed", "device", sm.DeviceID, "error", err)
 		}
 	}

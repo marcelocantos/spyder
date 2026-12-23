@@ -95,7 +95,8 @@ func VerifyDir() string {
 }
 
 // BatteryDir returns the fleet battery-history store
-// (~/.spyder/battery). Daily JSONL files live here (🎯T137).
+// (~/.spyder/battery). Daily JSONL files lived here until 🎯T347 moved
+// the history into ~/.spyder/telemetry.db; the daemon imports and renames it.
 func BatteryDir() string {
 	return filepath.Join(Base(), "battery")
 }

@@ -38,6 +38,7 @@ var (
 	reDeviceSpd  = regexp.MustCompile(`"Device Speed"\s*=\s*(\d+)`)
 	reDevClass   = regexp.MustCompile(`"bDeviceClass"\s*=\s*(\d+)`)
 	reUSBProduct = regexp.MustCompile(`"USB Product Name"\s*=\s*"([^"]*)"`)
+	reLocationID = regexp.MustCompile(`"locationID"\s*=\s*(\d+)`)
 )
 
 const usbHubClass = 9
@@ -77,23 +78,65 @@ func ReadCensus() ([]byte, error) {
 	return out, nil
 }
 
+// CensusEntry is what the census knows of one attached device.
+type CensusEntry struct {
+	Speed int // kUSBDeviceSpeed
+	// Port is the host USB port, decoded from the IOUSB location ID
+	// (see PortPath); empty when the node carried none.
+	Port string
+}
+
 // ParseCensus returns serial → max kUSBDeviceSpeed for IOUSBHostDevice
 // nodes that look like attached peripherals. Hubs and billboards are
 // ignored. Dual USB2/USB3 companion nodes for the same serial keep the
 // highest Device Speed.
 func ParseCensus(out []byte) map[string]int {
 	speeds := map[string]int{}
+	for k, e := range ParseCensusDetail(out) {
+		speeds[k] = e.Speed
+	}
+	return speeds
+}
+
+// ParseCensusDetail is ParseCensus with each device's host port. Where
+// companion nodes share a serial, the entry of the fastest node wins.
+func ParseCensusDetail(out []byte) map[string]CensusEntry {
+	entries := map[string]CensusEntry{}
 	for _, block := range hostDeviceBlocks(out) {
 		serial, speed, ok := parseHostDevice(block)
 		if !ok {
 			continue
 		}
 		key := CanonicalID(serial)
-		if prev, exists := speeds[key]; !exists || speed > prev {
-			speeds[key] = speed
+		if prev, exists := entries[key]; !exists || speed > prev.Speed {
+			e := CensusEntry{Speed: speed}
+			if lm := reLocationID.FindSubmatch(block); lm != nil {
+				if n, err := strconv.ParseUint(string(lm[1]), 10, 32); err == nil {
+					e.Port = PortPath(uint32(n))
+				}
+			}
+			entries[key] = e
 		}
 	}
-	return speeds
+	return entries
+}
+
+// PortPath renders an IOUSB location ID. The top byte is the host
+// controller; each following nibble is the port taken at one hub tier,
+// ending at the first zero nibble. 0x14210000 is "14:2.1": controller
+// 0x14, port 2 on the root hub, port 1 on the hub plugged into it. The
+// value changes when a cable moves to another port or through another
+// hub, which is what makes it useful in a history.
+func PortPath(location uint32) string {
+	var ports []string
+	for shift := 20; shift >= 0; shift -= 4 {
+		n := (location >> uint(shift)) & 0xf
+		if n == 0 {
+			break
+		}
+		ports = append(ports, strconv.Itoa(int(n)))
+	}
+	return fmt.Sprintf("%x:%s", location>>24, strings.Join(ports, "."))
 }
 
 // SpeedForID looks up a device uuid / serial in a parsed census.

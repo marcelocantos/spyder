@@ -19,6 +19,11 @@ type DeviceEvent struct {
 	DeviceID int
 	UDID     string
 	Attached bool
+	// ConnectionType is usbmuxd's word for the attachment, "USB" or
+	// "Network"; LocationID is the USB port's IOUSB location. Both come
+	// from attach messages only.
+	ConnectionType string
+	LocationID     int
 }
 
 // EventSource streams usbmux attach/detach events. The production
@@ -234,7 +239,8 @@ func (s *usbmuxEventSource) Next() (DeviceEvent, error) {
 			if udid == "" {
 				continue // malformed attach; nothing to key on
 			}
-			return DeviceEvent{DeviceID: msg.DeviceID, UDID: udid, Attached: true}, nil
+			return DeviceEvent{DeviceID: msg.DeviceID, UDID: udid, Attached: true,
+				ConnectionType: msg.Properties.ConnectionType, LocationID: msg.Properties.LocationID}, nil
 		case msg.DeviceDetached():
 			// Detached carries only DeviceID; UDID is resolved by the
 			// Listener from its DeviceID→UDID map.

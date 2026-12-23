@@ -76,7 +76,7 @@ var toolDeadlineByName = func() map[string]func() time.Duration {
 	// wifi_reconnect waits for Wi-Fi to come back, then probes (🎯T260).
 	add(func() time.Duration { return 90 * time.Second }, "lan_check", "wifi_reconnect")
 	add(func() time.Duration { return DeadlineFastRead },
-		"devices", "resolve", "device_state", "battery_history", "list_apps", "installed_version", "is_running",
+		"devices", "resolve", "device_state", "battery_history", "device_history", "telemetry_query", "list_apps", "installed_version", "is_running",
 		"notify_when_connected", "notifications", "notification_cancel",
 		"notification_subscribe", "notification_events", "event_publish",
 		"pending_add", "pending", "pending_cancel", "order_add", "orders", "order_remove",

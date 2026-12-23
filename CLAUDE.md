@@ -14,7 +14,10 @@ often fails; Android is supported via `adb`.
 - Device inventory (symbolic names → platform UUIDs)
 - Device state snapshots (battery, charging, thermal, foreground app)
 - Fleet battery history (connected iOS/Android sampled every minute into
-  `~/.spyder/battery/`; dashboard tab `/dashboard#battery`)
+  `~/.spyder/telemetry.db`; dashboard tab `/dashboard#battery`) and the
+  connection history beside it (🎯T347): every connect, drop, adb
+  authorisation, USB/Wi-Fi, host-port and USB-speed change, queried by
+  `device_history` and read-only `telemetry_query`
 - Idle halt (🎯T308): emulators and simulators nobody uses that still
   load the host are halted, and the thread that started them is told;
   dashboard tab `/dashboard#idle`
