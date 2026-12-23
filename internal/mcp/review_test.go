@@ -1631,6 +1631,10 @@ func TestTransientDeviceErrorClassification(t *testing.T) {
 			t.Errorf("%q: transient=%v, want %v", msg, got, want)
 		}
 	}
+	unread := fmt.Errorf("%w: cannot read the user restrictions on X: exit status 1", device.ErrDeviceUnreadable)
+	if !transientDeviceError(unread) {
+		t.Error("a read of the device that got no answer is retried")
+	}
 	if !transientDeviceError(fmt.Errorf("wrapped: %w", goios.ErrResolveTimeout)) {
 		t.Error("a resolve timeout is transient")
 	}

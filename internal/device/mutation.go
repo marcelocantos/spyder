@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/marcelocantos/spyder/internal/adbserver"
 	"github.com/marcelocantos/spyder/internal/inventory"
@@ -402,8 +403,31 @@ func adbProbe(ctx context.Context, args ...string) ([]byte, []byte, error) {
 	if len(args) >= 3 && args[0] == "-s" {
 		noteContact(ctx, args[1], "adb", strings.Join(args[2:], " "))
 	}
+	ctx, cancel := boundedProbe(ctx, adbProbeTimeout)
+	defer cancel()
 	c := newAdbCommand(command{ctx: ctx, operation: "probe"}, args)
 	return c.send(c.ticket())
+}
+
+// adbProbeTimeout bounds one adb read. A read has no business taking
+// longer: on 2026-12-23 reads of the Fold over Wi-Fi stalled for 25 s
+// and then 77 s (and later 157 s) while its link died, with nothing to
+// end them, and the stalled client was part of what wedged the shared
+// adb server for every other device in the lab.
+const adbProbeTimeout = 30 * time.Second
+
+// installCheckTimeout bounds each read of the unattended install's
+// prerequisite check (`settings get`, `dumpsys user`): small answers
+// from a settled device, so a slower one means a failing link.
+const installCheckTimeout = 10 * time.Second
+
+// boundedProbe is ctx with a deadline of at most d from now: a caller's
+// earlier deadline is kept, and never extended.
+func boundedProbe(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) <= d {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d)
 }
 
 func listReverses(a []string) bool { return len(a) == 2 && a[0] == "reverse" && a[1] == "--list" }

@@ -241,7 +241,10 @@ func transientDeviceError(err error) bool {
 	case errors.Is(err, goios.ErrResolveTimeout), errors.Is(err, goios.ErrHandshakeTimeout), errors.Is(err, goios.ErrStaleTunnel), errors.Is(err, context.DeadlineExceeded),
 		// The Wi-Fi attachment changed under the command (an adb server
 		// restart); the next attachment is checked afresh (🎯T322).
-		errors.Is(err, adbserver.ErrIdentity):
+		errors.Is(err, adbserver.ErrIdentity),
+		// A read the install needs first got no answer (🎯T348): the link,
+		// not the build, and an unread device is not installed on.
+		errors.Is(err, device.ErrDeviceUnreadable):
 		return true
 	}
 	msg := strings.ToLower(err.Error())

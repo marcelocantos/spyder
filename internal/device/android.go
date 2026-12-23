@@ -1131,15 +1131,19 @@ func restrictionsInForce(dump string) []string {
 // ADB verification was off there (so installs were silent) but
 // upload_apk_enable was 1, which only matters when verification runs.
 func checkSilentADBInstall(ctx context.Context, id string) error {
-	out, _, err := adbProbe(ctx, "-s", id, "shell", "settings", "get", "global", adbVerifySetting)
+	rctx, cancel := boundedProbe(ctx, installCheckTimeout)
+	defer cancel()
+	out, stderr, err := adbProbe(rctx, "-s", id, "shell", "settings", "get", "global", adbVerifySetting)
 	if err != nil {
-		return fmt.Errorf("cannot read %s on %s to tell whether an unattended install would prompt: %w", adbVerifySetting, id, err)
+		return unreadableForInstall(id, adbVerifySetting, stderr, err)
 	}
 	v := strings.TrimSpace(string(out))
 	if v == "0" {
-		dump, _, err := adbProbe(ctx, "-s", id, "shell", "dumpsys", "user")
+		dctx, dcancel := boundedProbe(ctx, installCheckTimeout)
+		defer dcancel()
+		dump, stderr, err := adbProbe(dctx, "-s", id, "shell", "dumpsys", "user")
 		if err != nil {
-			return fmt.Errorf("cannot read the user restrictions on %s to tell whether an unattended install would prompt: %w", id, err)
+			return unreadableForInstall(id, "the user restrictions", stderr, err)
 		}
 		if slices.Contains(restrictionsInForce(string(dump)), ensureVerifyRestriction) {
 			return fmt.Errorf("unattended install on %s refused: a device policy sets the %s restriction, which makes Play Protect verify adb installs (and possibly prompt) although %s=0", id, ensureVerifyRestriction, adbVerifySetting)
@@ -1150,6 +1154,29 @@ func checkSilentADBInstall(ctx context.Context, id string) error {
 		v = "null"
 	}
 	return fmt.Errorf("unattended install on %s refused: the device verifies adb installs (%s=%s), so Play Protect may prompt; one interactive install turns that off, or switch off \"Verify apps over USB\" in developer options", id, adbVerifySetting, v)
+}
+
+// ErrDeviceUnreadable is a read that the unattended install needs
+// before it may begin, and that could not be made: the device did not
+// answer, so nothing is known about it. It is not a refusal. The install
+// does not go ahead (an unattended install never risks a prompt on a
+// device it could not read), and the caller retries the read on the
+// next attempt.
+var ErrDeviceUnreadable = errors.New("the device could not be read")
+
+// unreadableForInstall words a failed read, with what adb said. The
+// reads are of a settled device (`settings get`, `dumpsys user`), so a
+// failure is the link or the device's shell, never the build. Before
+// 2026-12-23 the message was only "exit status 1": adb's own words
+// ("device offline") were dropped, the failure looked like a permanent
+// refusal, and the Fold's standing order waited a day instead of
+// retrying when its Wi-Fi link came back.
+func unreadableForInstall(id, what string, stderr []byte, err error) error {
+	detail := strings.TrimSpace(string(stderr))
+	if detail != "" {
+		detail = ": " + truncate(detail, 160)
+	}
+	return fmt.Errorf("%w: cannot read %s on %s to tell whether an unattended install would prompt: %w%s", ErrDeviceUnreadable, what, id, err, detail)
 }
 
 // suppressPlayProtectPrompts writes the global settings that keep

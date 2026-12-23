@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestConnectionGenerationSpansCensus(t *testing.T) {
@@ -90,6 +91,55 @@ func TestUnmarkedCommandCannotAuthorizeItself(t *testing.T) {
 	}
 	if err := a.TerminateAppContext(WithInteractive(t.Context()), "SERIAL", "com.example.app"); err != nil || sent != 1 {
 		t.Fatalf("manual stop: %v, sends=%d", err, sent)
+	}
+}
+
+// A read the unattended install needs, answered by a dying link (🎯T348):
+// the refusal is typed, names what adb said, and nothing is written.
+func TestUnattendedInstallUnreadableDeviceIsRetryableNotARefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name, failing string
+	}{
+		{"setting-read", "shell settings get global"},
+		{"restrictions-read", "shell dumpsys user"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writes := 0
+			restore := SetAndroidAdbForTest(func(_ context.Context, a ...string) ([]byte, []byte, error) {
+				switch cmd := strings.Join(a[2:], " "); {
+				case strings.HasPrefix(cmd, tc.failing):
+					return nil, []byte("adb: device offline\n"), errors.New("exit status 1")
+				case strings.HasPrefix(cmd, "shell settings get global"):
+					return []byte("0\n"), nil, nil
+				}
+				writes++
+				return []byte("Success"), nil, nil
+			})
+			defer restore()
+			err := Mutate(WithUnattended(t.Context()), "SERIAL", "install", func(context.Context) error { return nil }, func(ctx context.Context) (Staged, error) {
+				return NewAndroidAdapter().StageInstall(ctx, "SERIAL", "demo.apk")
+			})
+			if !errors.Is(err, ErrDeviceUnreadable) || !strings.Contains(err.Error(), "device offline") || writes != 0 {
+				t.Fatalf("want ErrDeviceUnreadable naming adb's words, no writes: %v writes=%d", err, writes)
+			}
+		})
+	}
+}
+
+// A probe that hangs is ended: the bound never extends an earlier
+// deadline and never leaves a probe unbounded.
+func TestBoundedProbe(t *testing.T) {
+	ctx, cancel := boundedProbe(context.Background(), time.Minute)
+	defer cancel()
+	if dl, ok := ctx.Deadline(); !ok || time.Until(dl) > time.Minute {
+		t.Fatalf("no bound applied: %v %v", dl, ok)
+	}
+	short, cancelShort := context.WithTimeout(context.Background(), time.Second)
+	defer cancelShort()
+	kept, cancelKept := boundedProbe(short, time.Minute)
+	defer cancelKept()
+	if kept != short {
+		t.Fatal("a shorter caller deadline was replaced")
 	}
 }
 
