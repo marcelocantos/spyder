@@ -389,6 +389,21 @@ func Run(ctx context.Context, cfg Config) error {
 	srv := &http.Server{Handler: httpHandler}
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(ln) }()
+	// Clients that dial "localhost" try ::1 first. On 127.0.0.1 alone, any
+	// local process could bind [::1] on this port and collect the requests
+	// those clients send, the owner's credential included. So the daemon
+	// holds that address too.
+	if ln6, err := listenIPv6Twin(cfg.Addr); err != nil {
+		slog.Error("the daemon does not hold [::1] on its port; a client that dials localhost may reach whatever does, and send it the owner's credential. Point clients at 127.0.0.1 (`spyder local-auth` shows the setup)",
+			"addr", cfg.Addr, "error", err)
+	} else if ln6 != nil {
+		slog.Info("spyder also listening", "addr", ln6.Addr().String())
+		go func() {
+			if err := srv.Serve(ln6); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("the [::1] listener stopped", "error", err)
+			}
+		}()
+	}
 	stopDeviceRelay := startDeviceRelay(cfg.Addr, mcpHandler)
 	defer stopDeviceRelay()
 
@@ -1023,4 +1038,15 @@ func startTelemetryRecorders(ctx context.Context, r telemetryRecorder, guest boo
 	}
 	go r.StartBatterySampler(ctx)
 	go r.StartLinkHistory(ctx)
+}
+
+// listenIPv6Twin listens on [::1] at addr's port when addr is 127.0.0.1
+// with a fixed port. It returns nil, nil for any other addr: a wildcard
+// bind already covers ::1, and a system-chosen port has no twin to hold.
+func listenIPv6Twin(addr string) (net.Listener, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || host != "127.0.0.1" || port == "" || port == "0" {
+		return nil, nil
+	}
+	return net.Listen("tcp6", net.JoinHostPort("::1", port))
 }

@@ -134,7 +134,10 @@ Serve:
   warning (🎯T103).
 
   Runs an MCP server over streamable HTTP. Register with Claude Code:
-    claude mcp add --scope user --transport http spyder http://localhost:3030/mcp
+    claude mcp add-json --scope user spyder \
+      '{"type":"http","url":"http://127.0.0.1:3030/mcp","headersHelper":"spyder local-auth headers"}'
+  Every verb but the dashboard's reads needs the local credential; the
+  helper sends it (spyder local-auth shows the setup for other clients).
 
   The same listener exposes REST at http://<host>/api/v1/<tool> (POST JSON).
 

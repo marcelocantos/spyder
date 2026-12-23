@@ -8,10 +8,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -281,5 +283,37 @@ func TestBuildRefusesTheHostCodeProbe(t *testing.T) {
 	_, out = guardedPost(t, base, "/api/v1/devices", "", owner, `{}`)
 	if strings.Contains(out, "owner_credential_required") {
 		t.Errorf("owner devices refused: %s", out)
+	}
+}
+
+// A daemon on 127.0.0.1 also holds [::1] on its port, so a client that
+// dials localhost (::1 first) cannot be answered by another process.
+func TestListenIPv6TwinHoldsTheLoopbackPort(t *testing.T) {
+	ln4, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln4.Close()
+	port := ln4.Addr().(*net.TCPAddr).Port
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	ln6, err := listenIPv6Twin(addr)
+	if err != nil {
+		t.Skipf("no IPv6 loopback here: %v", err)
+	}
+	if ln6 == nil {
+		t.Fatal("no twin for 127.0.0.1 with a fixed port")
+	}
+	defer ln6.Close()
+	if squatter, err := net.Listen("tcp6", net.JoinHostPort("::1", strconv.Itoa(port))); err == nil {
+		squatter.Close()
+		t.Fatal("another process could still bind [::1] on the daemon's port")
+	}
+	for _, other := range []string{":3030", "0.0.0.0:3030", "127.0.0.1:0", "[::1]:3030"} {
+		if ln, err := listenIPv6Twin(other); ln != nil || err != nil {
+			if ln != nil {
+				ln.Close()
+			}
+			t.Errorf("listenIPv6Twin(%q) = %v, %v; want nothing", other, ln, err)
+		}
 	}
 }

@@ -16,27 +16,40 @@ import (
 
 const localAuthUsage = `spyder local-auth — the credential that proves a caller is this Mac's owner
 
-Verbs that run programs on this Mac, read or write files the caller names,
-install apps, or write into an agent's thread ask for it. The spyder CLI
-sends it by itself. An MCP or REST client sends it as the HTTP header
-` + localauth.Header + `.
+Every verb except the dashboard's reads asks for it. The spyder CLI
+sends it by itself, and ` + "`spyder dashboard`" + ` opens the dashboard with it.
+An MCP or REST client sends it as the HTTP header ` + localauth.Header + `.
 
   spyder local-auth headers   print the header as JSON, for a client's header helper
   spyder local-auth path      print the credential file's path (mode 0600)
   spyder local-auth check     ask the daemon whether it accepts the credential
 
+Name the daemon as 127.0.0.1, never localhost: a client that resolves
+localhost tries ::1 first, and whatever answers there gets the header.
+
 Client setup:
 
   Claude Code   claude mcp add-json --scope user spyder \
-                  '{"type":"http","url":"http://localhost:3030/mcp","headersHelper":"spyder local-auth headers"}'
-  Codex         in ~/.codex/config.toml (keep the file mode 0600):
+                  '{"type":"http","url":"http://127.0.0.1:3030/mcp","headersHelper":"spyder local-auth headers"}'
+  Codex         in ~/.codex/config.toml (chmod 600 it first):
                   [mcp_servers.spyder]
-                  url = "http://localhost:3030/mcp"
+                  url = "http://127.0.0.1:3030/mcp"
                   http_headers = { "` + localauth.Header + `" = "<contents of the credential file>" }
+  Cursor        in ~/.cursor/mcp.json (chmod 600 it first):
+                  "spyder": {"url": "http://127.0.0.1:3030/mcp",
+                             "headers": {"` + localauth.Header + `": "<contents of the credential file>"}}
+  Grok          in ~/.grok/config.toml (chmod 600 it first; not with
+                ` + "`grok mcp add --header`" + `, which puts the value in its arguments):
+                  [mcp_servers.spyder]
+                  url = "http://127.0.0.1:3030/mcp"
+                  [mcp_servers.spyder.headers]
+                  "` + localauth.Header + `" = "<contents of the credential file>"
   Other         any client that can set a request header: send
                   ` + localauth.Header + `: <contents of the credential file>
-                Keep the credential out of files other accounts can read.
-  curl          curl -H "` + localauth.Header + `: $(cat "$(spyder local-auth path)")" ...
+                Prefer a header helper to a copy. A copy goes only into a file
+                no other account can read, and not into one a dotfile manager
+                publishes.
+  curl          curl -H "` + localauth.Header + `: $(cat "$(spyder local-auth path)")" http://127.0.0.1:3030/...
 `
 
 // ownerProbeVerb is the owner-only verb `local-auth check` calls to see

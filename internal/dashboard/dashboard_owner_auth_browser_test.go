@@ -39,7 +39,9 @@ func TestDashboard_OwnerCredentialFromFragment(t *testing.T) {
 		PS: func(context.Context) (string, error) {
 			return "1 0 0:01.00 1000 /sbin/launchd\n200 1 0:02.00 30000 launchd_sim /Users/x/Library/Developer/CoreSimulator/Devices/" + idleSimUDID + "/data/var/run/launchd_bootstrap.plist\n", nil
 		},
-		SimNames:        func(context.Context) (map[string]string, error) { return map[string]string{idleSimUDID: "iPhone 17"}, nil },
+		SimNames: func(context.Context) (map[string]string, error) {
+			return map[string]string{idleSimUDID: "iPhone 17"}, nil
+		},
 		EmulatorSerials: func(context.Context) (map[string]string, error) { return map[string]string{}, nil },
 		Footprint:       func(int) (int64, bool) { return 300 << 20, true },
 	}

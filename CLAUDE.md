@@ -72,7 +72,7 @@ bin/player --host localhost --port 3030 --name tiltbuggy
 
 # Register with Claude Code (LaunchAgent on 127.0.0.1:3030):
 claude mcp add-json --scope user spyder \
-  '{"type":"http","url":"http://localhost:3030/mcp","headersHelper":"spyder local-auth headers"}'
+  '{"type":"http","url":"http://127.0.0.1:3030/mcp","headersHelper":"spyder local-auth headers"}'
 ```
 
 ### One daemon only — do not double-serve
