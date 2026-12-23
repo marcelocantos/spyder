@@ -1006,17 +1006,12 @@ func (a *IOSAdapter) State(id string) (State, error) {
 	return state, nil
 }
 
-// runCapture runs a command and returns stdout, stderr, and the run error.
-// Unlike exec.Cmd.Output/CombinedOutput, this keeps stdout and stderr
-// separate so callers can parse JSON from stdout while still inspecting
-// human-readable diagnostics from stderr (some CLIs log errors to
-// stderr while exiting 0).
-func runCapture(name string, args ...string) (stdout, stderr []byte, err error) {
-	return runCaptureCtx(context.Background(), name, args...)
-}
-
-// runCaptureCtx is the context-aware variant of runCapture. Per-devicectl
-// callers wrap with context.WithTimeout(devicectlTimeout) so a wedged
+// runCaptureCtx runs a command with ctx and returns stdout, stderr, and
+// the run error. Unlike exec.Cmd.Output/CombinedOutput, this keeps stdout
+// and stderr separate so callers can parse JSON from stdout while still
+// inspecting human-readable diagnostics from stderr (some CLIs log errors
+// to stderr while exiting 0).
+// Per-devicectl callers wrap with context.WithTimeout(devicectlTimeout) so a wedged
 // device (e.g. one where Xcode's DDI personalization is in flight)
 // can't park a caller forever.
 func runCaptureCtx(ctx context.Context, name string, args ...string) (stdout, stderr []byte, err error) {

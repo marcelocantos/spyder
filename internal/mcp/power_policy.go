@@ -254,11 +254,25 @@ func (h *Handler) sweepIdle(now time.Time, samples []battery.Sample) {
 			h.launched.Touch(h.deviceIDForRef(r.Device), now)
 		}
 	}
+	h.launched.DropDesktop()
+	view := &idleSweepView{h: h, samples: samples}
 	byDevice := map[string][]launchedApp{}
 	for _, a := range h.launched.Idle(now, idleStopAfter) {
 		byDevice[a.DeviceID] = append(byDevice[a.DeviceID], a)
 	}
 	for id, bundles := range byDevice {
+		switch view.classify(id) {
+		case idleGone:
+			// A deleted simulator, or a desktop executable recorded
+			// before desktop launches were kept out of the registry.
+			slog.Info("power: idle sweep: forgetting apps on a device that no longer exists", "device", id)
+			h.launched.ForgetDevice(id)
+			continue
+		case idleSkip:
+			// Absent for now. Keep the record so the apps are
+			// stopped when the device is back.
+			continue
+		}
 		// A stale launch record is not a reason to wake a personal device.
 		// Wait for it to appear in the wired battery sweep again.
 		if h.isPersonal(id) && !slices.ContainsFunc(samples, func(s battery.Sample) bool { return s.DeviceID == id }) {

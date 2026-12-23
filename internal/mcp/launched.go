@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -54,12 +55,66 @@ func newLaunchRegistry(path string) *launchRegistry {
 			r.apps = map[string]map[string]launchEntry{}
 		}
 	}
+	if r.dropDesktopLocked() {
+		r.saveLocked()
+	}
 	return r
+}
+
+// desktopTarget reports whether a launch-registry device id names a
+// desktop executable rather than a mobile device. A desktop entry's
+// "device id" is its executable path (🎯T85), and the sweep can never
+// resolve that path back to the desktop adapter, so such entries only
+// ever failed, once a minute.
+func desktopTarget(deviceID string) bool {
+	return strings.HasPrefix(deviceID, "/") || filepath.IsAbs(deviceID)
+}
+
+// dropDesktopLocked removes desktop entries. It reports whether it
+// removed anything.
+func (r *launchRegistry) dropDesktopLocked() bool {
+	changed := false
+	for d := range r.apps {
+		if desktopTarget(d) {
+			slog.Info("launch registry: dropping desktop entry", "device", d)
+			delete(r.apps, d)
+			changed = true
+		}
+	}
+	return changed
+}
+
+// DropDesktop removes desktop entries, including any recorded since
+// the registry was loaded.
+func (r *launchRegistry) DropDesktop() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.dropDesktopLocked() {
+		r.saveLocked()
+	}
+}
+
+// ForgetDevice drops every app recorded on a device that no longer
+// exists, such as a deleted simulator.
+func (r *launchRegistry) ForgetDevice(deviceID string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.apps[deviceID]; !ok {
+		return
+	}
+	delete(r.apps, deviceID)
+	r.saveLocked()
 }
 
 // Note records a launch.
 func (r *launchRegistry) Note(deviceID, bundleID string, now time.Time) {
-	if r == nil {
+	if r == nil || desktopTarget(deviceID) {
 		return
 	}
 	r.mu.Lock()
