@@ -278,6 +278,7 @@ applies a **lane class**, not a consumer recipe name.
 | `test_publish` | `pilot` internal, `upload_testflight` with `external:false` or no external option, `supply` track internal/alpha/beta | audit only |
 | `prod_publish` | `submit_release`, `upload_testflight external:true`, `deliver` submit, `supply` production, `pilot` external if treated as store-visible | `--confirm` |
 | `irreversible` | `match nuke`, upload-key reset, `deliver` metadata overwrite if consumer opts in | `--confirm` + explicit action allowlist |
+| `unknown` | any action not listed above: a custom lane in the project's Fastfile, a typo | `--confirm` (spyder cannot tell what the lane does, so its name is not trusted); audited as `unknown` |
 
 Spyder does not decide “this is ge alpha.” The consumer’s
 `make ship-release` is responsible for `CONFIRM=1` *and* must
@@ -289,7 +290,7 @@ The supported argv shapes are `submit_release`, `ios submit_release`,
 `upload_testflight external:true|false`, and `ios upload_testflight
 --external=true|false`; `external` absent/false stays `test_publish`.
 `--confirm` is a spyder option *before* `--`, not an option passed to
-the Fastfile. Unknown lanes retain their current fallback policy.
+the Fastfile. An unrecognised action is class `unknown` and needs `--confirm`.
 
 `--dry-run`: spyder resolves secrets, writes temps, prints the
 exact argv and **redacted** env keys (not values), does not exec

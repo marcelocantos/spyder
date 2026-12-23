@@ -59,7 +59,7 @@ func TestClassifyLane_GeReleaseLanes(t *testing.T) {
 		{"false", []string{"upload_testflight", "external:false"}, ClassTestPublish},
 		{"false-flag", []string{"ios", "upload_testflight", "--external=false"}, ClassTestPublish},
 		{"false-split", []string{"upload_testflight", "--external", "false"}, ClassTestPublish},
-		{"unknown-unchanged", []string{"some_unknown_lane", "external:true"}, ClassTestPublish},
+		{"unknown", []string{"some_unknown_lane", "external:true"}, ClassUnknown},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -68,5 +68,30 @@ func TestClassifyLane_GeReleaseLanes(t *testing.T) {
 				t.Fatalf("ClassifyLane(%q) = %s, %v; want %s", tc.args, got, err, tc.want)
 			}
 		})
+	}
+}
+
+// The confirm gate does not trust a lane's name: any action spyder does
+// not recognise needs --confirm, whatever it is called, and is recorded
+// as unknown, never as a test publish.
+func TestUnknownLanesNeedConfirm(t *testing.T) {
+	for _, args := range [][]string{
+		{"release"}, {"beta"}, {"ios", "ship_it"}, {"android", "deploy"},
+		{"internal_test_only"}, {"rotate_certs"}, {"uplaod_testflight"},
+	} {
+		class, _, err := ClassifyLane(args)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if class != ClassUnknown || !class.NeedsConfirm() {
+			t.Errorf("%v: class %s needsConfirm=%v, want unknown and confirm", args, class, class.NeedsConfirm())
+		}
+	}
+	// Every class but the three known to stop short of production confirms,
+	// including one added later and forgotten here.
+	for _, c := range []LaneClass{ClassProdPublish, ClassIrreversible, ClassUnknown, LaneClass("something_new"), ""} {
+		if !c.NeedsConfirm() {
+			t.Errorf("class %q runs without --confirm", c)
+		}
 	}
 }

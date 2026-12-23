@@ -73,7 +73,8 @@ func WriteAudit(rec *AuditRecord) error {
 		return err
 	}
 
-	if !rec.DryRun && (rec.Class == ClassTestPublish || rec.Class == ClassProdPublish) {
+	// An unknown lane may publish, so it leaves the same reflection stub.
+	if !rec.DryRun && (rec.Class == ClassTestPublish || rec.Class == ClassProdPublish || rec.Class == ClassUnknown) {
 		reflectPath := filepath.Join(runsDir, rec.ID+"-reflect.md")
 		if err := os.WriteFile(reflectPath, []byte(formatReflectStub(rec)), 0o600); err != nil {
 			return err

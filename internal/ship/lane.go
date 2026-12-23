@@ -17,17 +17,27 @@ const (
 	ClassTestPublish  LaneClass = "test_publish"
 	ClassProdPublish  LaneClass = "prod_publish"
 	ClassIrreversible LaneClass = "irreversible"
+	// ClassUnknown is an action spyder does not recognise: a custom lane in
+	// the project's Fastfile, or a typo. Its name says nothing about what
+	// it does (a lane called "beta" can submit for review), so it is
+	// treated as the most it could be and recorded as what it is.
+	ClassUnknown LaneClass = "unknown"
 )
 
-// NeedsConfirm reports whether --confirm is required before exec.
+// NeedsConfirm reports whether --confirm is required before exec. Only
+// the classes known to stop short of production run without it.
 func (c LaneClass) NeedsConfirm() bool {
-	return c == ClassProdPublish || c == ClassIrreversible
+	switch c {
+	case ClassRead, ClassBuild, ClassTestPublish:
+		return false
+	}
+	return true
 }
 
 // ClassifyLane maps fastlane argv (after spyder flags) to a lane class.
 // The first non-flag token is the action, except for Fastlane's optional
-// ios/android platform prefix (fastlane ios <lane>). Unknown lanes retain
-// their existing test_publish fallback.
+// ios/android platform prefix (fastlane ios <lane>). An action that is not
+// in the list below is ClassUnknown, which needs --confirm.
 func ClassifyLane(fastlaneArgs []string) (LaneClass, string, error) {
 	action := firstAction(fastlaneArgs)
 	if action == "" {
@@ -74,9 +84,9 @@ func ClassifyLane(fastlaneArgs []string) (LaneClass, string, error) {
 		}
 		return ClassRead, action, nil
 	default:
-		// Unknown lanes default to test_publish (audit, no confirm) so
-		// a typo does not silently skip the confirm gate for prod.
-		return ClassTestPublish, action, nil
+		// The gate must not trust a name: an unrecognised action needs
+		// --confirm, and the audit log says "unknown", not test_publish.
+		return ClassUnknown, action, nil
 	}
 }
 

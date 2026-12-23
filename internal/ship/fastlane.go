@@ -92,6 +92,9 @@ func prepareFastlaneFromEnv(studio string, env *Envelope, opts FastlaneOpts, cwd
 		return nil, err
 	}
 	if class.NeedsConfirm() && !opts.Confirm && !opts.DryRun {
+		if class == ClassUnknown {
+			return nil, fmt.Errorf("fastlane %s is not an action spyder can classify (a custom lane, or a typo), so it could publish to production with the store credentials — pass --confirm if that is intended (or --dry-run to rehearse)", action)
+		}
 		return nil, fmt.Errorf("fastlane %s is class %s — pass --confirm (or --dry-run to rehearse)",
 			action, class)
 	}
