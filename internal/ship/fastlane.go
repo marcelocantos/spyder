@@ -46,6 +46,10 @@ type FastlanePlan struct {
 	Present      map[string]bool
 	Fingerprints map[string]string
 	Cwd          string
+	// Secrets are the exact credential values handed to the child, in every
+	// form it may print them; they are removed from the terminal copy and
+	// the saved log — never log.
+	Secrets []string
 }
 
 // passthroughEnvKeys are copied from the parent into the child.
@@ -74,6 +78,12 @@ func PrepareFastlane(opts FastlaneOpts) (*FastlanePlan, error) {
 	}
 	if err := CheckStudioMatchfile(studio, cwd); err != nil {
 		return nil, err
+	}
+	// With no Matchfile there is nothing tying this directory to the
+	// studio: say so, because its Fastfile is about to get the studio's
+	// credentials.
+	if !HasMatchfile(cwd) {
+		fmt.Fprintf(os.Stderr, "spyder fastlane: no Matchfile under %s, so the check that this project belongs to studio %s was skipped; its Fastfile gets that studio's credentials\n", cwd, studio)
 	}
 	load := opts.LoadEnvelope
 	if load == nil {
@@ -120,12 +130,13 @@ func prepareFastlaneFromEnv(studio string, env *Envelope, opts FastlaneOpts, cwd
 		}
 	}
 
-	tmpdir, err := os.MkdirTemp("", "spyder-ship-*")
-	if err != nil {
-		return nil, err
+	// A run killed outright leaves its decrypted credentials behind; the
+	// next run removes them.
+	if swept := SweepStaleTemps(); len(swept) > 0 {
+		fmt.Fprintf(os.Stderr, "spyder fastlane: removed %d credential directories left by earlier runs that were killed\n", len(swept))
 	}
-	if err := os.Chmod(tmpdir, 0o700); err != nil {
-		_ = os.RemoveAll(tmpdir)
+	tmpdir, err := newShipTempDir()
+	if err != nil {
 		return nil, err
 	}
 
@@ -139,6 +150,7 @@ func prepareFastlaneFromEnv(studio string, env *Envelope, opts FastlaneOpts, cwd
 		Present:      st.Present,
 		Fingerprints: st.Fingerprints,
 		Cwd:          cwd,
+		Secrets:      secretValues(env),
 	}
 	plan.TempFiles = append(plan.TempFiles, tmpdir)
 
@@ -270,8 +282,11 @@ func executeFastlanePlan(plan *FastlanePlan, opts FastlaneOpts) (int, error) {
 	cmd.Dir = cwd
 	cmd.Env = plan.ChildEnv
 	var buf bytes.Buffer
-	cmd.Stdout = io.MultiWriter(os.Stdout, &buf)
-	cmd.Stderr = io.MultiWriter(os.Stderr, &buf)
+	// The terminal copy is scrubbed as it goes: in an agent session it lands
+	// in the transcript. The capture is scrubbed when it is saved.
+	stdout, stderr := newScrubWriter(os.Stdout, plan.Secrets), newScrubWriter(os.Stderr, plan.Secrets)
+	cmd.Stdout = io.MultiWriter(stdout, &buf)
+	cmd.Stderr = io.MultiWriter(stderr, &buf)
 	cmd.Stdin = os.Stdin
 
 	sigCh := make(chan os.Signal, 1)
@@ -283,6 +298,8 @@ func executeFastlanePlan(plan *FastlanePlan, opts FastlaneOpts) (int, error) {
 	}()
 
 	err := cmd.Run()
+	stdout.Flush()
+	stderr.Flush()
 	code := 0
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
@@ -293,7 +310,7 @@ func executeFastlanePlan(plan *FastlanePlan, opts FastlaneOpts) (int, error) {
 		}
 	}
 
-	logPath, _ := WriteRunLog(runID, buf.String())
+	logPath, _ := WriteRunLog(runID, scrubValues(buf.String(), plan.Secrets))
 	_ = WriteAudit(&AuditRecord{
 		ID:             runID,
 		Studio:         plan.Studio,

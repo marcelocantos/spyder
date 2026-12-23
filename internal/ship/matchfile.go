@@ -50,6 +50,17 @@ func ReadMatchfileTeamID(cwd string) (string, error) {
 	return "", fmt.Errorf("no Matchfile under %s", cwd)
 }
 
+// HasMatchfile reports whether cwd has a Matchfile for CheckStudioMatchfile
+// to check.
+func HasMatchfile(cwd string) bool {
+	for _, p := range []string{filepath.Join(cwd, "fastlane", "Matchfile"), filepath.Join(cwd, "Matchfile")} {
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
 // CheckStudioMatchfile ensures --studio's Apple team matches the
 // consumer Matchfile team_id when a Matchfile exists. Missing Matchfile
 // is OK (not every consumer uses match yet).
