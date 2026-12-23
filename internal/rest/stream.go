@@ -57,6 +57,9 @@ func (lh *logStreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if RefuseUnlessOwner(w, r, spydermcp.LogStreamVerb) {
+		return
+	}
 
 	body, err := io.ReadAll(r.Body)
 	if err != nil {

@@ -4,9 +4,11 @@
 package mcp
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"os"
 	"path/filepath"
 	"time"
@@ -151,25 +153,38 @@ func (h *Handler) handleDiff(args map[string]any) (*mcpgo.CallToolResult, error)
 // --- helpers -------------------------------------------------------
 
 // resolvePNGArg reads the PNG from screenshot_path or screenshot_base64.
+// Whatever the caller sent, what comes back is a PNG this function
+// encoded from the decoded pixels: bytes that are not a PNG are refused,
+// and chunks or trailing data riding inside a PNG are dropped, so a
+// baseline on disk is only ever an image (a probe stored a library this
+// way and loaded it into an app).
 func resolvePNGArg(args map[string]any) ([]byte, error) {
+	var data []byte
+	var from string
 	if path := optString(args, "screenshot_path"); path != "" {
-		// Prevent path traversal: only absolute paths or simple filenames
-		// rooted relative to cwd. We resolve and check nothing unusual.
-		clean := filepath.Clean(path)
-		data, err := os.ReadFile(clean)
+		raw, err := os.ReadFile(filepath.Clean(path))
 		if err != nil {
 			return nil, fmt.Errorf("read screenshot_path %q: %w", path, err)
 		}
-		return data, nil
-	}
-	if b64 := optString(args, "screenshot_base64"); b64 != "" {
-		data, err := base64.StdEncoding.DecodeString(b64)
+		data, from = raw, "screenshot_path"
+	} else if b64 := optString(args, "screenshot_base64"); b64 != "" {
+		raw, err := base64.StdEncoding.DecodeString(b64)
 		if err != nil {
 			return nil, fmt.Errorf("decode screenshot_base64: %w", err)
 		}
-		return data, nil
+		data, from = raw, "screenshot_base64"
+	} else {
+		return nil, fmt.Errorf("screenshot_path or screenshot_base64 is required")
 	}
-	return nil, fmt.Errorf("screenshot_path or screenshot_base64 is required")
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("%s is not a PNG image: %v", from, err)
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil, fmt.Errorf("%s: re-encode PNG: %v", from, err)
+	}
+	return buf.Bytes(), nil
 }
 
 // optFloat extracts a float64 value from args; returns 0 if absent.

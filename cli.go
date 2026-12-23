@@ -12,7 +12,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -117,7 +119,7 @@ func init() {
 		{"pair", "spyder pair [--auto-confirm] [--json]  (bind a stream player over pigeon: QR + token, then the 6-digit code)", runPair},
 		{"stream", "spyder stream stats [SERVER] [--device D] [--samples] [--json]  (stream bandwidth: Mbit/s, frame sizes; --device adds the player's view)", runStream},
 		{"pairings", "spyder pairings [--revoke PEER_ID] [--json]  (players bound over pigeon)", runPairings},
-		{"local-auth", "spyder local-auth [headers|path|check]  (the credential owner-only verbs ask for; how MCP and REST clients send it)", runLocalAuth},
+		{"local-auth", "spyder local-auth [headers|path|check]  (the credential owner verbs ask for; how MCP and REST clients send it)", runLocalAuth},
 	}
 }
 
@@ -135,7 +137,7 @@ func lookupCLI(name string) *cliCommand {
 // env or default.
 func daemonBaseURL() string {
 	if v := os.Getenv(daemonURLEnv); v != "" {
-		return strings.TrimRight(v, "/")
+		return loopbackIP(strings.TrimRight(v, "/"))
 	}
 	return defaultDaemonURL
 }
@@ -2295,7 +2297,9 @@ func streamSSELog(ctx context.Context, body map[string]any, jsonMode bool) {
 	}
 	base := daemonBaseURL()
 	url := base + rest.StreamPath
-	resp, err := postWithAutostart(ctx, url, encoded, nil)
+	// The log stream is for this Mac's owner, like every verb.
+	hdr, _ := localAuthHeader()
+	resp, err := postWithAutostart(ctx, url, encoded, hdr)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			cliexit.Errorf(cliexit.ExitTimeout, "spyder log: request timed out: %v", err)
@@ -2711,4 +2715,21 @@ func runDevPolicy(args []string) {
 		a["bundle_id"] = id
 	}
 	dispatchAndExit(ctx, "dev_policy", a, true, false)
+}
+
+// loopbackIP names a daemon at "localhost" by 127.0.0.1, where it listens.
+// A client that resolves localhost tries ::1 first, and a process that
+// binds [::1] on the daemon's port would then receive the CLI's requests
+// and the credential they carry.
+func loopbackIP(base string) string {
+	u, err := url.Parse(base)
+	if err != nil || u.Hostname() != "localhost" {
+		return base
+	}
+	if p := u.Port(); p != "" {
+		u.Host = net.JoinHostPort("127.0.0.1", p)
+	} else {
+		u.Host = "127.0.0.1"
+	}
+	return u.String()
 }

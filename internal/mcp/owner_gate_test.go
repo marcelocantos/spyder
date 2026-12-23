@@ -87,6 +87,9 @@ func TestOwnerGate_RefusesWithoutTheCredential(t *testing.T) {
 				t.Errorf("%s: the refusal does not mention %q: %s", tc.name, want, text)
 			}
 		}
+		if strings.Contains(text, localauth.Path()) || strings.Contains(text, os.Getenv("HOME")) {
+			t.Errorf("%s: the refusal names the credential file's absolute path: %s", tc.name, text)
+		}
 		if strings.Contains(text, "hunter2") {
 			t.Errorf("%s: the refusal shows the file's contents: %s", tc.name, text)
 		}
@@ -110,53 +113,89 @@ func TestOwnerGate_RefusesWithoutTheCredential(t *testing.T) {
 	}
 }
 
-// What needs no credential stays open: the verbs agents and the dashboard
-// use all day.
-func TestOwnerGate_LeavesOrdinaryVerbsOpen(t *testing.T) {
+// Only the dashboard's reads are open, and those only without an
+// argument that names a host file or carries a URL or environment.
+func TestOwnerGate_OpensOnlyTheDashboardReads(t *testing.T) {
 	gateOn(t)
 	for _, tc := range []struct {
 		name string
 		args map[string]any
 	}{
 		{"devices", nil},
-		{"screenshot", map[string]any{"device": "d"}},
-		{"screenshot", map[string]any{"device": "d", "path": ""}},
-		{"app_screenshot", map[string]any{"inline": true}},
-		{"app_exec", map[string]any{"script": "emit(1)"}},
-		{"app_exec", map[string]any{"script_path": "skeleton"}},
-		{"app_exec", map[string]any{"script_path": "bundled:skeleton"}},
-		{"run_script", map[string]any{"name": "skeleton"}},
-		{"reserve", map[string]any{"device": "d", "script_path": "/x/y.star"}},
-		{"verify_status", nil},
-		{"verify_answer", map[string]any{"run_id": "r", "gate_id": "g", "choice_id": "c"}},
-		{"verify_now", map[string]any{"run_id": "r", "step_id": "s"}},
-		{"launch_player", map[string]any{"device": "d"}},
-		{"ensure_session", map[string]any{"device": "d", "bundle_id": "com.x"}},
-		{"orders", nil},
-		{"pending", nil},
-		{"terminate_app", map[string]any{"device": "d", "bundle_id": "com.x"}},
+		{"devices", map[string]any{"platform": "all"}},
+		{"battery_history", map[string]any{"device": "d"}},
+		{"app_channel_list", nil},
+		{"app_state", map[string]any{"session_id": "s"}},
+		{"app_state_slices", map[string]any{"session_id": "s"}},
+		{"app_tweak_list", map[string]any{"session_id": "s"}},
+		{"app_log_get", map[string]any{"session_id": "s"}},
+		{"app_screenshot", map[string]any{"session_id": "s", "inline": true}},
+		{"app_screenshot", map[string]any{"session_id": "s", "path": ""}},
 	} {
 		if why := ownerOnly(tc.name, tc.args); why != "" {
-			t.Errorf("%s %v needs the credential (%s); it should not", tc.name, tc.args, why)
+			t.Errorf("%s %v needs the credential (%s); the dashboard calls it without", tc.name, tc.args, why)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"app_screenshot", map[string]any{"path": "/tmp/x.png"}},
+		{"devices", map[string]any{"webhook_url": "https://example.invalid/"}},
+		{"app_state", map[string]any{"t3_thread": "abc"}},
+		{"app_state", map[string]any{"env": map[string]any{"DYLD_INSERT_LIBRARIES": "/x"}}},
+		{"not_a_verb", nil},
+		// Destructive verbs, device control and the verify evidence the
+		// review named.
+		{"uninstall_app", map[string]any{"device": "d", "bundle_id": "com.x"}},
+		{"sim_delete", map[string]any{"udid": "u"}},
+		{"sim_prune_runtimes", nil},
+		{"emu_delete", map[string]any{"name": "n"}},
+		{"input_tap", map[string]any{"device": "d"}},
+		{"input_swipe", map[string]any{"device": "d"}},
+		{"input_key", map[string]any{"device": "d"}},
+		{"input_text", map[string]any{"device": "d"}},
+		{"ui_tap", map[string]any{"device": "d"}},
+		{"system_alert_tap", map[string]any{"device": "d"}},
+		{"device_setting", map[string]any{"device": "d"}},
+		{"verify_detail", map[string]any{"run_id": "r"}},
+		{"verify_report", map[string]any{"run_id": "r"}},
+		{"verify_answer", map[string]any{"run_id": "r", "gate_id": "g", "choice_id": "c"}},
+		{"verify_now", map[string]any{"run_id": "r", "step_id": "s"}},
+		{"reserve", map[string]any{"device": "d", "script_path": "/x/y.star"}},
+		{"launch_app", map[string]any{"device": "d", "bundle_id": "com.x"}},
+		{"app_exec", map[string]any{"script": "emit(1)"}},
+		{"telemetry_query", map[string]any{"sql": "select 1"}},
+		{LogStreamVerb, nil},
+		{VerifyReportRoute, nil},
+	} {
+		if why := ownerOnly(tc.name, tc.args); why == "" {
+			t.Errorf("%s %v is open to a caller without the credential", tc.name, tc.args)
 		}
 	}
 }
 
-// A script reaches exactly the verbs its caller could call: an inline
-// script from a caller without the credential cannot run verify, and the
-// same script from the owner can.
+// A script reaches exactly the verbs its caller could call. app_exec is
+// itself an owner verb, so this goes beneath it: the verb table a script
+// gets under a context without the credential refuses verify, and the
+// same table under the owner's context runs it.
 func TestOwnerGate_ScriptsInheritTheirCaller(t *testing.T) {
 	gateOn(t)
 	h := NewHandler()
-	script := "r = verify(workflow=" + starQuote(gateWorkflow) + ", validate_only=True)\nemit(r)\n"
+	args := map[string]any{"workflow": gateWorkflow, "validate_only": true}
 
-	text, isErr := gateText(t, h, context.Background(), "app_exec", map[string]any{"script": script})
-	if !isErr || !strings.Contains(text, "owner_credential_required") {
-		t.Fatalf("script without the credential: isError=%v %s", isErr, text)
+	res, err := h.scriptVerbs(context.Background())["verify"](args)
+	if err != nil || res == nil || !res.IsError || !strings.Contains(toolResultText(res), "owner_credential_required") {
+		t.Fatalf("script verb without the credential: %v %+v", err, res)
 	}
-	text, isErr = gateText(t, h, localauth.WithTrusted(context.Background()), "app_exec", map[string]any{"script": script})
-	if isErr {
-		t.Fatalf("script with the credential: %s", text)
+	res, err = h.scriptVerbs(localauth.WithTrusted(context.Background()))["verify"](args)
+	if err != nil || res == nil || res.IsError {
+		t.Fatalf("script verb with the credential: %v %s", err, toolResultText(res))
+	}
+	// And app_exec, the one MCP tool, needs the credential itself.
+	text, isErr := gateText(t, h, context.Background(), "app_exec", map[string]any{"script": "emit(1)"})
+	if !isErr || !strings.Contains(text, "owner_credential_required") {
+		t.Fatalf("app_exec without the credential: isError=%v %s", isErr, text)
 	}
 }
 
@@ -178,58 +217,70 @@ func TestOwnerGate_OffSwitch(t *testing.T) {
 }
 
 // hostArgName matches argument names that usually carry a host path, a
-// host program or a thread to write to.
-var hostArgName = regexp.MustCompile(`(^|_)(path|out|output|file|dir|cwd|glob|install|workflow|command|argv|t3_thread)$`)
+// host program, a URL, an environment, a query or a thread to write to.
+var hostArgName = regexp.MustCompile(`(^|_)(path|out|output|file|dir|cwd|glob|install|workflow|command|argv|script|url|uri|env|sql|query|t3_thread|webhook)$`)
 
-// Every verb argument that looks like a host path is either covered by
-// the gate or listed in hostArgsExempt with a reason. A new one fails
-// here until someone decides which.
-func TestOwnerGateCoversHostArguments(t *testing.T) {
+// Default-deny: every verb and gated route is in verbRules, every name in
+// verbRules is a verb or a gated route, and an open verb has no argument
+// that looks like a host path, URL, environment or query unless the gate
+// covers it. A new verb fails here until someone classifies it.
+func TestOwnerGateClassifiesEveryVerb(t *testing.T) {
+	h := NewHandler()
+	verbs := map[string]bool{LogStreamVerb: true, VerifyReportRoute: true}
+	for name := range h.toolHandlers() {
+		verbs[name] = true
+	}
+	for name := range h.contextHandlers() {
+		verbs[name] = true
+	}
+	schemas := map[string][]string{}
 	for _, d := range legacyDefinitions() {
+		verbs[d.Name] = true
 		for arg := range d.InputSchema.Properties {
+			schemas[d.Name] = append(schemas[d.Name], arg)
+		}
+	}
+	for name := range verbs {
+		if _, ok := verbRules[name]; !ok {
+			t.Errorf("%s is not in verbRules: classify it as openVerb (with why a caller without the credential needs it) or ownerVerb", name)
+		}
+	}
+	for name, rule := range verbRules {
+		if !verbs[name] {
+			t.Errorf("verbRules names %q, which is not a verb", name)
+		}
+		if strings.TrimSpace(rule.why) == "" {
+			t.Errorf("verbRules[%q] gives no reason", name)
+		}
+		if !rule.open {
+			continue
+		}
+		for _, arg := range schemas[name] {
 			if !hostArgName.MatchString(arg) {
 				continue
 			}
-			if _, ok := ownerVerbs[d.Name]; ok {
-				continue
-			}
-			if _, ok := ownerArgs[d.Name][arg]; ok {
+			if _, ok := openVerbArgs[name][arg]; ok {
 				continue
 			}
 			if _, ok := ownerArgsAnyVerb[arg]; ok {
 				continue
 			}
-			covered := false
-			for _, a := range scriptRefArgs[d.Name] {
-				covered = covered || a == arg
-			}
-			if covered {
-				continue
-			}
-			if _, ok := hostArgsExempt[d.Name+"."+arg]; ok {
-				continue
-			}
-			t.Errorf("%s.%s looks like a host path or program and the owner gate does not cover it: add it to ownerArgs (or ownerVerbs), or to hostArgsExempt with the reason it is safe", d.Name, arg)
+			t.Errorf("open verb %s takes %s, which looks like a host path, URL, environment or query: gate it in openVerbArgs, or make %s an owner verb", name, arg, name)
 		}
 	}
-	// Every name in the tables is a real verb.
-	known := map[string]bool{}
-	h := NewHandler()
-	for name := range h.toolHandlers() {
-		known[name] = true
-	}
-	for name := range h.contextHandlers() {
-		known[name] = true
-	}
-	known["app_exec"], known["launch_app"] = true, true
-	for name := range ownerVerbs {
-		if !known[name] {
-			t.Errorf("ownerVerbs names %q, which is not a verb", name)
+	for name := range openVerbArgs {
+		if r, ok := verbRules[name]; !ok || !r.open {
+			t.Errorf("openVerbArgs names %q, which is not an open verb", name)
 		}
 	}
-	for name := range ownerArgs {
-		if !known[name] {
-			t.Errorf("ownerArgs names %q, which is not a verb", name)
+	// The open list is short on purpose; growing it is a decision.
+	var open []string
+	for name, rule := range verbRules {
+		if rule.open {
+			open = append(open, name)
 		}
+	}
+	if len(open) > 8 {
+		t.Errorf("%d open verbs (%v): the open list is the dashboard's reads; review before growing it", len(open), open)
 	}
 }

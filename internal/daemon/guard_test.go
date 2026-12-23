@@ -67,8 +67,8 @@ func TestBuildRefusesRebindingAndCrossOrigin(t *testing.T) {
 	}
 }
 
-// auto_confirm over REST is refused without the credential in
-// ~/.spyder/local-auth and passes the gate with it. (Pigeon is disabled in
+// pair_player (and so auto_confirm) over REST is refused without the
+// credential in ~/.spyder/local-auth and passes the gate with it. (Pigeon is disabled in
 // this build, so a trusted call ends at "pigeon is disabled".)
 func TestBuildGatesAutoConfirmOnTheLocalCredential(t *testing.T) {
 	base, teardown := mcpTestServer(t)
@@ -78,12 +78,14 @@ func TestBuildGatesAutoConfirmOnTheLocalCredential(t *testing.T) {
 		t.Fatalf("Build did not leave a credential: %v", err)
 	}
 	const args = `{"auto_confirm":true}`
+	// pair_player is an owner verb, so without the credential it is refused
+	// before auto_confirm is looked at.
 	_, untrusted := guardedPost(t, base, "/api/v1/pair_player", "", nil, args)
-	if !strings.Contains(untrusted, "auto_confirm refused") {
+	if !strings.Contains(untrusted, "owner_credential_required") {
 		t.Fatalf("auto_confirm without the credential: %s", untrusted)
 	}
 	_, wrong := guardedPost(t, base, "/api/v1/pair_player", "", map[string]string{localauth.Header: strings.Repeat("0", len(cred))}, args)
-	if !strings.Contains(wrong, "auto_confirm refused") {
+	if !strings.Contains(wrong, "owner_credential_required") {
 		t.Fatalf("auto_confirm with a wrong credential: %s", wrong)
 	}
 	_, trusted := guardedPost(t, base, "/api/v1/pair_player", "", map[string]string{localauth.Header: cred}, args)

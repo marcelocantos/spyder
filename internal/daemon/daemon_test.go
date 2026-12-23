@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/marcelocantos/spyder/internal/localauth"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -248,7 +249,12 @@ func TestBuild_AppExecRoutesToVerb(t *testing.T) {
 		},
 	})
 
-	resp, _ := postJSON(t, base+"/mcp", sid, map[string]any{
+	// app_exec is the owner's: send the credential, as a configured client does.
+	cred, err := localauth.Read(localauth.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, _ := mcpCall(t, base, sid, map[string]string{localauth.Header: cred}, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,
 		"method":  "tools/call",
@@ -405,7 +411,8 @@ func TestBuild_DamagedPigeonBindingsAreReported(t *testing.T) {
 		"pairings":    nil,
 		"pair_player": nil,
 	} {
-		res, err := handler.Dispatch(context.Background(), verb, args)
+		// The owner asks: pairing is an owner verb.
+		res, err := handler.Dispatch(localauth.WithTrusted(context.Background()), verb, args)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -444,7 +451,7 @@ func TestBuild_UnloadablePigeonRelayCAIsReported(t *testing.T) {
 				}
 			})
 			for verb := range map[string]bool{"pairings": true, "pair_player": true} {
-				res, err := handler.Dispatch(context.Background(), verb, nil)
+				res, err := handler.Dispatch(localauth.WithTrusted(context.Background()), verb, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

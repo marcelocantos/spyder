@@ -5,6 +5,7 @@ package daemon
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -170,5 +171,115 @@ func TestDeviceRelayAddr(t *testing.T) {
 	t.Setenv("SPYDER_DEVICE_RELAY_ADDR", "127.0.0.1:4000")
 	if got := deviceRelayAddr("127.0.0.1:3030"); got != "127.0.0.1:4000" {
 		t.Errorf("override ignored: %q", got)
+	}
+}
+
+// The round-2 probe, as run: with no credential and Host 10.0.2.2:3030
+// (an emulator guest), plant a library through baseline_update's
+// screenshot_base64, then start an app with DYLD_INSERT_LIBRARIES naming
+// it. Every step of the chain, and each other way in the review found, is
+// refused and leaves nothing on disk. The owner's own calls still reach
+// the verbs.
+func TestBuildRefusesTheHostCodeProbe(t *testing.T) {
+	base, teardown := mcpTestServer(t)
+	defer teardown()
+	home := os.Getenv("HOME")
+	const guest = "10.0.2.2:3030"
+	// A Mach-O header: what the probe planted.
+	dylib := append([]byte{0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01}, []byte("probe-payload")...)
+	b64 := base64.StdEncoding.EncodeToString(dylib)
+	planted := func() string {
+		var found string
+		_ = filepath.WalkDir(home, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			if data, rerr := os.ReadFile(p); rerr == nil && bytes.Contains(data, []byte("probe-payload")) {
+				found = p
+			}
+			return nil
+		})
+		return found
+	}
+	body := func(args map[string]any) string {
+		b, _ := json.Marshal(args)
+		return string(b)
+	}
+
+	for _, tc := range []struct {
+		verb string
+		args map[string]any
+	}{
+		{"baseline_update", map[string]any{"suite": "s", "case": "libprobe", "screenshot_base64": b64}},
+		{"launch_app", map[string]any{"device": "sim", "bundle_id": "com.x", "env": map[string]any{"DYLD_INSERT_LIBRARIES": "/tmp/libprobe.png"}}},
+		{"app_spawn", map[string]any{"device": "sim", "bundle_id": "com.x", "env": map[string]any{"DYLD_INSERT_LIBRARIES": "/tmp/libprobe.png"}}},
+		{"ensure_session", map[string]any{"device": "sim", "bundle_id": "com.x", "env": map[string]any{"LD_PRELOAD": "/tmp/libprobe.png"}}},
+		{"pull_parity_frame", map[string]any{"device": "sim", "seq": 1, "bundle_id": "com.apple.mobilesafari"}},
+		{"reserve", map[string]any{"device": "d", "script_path": "/tmp/planted/x.star"}},
+		{"notify_when_connected", map[string]any{"device": "d", "webhook_url": "http://example.invalid/"}},
+		{"notification_subscribe", map[string]any{"events": []any{"device.connected"}, "webhook_url": "http://example.invalid/"}},
+		{"verify_answer", map[string]any{"run_id": "r", "gate_id": "g", "choice_id": "pass"}},
+		{"verify_now", map[string]any{"run_id": "r", "step_id": "s"}},
+		{"verify_detail", map[string]any{"run_id": "r"}},
+		{"uninstall_app", map[string]any{"device": "d", "bundle_id": "com.x"}},
+		{"input_tap", map[string]any{"device": "d", "x": 1, "y": 1}},
+		{"telemetry_query", map[string]any{"sql": "select 1"}},
+		{"no_such_verb", map[string]any{}},
+	} {
+		_, out := guardedPost(t, base, "/api/v1/"+tc.verb, guest, nil, body(tc.args))
+		if !strings.Contains(out, "owner_credential_required") {
+			t.Errorf("%s from an emulator guest without the credential was not refused: %s", tc.verb, out)
+		}
+		if strings.Contains(out, home) {
+			t.Errorf("%s: the refusal shows a path under the owner's home: %s", tc.verb, out)
+		}
+	}
+	if p := planted(); p != "" {
+		t.Fatalf("a caller without the credential planted bytes at %s", p)
+	}
+
+	// The dashboard's reads stay open, and its app screenshot only inline.
+	for _, verb := range []string{"devices", "app_channel_list", "battery_history"} {
+		if _, out := guardedPost(t, base, "/api/v1/"+verb, guest, nil, `{}`); strings.Contains(out, "owner_credential_required") {
+			t.Errorf("%s (a dashboard read) was refused: %s", verb, out)
+		}
+	}
+	if _, out := guardedPost(t, base, "/api/v1/app_screenshot", guest, nil, body(map[string]any{"path": filepath.Join(home, "x.png")})); !strings.Contains(out, "owner_credential_required") {
+		t.Errorf("app_screenshot with a path was not refused: %s", out)
+	}
+
+	// The log stream and the verify report are routes, not verbs, and are
+	// gated the same way.
+	if _, out := guardedPost(t, base, "/api/v1/log_stream", guest, nil, `{"device":"d"}`); !strings.Contains(out, "owner_credential_required") {
+		t.Errorf("log_stream without the credential: %s", out)
+	}
+	req, _ := http.NewRequest(http.MethodGet, base+"/verify/runs/r1/report.json", nil)
+	if resp, err := http.DefaultClient.Do(req); err != nil {
+		t.Fatal(err)
+	} else {
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if !strings.Contains(string(raw), "owner_credential_required") {
+			t.Errorf("verify report without the credential: %d %s", resp.StatusCode, raw)
+		}
+	}
+
+	// The owner: the gate lets the call through, and baseline_update still
+	// refuses bytes that are not a PNG.
+	cred, err := localauth.Read(localauth.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := map[string]string{localauth.Header: cred}
+	_, out := guardedPost(t, base, "/api/v1/baseline_update", "", owner, body(map[string]any{"suite": "s", "case": "libprobe", "screenshot_base64": b64}))
+	if strings.Contains(out, "owner_credential_required") || !strings.Contains(out, "PNG") {
+		t.Errorf("owner baseline_update of a non-PNG: want a PNG refusal, got %s", out)
+	}
+	if p := planted(); p != "" {
+		t.Fatalf("baseline_update stored bytes that are not a PNG at %s", p)
+	}
+	_, out = guardedPost(t, base, "/api/v1/devices", "", owner, `{}`)
+	if strings.Contains(out, "owner_credential_required") {
+		t.Errorf("owner devices refused: %s", out)
 	}
 }

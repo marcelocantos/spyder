@@ -189,3 +189,28 @@ func (rh *restHandler) serveHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(rep)
 }
+
+// RefuseUnlessOwner answers 403 with the owner gate's refusal, and returns
+// true, when a REST route that is not a verb (name in the gate's table)
+// is called without the local credential. The body has the shape the CLI
+// reads daemon errors in.
+func RefuseUnlessOwner(w http.ResponseWriter, r *http.Request, name string) bool {
+	msg := spydermcp.OwnerRefusal(r.Context(), name, nil)
+	if msg == "" {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusForbidden)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": "owner_credential_required", "message": msg})
+	return true
+}
+
+// OwnerOnly serves next only to a caller with the local credential.
+func OwnerOnly(name string, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if RefuseUnlessOwner(w, r, name) {
+			return
+		}
+		next(w, r)
+	}
+}
