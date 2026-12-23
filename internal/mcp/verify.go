@@ -14,6 +14,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/marcelocantos/spyder/internal/localauth"
 	"github.com/marcelocantos/spyder/internal/notify"
 	"github.com/marcelocantos/spyder/internal/verify"
 )
@@ -76,6 +77,11 @@ func (h *Handler) execVerifyScript(ctx context.Context, req verify.StepRequest) 
 	if req.Timeout > 0 {
 		args["max_duration_ms"] = float64(req.Timeout / time.Millisecond)
 	}
+	// A run exists only because a caller with the owner's credential started
+	// it (verify is an owner verb; verify_now replays that run's own saved
+	// staging scripts), and it outlives that caller's request. Its scripts
+	// therefore act as the owner.
+	ctx = localauth.WithTrusted(ctx)
 	// A verify step is an app_exec: frame it the same way, since its output
 	// reaches the agent through the run's report, not dispatch.
 	res, err := h.framed("app_exec", args, func() (*mcpgo.CallToolResult, error) {

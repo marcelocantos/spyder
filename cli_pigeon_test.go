@@ -36,7 +36,8 @@ func TestLocalAuthHeaderOnlyForThisMachine(t *testing.T) {
 		{"http://192.168.1.20:3030", false},
 	} {
 		t.Setenv(daemonURLEnv, tc.url)
-		got := localAuthHeader().Get(localauth.Header)
+		hdr, _ := localAuthHeader()
+		got := hdr.Get(localauth.Header)
 		if (got == cred) != tc.send || (!tc.send && got != "") {
 			t.Errorf("%s: header %q, want sent=%v", tc.url, got, tc.send)
 		}

@@ -117,6 +117,7 @@ func init() {
 		{"pair", "spyder pair [--auto-confirm] [--json]  (bind a stream player over pigeon: QR + token, then the 6-digit code)", runPair},
 		{"stream", "spyder stream stats [SERVER] [--device D] [--samples] [--json]  (stream bandwidth: Mbit/s, frame sizes; --device adds the player's view)", runStream},
 		{"pairings", "spyder pairings [--revoke PEER_ID] [--json]  (players bound over pigeon)", runPairings},
+		{"local-auth", "spyder local-auth [headers|path|check]  (the credential owner-only verbs ask for; how MCP and REST clients send it)", runLocalAuth},
 	}
 }
 
@@ -188,6 +189,16 @@ func postToolHeader(ctx context.Context, tool string, args map[string]any, hdr h
 	body, err := json.Marshal(args)
 	if err != nil {
 		return nil, fmt.Errorf("encode args: %w", err)
+	}
+	// Every call shows the daemon that this is its owner's CLI. Without the
+	// credential the call still goes out, and the daemon names what it
+	// refused and why.
+	if auth, aerr := localAuthHeader(); aerr == nil {
+		merged := auth
+		for k, v := range hdr {
+			merged[k] = v
+		}
+		hdr = merged
 	}
 	base := daemonBaseURL()
 	url := base + rest.Prefix + tool

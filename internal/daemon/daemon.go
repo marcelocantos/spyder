@@ -683,9 +683,10 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 	// origin.
 	cred, err := localauth.Ensure(localauth.Path())
 	if err != nil {
-		slog.Warn("local auth credential unavailable; pair_player auto_confirm will be refused",
+		slog.Error("local auth credential unavailable; every owner-only verb (verify, install_app, orders, output paths, pair_player auto_confirm) will be refused",
 			"path", localauth.Path(), "error", err)
 	}
+	spydermcp.WarnIfOwnerGateOff()
 	guarded := hostguard.New(hostguard.ConfigFromEnv(cfg.Addr)).Wrap(localauth.Middleware(cred, mux))
 	return guarded, resvStore, handler, logCapMgr, appChanMgr
 }

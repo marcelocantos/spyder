@@ -134,6 +134,17 @@ func (h *Handler) scriptVerbs(ctx context.Context) map[string]toolFunc {
 			}
 		}
 	}
+	// The owner gate comes first, as in Dispatch. The script's context
+	// carries its caller's credential, so a script reaches exactly the verbs
+	// its caller could call.
+	for name, fn := range verbs {
+		verbs[name] = func(callArgs map[string]any) (*mcpgo.CallToolResult, error) {
+			if res := ownerGate(ctx, name, callArgs); res != nil {
+				return res, nil
+			}
+			return fn(callArgs)
+		}
+	}
 	return verbs
 }
 

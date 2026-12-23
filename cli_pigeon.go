@@ -77,7 +77,10 @@ func runPair(args []string) {
 
 	var hdr http.Header
 	if auto {
-		hdr = localAuthHeader()
+		// postToolHeader sends the credential; say now why it cannot.
+		if _, err := localAuthHeader(); err != nil {
+			fmt.Fprintf(os.Stderr, "spyder pair: %v; auto_confirm will be refused\n", err)
+		}
 	}
 	info := pairCallHeader(ctx, "pair_player", map[string]any{"auto_confirm": auto}, hdr)
 	emit(info)
@@ -153,25 +156,25 @@ func confirmPairCode(ctx context.Context, stdin *bufio.Reader, id string, jsonMo
 }
 
 // localAuthHeader carries the daemon's local-auth credential, which
-// pair_player needs for auto_confirm (🎯T286). It is sent only to a daemon
-// on this machine: the file belongs to the local daemon, and a remote one
-// (SPYDER_DAEMON_URL) must not learn it.
-func localAuthHeader() http.Header {
+// proves the caller runs as the daemon's owner (🎯T286): every CLI call
+// sends it, so the verbs kept for the owner work from the shell. It is
+// sent only to a daemon on this machine: the file belongs to the local
+// daemon, and a remote one (SPYDER_DAEMON_URL) must not learn it. The
+// error says why there is no header.
+func localAuthHeader() (http.Header, error) {
 	u, err := url.Parse(daemonBaseURL())
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	host := u.Hostname()
 	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		fmt.Fprintf(os.Stderr, "spyder pair: not sending the local-auth credential to %s (not this machine); auto_confirm will be refused\n", u.Host)
-		return nil
+		return nil, fmt.Errorf("not sending the local-auth credential to %s (not this machine)", u.Host)
 	}
 	cred, err := localauth.Read(localauth.Path())
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "spyder pair: cannot read the local-auth credential (%v); auto_confirm will be refused\n", err)
-		return nil
+		return nil, fmt.Errorf("cannot read the local-auth credential (%v)", err)
 	}
-	return http.Header{localauth.Header: []string{cred}}
+	return http.Header{localauth.Header: []string{cred}}, nil
 }
 
 // runPairings is `spyder pairings [--revoke PEER_ID] [--json]`.

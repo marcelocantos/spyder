@@ -26,6 +26,18 @@ func ScriptsDir() string {
 	return filepath.Join(paths.Base(), "scripts")
 }
 
+// IsFileRef reports whether ref names a file on this machine (a path
+// with a separator, a leading dot or a .star suffix), not a bundled or
+// library script. It is the same test Load applies.
+func IsFileRef(ref string) bool {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || strings.HasPrefix(ref, "bundled:") {
+		return false
+	}
+	return strings.Contains(ref, string(filepath.Separator)) || strings.HasSuffix(ref, ".star") ||
+		strings.HasPrefix(ref, ".") || filepath.IsAbs(ref)
+}
+
 // Info describes one durable script.
 type Info struct {
 	Name   string `json:"name"`
@@ -98,8 +110,7 @@ func Load(ref string) (source string, info Info, err error) {
 	}
 
 	// Absolute or relative path with slash / .star suffix → file.
-	if strings.Contains(ref, string(filepath.Separator)) || strings.HasSuffix(ref, ".star") ||
-		strings.HasPrefix(ref, ".") || filepath.IsAbs(ref) {
+	if IsFileRef(ref) {
 		b, err := os.ReadFile(ref)
 		if err != nil {
 			return "", Info{}, fmt.Errorf("scriptlib: read %q: %w", ref, err)

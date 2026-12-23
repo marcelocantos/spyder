@@ -820,7 +820,12 @@ func (h *Handler) Dispatch(ctx context.Context, name string, args map[string]any
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	// Both the MCP server and REST adapter enter here.
+	// Both the MCP server and REST adapter enter here. Verbs that act as
+	// this Mac's owner ask for the local credential before anything else: a
+	// caller without it neither queues behind a device nor learns of one.
+	if res := ownerGate(ctx, name, args); res != nil {
+		return res, nil
+	}
 	ctx = device.WithInteractive(ctx)
 	started := time.Now()
 	dev := deviceArg(args)

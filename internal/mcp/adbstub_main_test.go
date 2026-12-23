@@ -15,5 +15,9 @@ import (
 // usbmuxd unless a live tier is enabled (see packages adbstub and
 // usbmuxstub).
 func TestMain(m *testing.M) {
+	// The verb tests in this package are about what verbs do, not who may
+	// call them, and they call Dispatch with no credential. The owner-gate
+	// tests turn the gate back on (gateOn).
+	os.Setenv(OwnerGateEnv, "off")
 	os.Exit(adbstub.RunTests(func() int { return usbmuxstub.RunTests(m.Run) }))
 }
