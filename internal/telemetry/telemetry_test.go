@@ -288,11 +288,12 @@ func TestPruneRetriesAfterAFailure(t *testing.T) {
 	db := openTest(t)
 	_, _ = db.SQL().Exec(`INSERT INTO devices VALUES ('A','','',0,0)`)
 	_, _ = db.SQL().Exec(`INSERT INTO samples (device_id, ts) VALUES ('A', ?)`, t0.Add(-20*24*time.Hour).Unix())
-	_, _ = db.SQL().Exec(`ALTER TABLE link_events RENAME TO link_events_away`)
+	// The sweep fails at its first delete, with the old sample in place.
+	_, _ = db.SQL().Exec(`ALTER TABLE samples RENAME TO samples_away`)
 	if err := db.Prune(t0, SampleRetention); err == nil {
 		t.Fatal("prune over a missing table succeeded")
 	}
-	_, _ = db.SQL().Exec(`ALTER TABLE link_events_away RENAME TO link_events`)
+	_, _ = db.SQL().Exec(`ALTER TABLE samples_away RENAME TO samples`)
 	if err := db.Prune(t0.Add(time.Minute), SampleRetention); err != nil {
 		t.Fatal(err)
 	}
