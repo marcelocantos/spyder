@@ -128,10 +128,10 @@ func TestUnattendedInstallUnreadableDeviceIsRetryableNotARefusal(t *testing.T) {
 	}
 }
 
-// The default bound applies only when the caller set no deadline. A
-// caller's deadline, shorter or longer, is kept as it is: the tool's own
-// budget (a Fold screenshot gets 60 s, a screenrecord pull minutes) says
-// how long its read may take.
+// The effective deadline is min(caller's, cap): a shorter caller
+// deadline is kept as it is, a longer one (or none) is cut to the cap.
+// Pending actions run under ten minutes, and a dead link must not hold an
+// adb client for that long.
 func TestBoundedProbe(t *testing.T) {
 	ctx, cancel := boundedProbe(context.Background(), time.Minute)
 	defer cancel()
@@ -145,20 +145,56 @@ func TestBoundedProbe(t *testing.T) {
 	if kept != short {
 		t.Fatal("a shorter caller deadline was replaced")
 	}
-	long, cancelLong := context.WithTimeout(context.Background(), time.Hour)
-	defer cancelLong()
-	keptLong, cancelKeptLong := boundedProbe(long, time.Minute)
-	defer cancelKeptLong()
-	if keptLong != long {
-		t.Fatal("a longer caller deadline was cut to the default")
-	}
-	if dl, _ := keptLong.Deadline(); time.Until(dl) < 59*time.Minute {
-		t.Fatalf("a longer caller deadline was shortened: %v left", time.Until(dl))
+	for _, tc := range []struct {
+		name string
+		cap  time.Duration
+	}{
+		{"install check", installCheckTimeout},
+		{"small read", adbProbeTimeout},
+		{"bulk read", adbBulkTimeout},
+	} {
+		long, cancelLong := context.WithTimeout(context.Background(), maxPendingForTest)
+		cut, cancelCut := boundedProbe(long, tc.cap)
+		dl, ok := cut.Deadline()
+		if !ok || time.Until(dl) > tc.cap || time.Until(dl) < tc.cap-5*time.Second {
+			t.Errorf("%s: a %v caller deadline left %v (set=%v), want cut to %v", tc.name, maxPendingForTest, time.Until(dl), ok, tc.cap)
+		}
+		if cut == long {
+			t.Errorf("%s: a longer caller deadline was kept", tc.name)
+		}
+		cancelCut()
+		cancelLong()
 	}
 }
 
-// What deadline adbProbe hands the read: the caller's when it set one,
-// else 30 s for a small answer and five minutes for one that moves a
+// maxPendingForTest is the longest context a pending action runs under
+// (mcp maxExecDuration).
+const maxPendingForTest = 10 * time.Minute
+
+// The unattended install check gives up on a hung read in about 10 s
+// even when the pending action's context allows ten minutes, and says the
+// device could not be read.
+func TestInstallCheckHungReadFailsInAboutTenSecondsUnderLongContext(t *testing.T) {
+	restore := SetAndroidAdbForTest(func(ctx context.Context, _ ...string) ([]byte, []byte, error) {
+		<-ctx.Done()
+		return nil, nil, ctx.Err()
+	})
+	defer restore()
+	ctx, cancel := context.WithTimeout(WithInteractive(t.Context()), maxPendingForTest)
+	defer cancel()
+	started := time.Now()
+	err := checkSilentADBInstall(ctx, "SERIAL")
+	took := time.Since(started)
+	if took < installCheckTimeout-time.Second || took > installCheckTimeout+5*time.Second {
+		t.Fatalf("hung read ended after %v, want about %v", took, installCheckTimeout)
+	}
+	if !errors.Is(err, ErrDeviceUnreadable) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("want ErrDeviceUnreadable wrapping DeadlineExceeded: %v", err)
+	}
+}
+
+// What deadline adbProbe hands the read: min(caller's, cap), the cap
+// being 30 s for a small answer and five minutes for one that moves a
 // lot of data.
 func TestAdbProbeDeadlines(t *testing.T) {
 	var got time.Duration
@@ -171,6 +207,10 @@ func TestAdbProbeDeadlines(t *testing.T) {
 	defer restore()
 	long, cancel := context.WithTimeout(WithInteractive(t.Context()), 2*time.Minute)
 	defer cancel()
+	tenMin, cancelTen := context.WithTimeout(WithInteractive(t.Context()), maxPendingForTest)
+	defer cancelTen()
+	short, cancelShort := context.WithTimeout(WithInteractive(t.Context()), 5*time.Second)
+	defer cancelShort()
 	for _, tc := range []struct {
 		name string
 		ctx  context.Context
@@ -181,8 +221,13 @@ func TestAdbProbeDeadlines(t *testing.T) {
 		{"screenrecord pull, no caller deadline", WithInteractive(t.Context()), []string{"-s", "SERIAL", "pull", "/sdcard/spyder.mp4", "out.mp4"}, adbBulkTimeout},
 		{"logcat dump, no caller deadline", WithInteractive(t.Context()), []string{"-s", "SERIAL", "logcat", "-d"}, adbBulkTimeout},
 		{"uiautomator dump, no caller deadline", WithInteractive(t.Context()), []string{"-s", "SERIAL", "exec-out", "uiautomator", "dump", "/dev/tty"}, adbBulkTimeout},
-		{"small read, caller gave 2 minutes", long, []string{"-s", "SERIAL", "shell", "dumpsys", "battery"}, 2 * time.Minute},
+		{"screenshot, no caller deadline", WithInteractive(t.Context()), []string{"-s", "SERIAL", "shell", "screencap", "-p"}, adbBulkTimeout},
+		{"small read, caller gave 2 minutes", long, []string{"-s", "SERIAL", "shell", "dumpsys", "battery"}, adbProbeTimeout},
+		{"small read, caller gave 10 minutes", tenMin, []string{"-s", "SERIAL", "shell", "dumpsys", "battery"}, adbProbeTimeout},
 		{"pull, caller gave 2 minutes", long, []string{"-s", "SERIAL", "pull", "/sdcard/spyder.mp4", "out.mp4"}, 2 * time.Minute},
+		{"pull, caller gave 10 minutes", tenMin, []string{"-s", "SERIAL", "pull", "/sdcard/spyder.mp4", "out.mp4"}, adbBulkTimeout},
+		{"screenshot, caller gave 10 minutes", tenMin, []string{"-s", "SERIAL", "shell", "screencap", "-p"}, adbBulkTimeout},
+		{"small read, caller gave 5 seconds", short, []string{"-s", "SERIAL", "shell", "dumpsys", "battery"}, 5 * time.Second},
 	} {
 		set, got = false, 0
 		if _, _, err := adbProbe(tc.ctx, tc.args...); err != nil {

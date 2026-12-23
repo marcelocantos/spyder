@@ -7,6 +7,9 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/marcelocantos/spyder/internal/device"
 )
 
 // errRecordingNotSupported mirrors the error IOSAdapter.StartRecording returns.
@@ -178,5 +181,18 @@ func TestHandleRecordStop_RecordingOwnerMismatch(t *testing.T) {
 	})
 	if r.IsError {
 		t.Fatalf("record_stop by recording owner should succeed; body=%s", resultText(t, &r))
+	}
+}
+
+// record_stop's wait and its dispatch deadline both outlast the recorder's
+// pull of the file (up to five minutes), so the tool does not report a
+// timeout while the file is still arriving.
+func TestRecordStopWaitOutlastsThePull(t *testing.T) {
+	const pull = 5 * time.Minute // device.adbBulkTimeout
+	if device.RecordStopBudget <= pull {
+		t.Fatalf("record_stop gives up after %v, before a %v pull can end", device.RecordStopBudget, pull)
+	}
+	if got := toolDeadlineClass("record_stop"); got < device.RecordStopBudget {
+		t.Fatalf("record_stop dispatch deadline %v is shorter than its wait %v", got, device.RecordStopBudget)
 	}
 }

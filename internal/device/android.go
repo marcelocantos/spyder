@@ -1462,7 +1462,7 @@ func (a *AndroidAdapter) LogRange(ctx context.Context, id string, filter LogFilt
 	}
 
 	// logcat -d dumps a buffer that can hold 16 MB: bounded as a bulk
-	// read when the caller set no deadline, ended with its caller's.
+	// read: ended at five minutes or its caller's deadline, whichever is first.
 	rctx, cancel := boundedProbe(ctx, adbBulkTimeout)
 	defer cancel()
 	out, stderr, runErr := runCaptureCtx(rctx, bin, args...)

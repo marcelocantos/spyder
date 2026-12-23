@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/installdeadline"
 )
 
@@ -83,9 +84,13 @@ var toolDeadlineByName = func() map[string]func() time.Duration {
 		"reservations", "reservation_queue", "runs_list", "runs_show",
 		"pair_status", "pair_confirm", "pairings", "pairing_revoke",
 		"app_channel_list", "app_channel_diagnose", "agent_status", "idle_halt")
+	// record_stop waits for the recorder to exit and the file to be
+	// pulled (up to five minutes over a slow link); the tool's own wait
+	// is RecordStopBudget, so the dispatch deadline must not cut it at 60 s.
+	add(func() time.Duration { return device.RecordStopBudget + 5*time.Second }, "record_stop")
 	add(func() time.Duration { return DeadlineDeviceOp },
 		"screenshot", "launch_app", "terminate_app", "uninstall_app",
-		"rotate", "posture", "network", "record_start", "record_stop",
+		"rotate", "posture", "network", "record_start",
 		"port_forward_start", "port_forward_stop", "input_tap", "input_swipe",
 		"input_key", "notification_shade", "notification_tap_first",
 		"input_text", "ui_tree", "ui_tap", "screen_secure",

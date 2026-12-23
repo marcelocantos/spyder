@@ -2240,7 +2240,7 @@ func (h *Handler) handleRecordStop(args map[string]any) (*mcpgo.CallToolResult, 
 	// Wait for the subprocess to exit and the file to be written.
 	select {
 	case <-session.Done():
-	case <-time.After(30 * time.Second):
+	case <-time.After(device.RecordStopBudget):
 		return toolErr("record_stop on %s: timed out waiting for recorder to exit", dev)
 	}
 

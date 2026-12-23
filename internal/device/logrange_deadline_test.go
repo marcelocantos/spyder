@@ -47,3 +47,32 @@ func TestAndroidLogRangeEndsWithCallersDeadline(t *testing.T) {
 		t.Fatalf("logcat pid %d is still running: %v", pid, kerr)
 	}
 }
+
+// An iOS range read whose own window ends is a success; one whose
+// caller's deadline ends first returns what it gathered and says it timed
+// out, as the Android adapter does.
+func TestFinishLogRange(t *testing.T) {
+	got := []LogLine{{Message: "a"}, {Message: "b"}}
+	live := context.Background()
+
+	if lines, err := finishLogRange(live, got, context.DeadlineExceeded); err != nil || len(lines) != 2 {
+		t.Fatalf("the window ending is a success: %v lines=%d", err, len(lines))
+	}
+	if _, err := finishLogRange(live, got, errors.New("ostrace: no device")); err == nil {
+		t.Fatal("a real stream error was swallowed")
+	}
+
+	expired, cancel := context.WithTimeout(context.Background(), time.Nanosecond)
+	defer cancel()
+	<-expired.Done()
+	lines, err := finishLogRange(expired, got, context.DeadlineExceeded)
+	if len(lines) != 2 || err == nil || !strings.Contains(err.Error(), "timed out") || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a caller deadline must return the lines gathered and a timed-out error: %v lines=%d", err, len(lines))
+	}
+
+	cancelled, cancel2 := context.WithCancel(context.Background())
+	cancel2()
+	if _, err := finishLogRange(cancelled, got, context.Canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a cancelled caller must see the cancellation: %v", err)
+	}
+}

@@ -2365,6 +2365,7 @@ func (a *IOSAdapter) LogRange(ctx context.Context, id string, filter LogFilter, 
 	} else if cap := time.Now().Add(maxLogWait); deadline.After(cap) {
 		deadline = cap
 	}
+	callerCtx := ctx
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 
@@ -2379,8 +2380,23 @@ func (a *IOSAdapter) LogRange(ctx context.Context, id string, filter LogFilter, 
 		lines = append(lines, ll)
 		return true
 	})
+	return finishLogRange(callerCtx, lines, err)
+}
+
+// finishLogRange turns the end of a LogRange stream into its result. The
+// window ending (the range's own deadline) is how a live tail finishes:
+// success. The caller's context ending first is not: it returns what was
+// gathered with an error that says so, as the Android adapter's timeout
+// does (which has no partial output to return).
+func finishLogRange(caller context.Context, lines []LogLine, err error) ([]LogLine, error) {
 	if err != nil && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
 		return lines, err
+	}
+	if cerr := caller.Err(); cerr != nil {
+		if errors.Is(cerr, context.DeadlineExceeded) {
+			return lines, fmt.Errorf("ios log range timed out before its window ended, the device or its link did not answer in time (%d lines gathered): %w", len(lines), cerr)
+		}
+		return lines, cerr
 	}
 	return lines, nil
 }
