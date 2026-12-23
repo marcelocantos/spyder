@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
-  "generated_at": "2026-12-23T13:29:09Z",
-  "head_sha": "cf4d2a4251f9a8972ca0beeabfa4f326f63d990e",
+  "generated_at": "2026-12-23T20:32:54Z",
+  "head_sha": "cde8deaaeccf4b8829f25cfaa500e01ce9587667",
   "host": "colossus",
   "suites": [
     {
@@ -25,13 +25,13 @@
     {
       "name": "govulncheck",
       "cmd": "GOWORK=off govulncheck ./...",
-      "duration_s": 2,
+      "duration_s": 3,
       "status": "pass"
     },
     {
       "name": "player-wire",
       "cmd": "make check-wire && ./scripts/check-wire-ge-test.sh",
-      "duration_s": 14,
+      "duration_s": 13,
       "status": "pass"
     },
     {
