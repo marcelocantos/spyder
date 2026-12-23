@@ -134,6 +134,10 @@ func (h *Handler) audioBlocker(ctx context.Context, t deviceTarget, bundles []st
 		switch {
 		case u.Package != owner[i]:
 			return "cannot tell whether " + owner[i] + " is recording or playing: mismatched audio result"
+		case u.Kind == device.AudioUpdating:
+			// Not audio: the app's own updater is replacing it, and the
+			// build it installs will be on the device in moments (🎯T1541).
+			return u.Package + " is installing an update of itself: " + u.Detail + "; replacing it again would restart it twice"
 		case u.Busy():
 			return u.Package + " is " + u.Kind + " audio: " + u.Detail + "; the owner may be talking or listening"
 		case u.Kind != device.AudioSilent:

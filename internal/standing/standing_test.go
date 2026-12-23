@@ -604,6 +604,39 @@ func TestTheAudioCheckIsAskedLast(t *testing.T) {
 	}
 }
 
+// 🎯T1541: the app's own updater installed the build between the order's
+// probe and its install. The app says so (the Sounding answer); the order
+// waits, and once the build is on the device it is up to date and never
+// replaces the app a second time.
+func TestAnOrderLeavesABuildTheAppIsInstallingItself(t *testing.T) {
+	w := newWorld()
+	w.set(func() {
+		w.connected["FOLD"], w.usable["FOLD"] = true, true
+		w.installed["FOLD"] = Installed{Present: true, VersionCode: "0", UpdatedAt: t0.Add(-time.Hour)}
+		w.sounding = "com.example.app is installing an update of itself: spyder-busy says its updater is installing version 1"
+	})
+	m, _ := start(t, w)
+	if _, err := m.Add(order(fold)); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the order to wait for the app", func() bool {
+		st := m.List()[0].Status["Fold"]
+		return st.State == StateDeferred && strings.Contains(st.Detail, "installing an update of itself")
+	})
+	if w.count() != 0 {
+		t.Fatal("installed over the app's own install")
+	}
+	// Android finishes the app's install: the device holds the build.
+	w.set(func() {
+		w.installed["FOLD"] = Installed{Present: true, VersionCode: "1", UpdatedAt: t0.Add(time.Minute)}
+		w.sounding = ""
+	})
+	eventually(t, "up to date", func() bool { return m.List()[0].Status["Fold"].State == StateUpToDate })
+	if w.count() != 0 {
+		t.Fatalf("installed a build the device already held: %v", w.installs)
+	}
+}
+
 // A deferred order must keep being checked, and say so: checked_at is how
 // anyone sees an order that has stopped being re-evaluated.
 func TestDeferredOrderIsRecheckedAndSaysWhen(t *testing.T) {

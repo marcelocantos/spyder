@@ -134,6 +134,35 @@ func TestAndroidBusyFile(t *testing.T) {
 	}
 }
 
+func TestAndroidBusyFileUpdating(t *testing.T) {
+	wrote := time.UnixMilli(1797151241000)
+	defer func(f func() time.Time) { busyNow = f }(busyNow)
+	at := func(ago time.Duration) string { return "at=" + strconv.FormatInt(wrote.UnixMilli(), 10) + "\n" }
+	for _, c := range []struct {
+		name, out string
+		age       time.Duration
+		kind      string
+	}{
+		{"updater committed, writer alive", "state=idle\npid=4242\n" + at(0) + "updating=723\nrunning=4242\n", time.Second, AudioUpdating},
+		{"install finished: the process is gone", "state=idle\npid=4242\n" + at(0) + "updating=723\nrunning=5000\n", time.Second, AudioSilent},
+		{"claim left by a stuck app", "state=idle\npid=4242\n" + at(0) + "updating=723\nrunning=4242\n", 10 * time.Minute, AudioSilent},
+		{"no claim", "state=idle\npid=4242\n" + at(0) + "running=4242\n", time.Second, AudioSilent},
+		{"a bad version is no claim", "state=idle\npid=4242\n" + at(0) + "updating=x\nrunning=4242\n", time.Second, AudioSilent},
+		{"recording outranks the update", "state=recording\npid=4242\n" + at(0) + "updating=723\nrunning=4242\n", time.Second, AudioRecording},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			busyNow = func() time.Time { return wrote.Add(c.age) }
+			u, published := androidBusyVerdict(jevons, c.out)
+			if !published || u.Kind != c.kind {
+				t.Fatalf("got %+v published=%v, want %s", u, published, c.kind)
+			}
+			if c.kind == AudioUpdating && (!u.Busy() || !strings.Contains(u.Detail, "723")) {
+				t.Fatalf("an update in flight must hold the install and name the version: %+v", u)
+			}
+		})
+	}
+}
+
 func TestIOSAudioProcessEvidence(t *testing.T) {
 	const exe = "/var/containers/Bundle/Application/EXPECTED/StockCars.app/StockCars"
 	const pkg = "com.fixture.stockcars"

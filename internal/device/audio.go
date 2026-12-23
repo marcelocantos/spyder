@@ -40,15 +40,24 @@ type AudioUse struct {
 const (
 	AudioRecording = "recording"
 	AudioPlaying   = "playing"
-	AudioSilent    = "silent"
-	AudioUnknown   = "unknown"
+	// AudioUpdating is not audio: the app says its own updater has
+	// committed a silent install, so Android is replacing it right now
+	// (🎯T1541). It holds spyder's install of the same build back like a
+	// recording does, and for the same reason: replacing the app a second
+	// time kills it twice.
+	AudioUpdating = "updating"
+	AudioSilent   = "silent"
+	AudioUnknown  = "unknown"
 
 	AudioFromApp    = "app"
 	AudioFromSystem = "system"
 )
 
-// Busy reports whether the app is recording or playing.
-func (u AudioUse) Busy() bool { return u.Kind == AudioRecording || u.Kind == AudioPlaying }
+// Busy reports whether the app is recording or playing, or being replaced
+// by its own updater.
+func (u AudioUse) Busy() bool {
+	return u.Kind == AudioRecording || u.Kind == AudioPlaying || u.Kind == AudioUpdating
+}
 
 // AudioProber is implemented by adapters that can say whether apps hold
 // an active audio session. It answers for every package asked, one
@@ -76,7 +85,15 @@ const (
 	BusyHeartbeat = 10 * time.Second
 	// After busyStale an iOS claim needs a fresh process check.
 	busyStale = 6 * BusyHeartbeat
+	// An updating claim is believed this long after it was written: a
+	// silent install answers within moments and the app gives up on it
+	// after two minutes, so a claim older than this is a stuck app, not an
+	// install in flight.
+	updatingFresh = 3 * time.Minute
 )
+
+// busyNow is the clock a claim's age is read against.
+var busyNow = time.Now
 
 // busyClaim is BusyFile as read.
 type busyClaim struct {
@@ -84,7 +101,14 @@ type busyClaim struct {
 	state     string
 	pid       int
 	at        time.Time
+	updating  string // the versionCode the app's updater is installing, or ""
 	err       string // why a published file cannot be believed
+}
+
+// fresh says whether the claim was written recently enough to believe an
+// install is still in flight. A claim with no time is not fresh.
+func (c busyClaim) fresh() bool {
+	return !c.at.IsZero() && busyNow().Sub(c.at) < updatingFresh
 }
 
 // parseBusyFile reads BusyFile's text. A file that is absent or empty is
@@ -109,6 +133,10 @@ func parseBusyFile(text string) busyClaim {
 		case "at":
 			if ms, err := strconv.ParseInt(v, 10, 64); err == nil && ms > 0 {
 				c.at = time.UnixMilli(ms)
+			}
+		case "updating":
+			if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+				c.updating = v
 			}
 		}
 	}
@@ -199,6 +227,8 @@ func androidBusyVerdict(pkg, out string) (AudioUse, bool) {
 	switch {
 	case c.err != "":
 		u.Kind, u.Detail = AudioUnknown, c.err
+	case c.state == "idle" && c.updating != "" && slices.Contains(running, strconv.Itoa(c.pid)) && c.fresh():
+		u.Kind, u.Detail = AudioUpdating, fmt.Sprintf("%s says its updater is installing version %s", BusyFile, c.updating)
 	case c.state == "idle":
 		u.Kind, u.Detail = AudioSilent, BusyFile+" says idle"
 	case c.pid <= 0:
