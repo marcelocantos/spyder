@@ -136,6 +136,7 @@ func TestLaunchPlayer_AndroidDeployGrantsBetweenInstallAndLaunch(t *testing.T) {
 		appPID: func(id, bundle string) (int, error) { return 4242, nil },
 	}
 	h := newHandlerWithStubs(t, nil, android)
+	h.SetDeviceRelayPort(3034, nil)
 	r := dispatchJSON(t, h, "launch_player", map[string]any{
 		"device": "Raspberry", "server": "tiltbuggy", "path": apk,
 	})

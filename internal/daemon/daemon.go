@@ -389,6 +389,8 @@ func Run(ctx context.Context, cfg Config) error {
 	srv := &http.Server{Handler: httpHandler}
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(ln) }()
+	stopDeviceRelay := startDeviceRelay(cfg.Addr, mcpHandler)
+	defer stopDeviceRelay()
 
 	select {
 	case <-ctx.Done():
@@ -687,7 +689,16 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 			"path", localauth.Path(), "error", err)
 	}
 	spydermcp.WarnIfOwnerGateOff()
-	guarded := hostguard.New(hostguard.ConfigFromEnv(cfg.Addr)).Wrap(localauth.Middleware(cred, mux))
+	guard := hostguard.New(hostguard.ConfigFromEnv(cfg.Addr))
+	guarded := guard.Wrap(localauth.Middleware(cred, mux))
+	// The device relay: the one route a stream player on a device needs,
+	// on its own listener. launch_player maps that port into the device,
+	// never this one, so an app on the device reaches no REST or MCP verb.
+	if handler != nil {
+		deviceMux := http.NewServeMux()
+		deviceMux.HandleFunc("/ws/wire", relay.HandlePlayerWire)
+		handler.SetDeviceRelayHandler(guard.Wrap(deviceMux))
+	}
 	return guarded, resvStore, handler, logCapMgr, appChanMgr
 }
 
@@ -764,6 +775,57 @@ func buildPigeon(cfg Config, relay *streamrelay.Relay) (*pigeonback.Backend, err
 
 // spydermcpParseListenPort is a tiny local helper so daemon does not import
 // mcp's unexported parseListenPort; mirrors ":3030" / "host:port" parsing.
+// deviceRelayAddr is where the device relay listens: the address in
+// spydermcp.DeviceRelayAddrEnv, else loopback on the main port + 4 (3034
+// beside the default 3030). The port stays the same across restarts so a
+// player already running on a device finds the relay again.
+func deviceRelayAddr(mainAddr string) string {
+	if v := strings.TrimSpace(os.Getenv(spydermcp.DeviceRelayAddrEnv)); v != "" {
+		return v
+	}
+	_, port, err := net.SplitHostPort(mainAddr)
+	p, perr := strconv.Atoi(port)
+	if err != nil || perr != nil || p <= 0 || p+4 > 65535 {
+		// The main port was picked by the system; so is this one.
+		return "127.0.0.1:0"
+	}
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(p+4))
+}
+
+// startDeviceRelay serves the handler's device relay on its own loopback
+// listener and tells the handler the port, or why there is none (then
+// launch_player on a device fails with that reason instead of mapping the
+// control port). It returns the listener's stop.
+func startDeviceRelay(mainAddr string, handler *spydermcp.Handler) func() {
+	if handler == nil || handler.DeviceRelayHandler() == nil {
+		return func() {}
+	}
+	addr := deviceRelayAddr(mainAddr)
+	if !listenaddr.IsLoopback(addr) {
+		err := fmt.Errorf("%s=%s is not a loopback address", spydermcp.DeviceRelayAddrEnv, addr)
+		slog.Error("device relay not started; launch_player on devices will fail", "error", err)
+		handler.SetDeviceRelayPort(0, err)
+		return func() {}
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		slog.Error("device relay not started; launch_player on devices will fail", "addr", addr, "error", err)
+		handler.SetDeviceRelayPort(0, err)
+		return func() {}
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	handler.SetDeviceRelayPort(port, nil)
+	slog.Info("device relay listening", "addr", ln.Addr().String(), "routes", "/ws/wire")
+	srv := &http.Server{Handler: handler.DeviceRelayHandler()}
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("device relay stopped; launch_player on devices will fail", "error", err)
+			handler.SetDeviceRelayPort(0, err)
+		}
+	}()
+	return func() { _ = srv.Close() }
+}
+
 func spydermcpParseListenPort(addr string) int {
 	if addr == "" {
 		return 3030

@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/marcelocantos/spyder/internal/localauth"
@@ -110,5 +112,63 @@ func TestBuildKeepsHostCommandsForTheOwner(t *testing.T) {
 	}
 	if out := call(owner, "mcp-owner"); strings.Contains(out, "owner_credential_required") || !ran("mcp-owner") {
 		t.Fatalf("MCP verify with the credential: ran=%v %s", ran("mcp-owner"), out)
+	}
+}
+
+// The listener a device is given serves the player's relay route and
+// nothing else: no REST verb, no MCP, no dashboard.
+func TestBuildDeviceRelayServesOnlyThePlayerRoute(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var background sync.WaitGroup
+	_, _, handler, logCapMgr, appChanMgr := Build(Config{Version: "test", Background: &background})
+	t.Cleanup(func() {
+		if appChanMgr != nil {
+			appChanMgr.Close()
+		}
+		if logCapMgr != nil {
+			logCapMgr.Close()
+		}
+		background.Wait()
+	})
+	relay := handler.DeviceRelayHandler()
+	if relay == nil {
+		t.Fatal("Build left no device relay handler")
+	}
+	ts := httptest.NewServer(relay)
+	defer ts.Close()
+
+	cred, _ := localauth.Read(localauth.Path())
+	owner := map[string]string{localauth.Header: cred}
+	for _, path := range []string{"/api/v1/verify", "/api/v1/devices", "/api/v1/install_app", "/mcp", "/dashboard", "/stream/servers", "/ws/server", "/"} {
+		// Even the owner's credential opens nothing here.
+		if code, body := guardedPost(t, ts.URL, path, "", owner, `{}`); code != http.StatusNotFound {
+			t.Errorf("device relay served %s: %d %s", path, code, body)
+		}
+	}
+	// The player's route is there (a plain POST is not a WebSocket
+	// upgrade, so it is refused by the relay, not by the mux).
+	if code, body := guardedPost(t, ts.URL, "/ws/wire?name=x", "", nil, ``); strings.Contains(body, "404 page not found") {
+		t.Errorf("device relay does not serve /ws/wire: %d %s", code, body)
+	}
+	// The DNS-rebinding guard covers this listener too.
+	if code, _ := guardedPost(t, ts.URL, "/ws/wire?name=x", "evil.example", nil, ``); code != http.StatusForbidden {
+		t.Errorf("device relay accepted a foreign Host: %d", code)
+	}
+}
+
+func TestDeviceRelayAddr(t *testing.T) {
+	for main, want := range map[string]string{
+		"127.0.0.1:3030": "127.0.0.1:3034",
+		":3030":          "127.0.0.1:3034",
+		"0.0.0.0:3131":   "127.0.0.1:3135",
+		"127.0.0.1:0":    "127.0.0.1:0",
+	} {
+		if got := deviceRelayAddr(main); got != want {
+			t.Errorf("deviceRelayAddr(%q) = %q, want %q", main, got, want)
+		}
+	}
+	t.Setenv("SPYDER_DEVICE_RELAY_ADDR", "127.0.0.1:4000")
+	if got := deviceRelayAddr("127.0.0.1:3030"); got != "127.0.0.1:4000" {
+		t.Errorf("override ignored: %q", got)
 	}
 }

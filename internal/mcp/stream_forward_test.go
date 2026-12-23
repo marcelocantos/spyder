@@ -4,8 +4,10 @@
 package mcp
 
 import (
+	"errors"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,7 +57,7 @@ func TestSetupPlayerRelayForward_AndroidReverseAndCleanup(t *testing.T) {
 		return nil
 	}
 
-	addr, cleanup, err := setupPlayerRelayForward(nil, "android", "SERIAL123", 3030)
+	addr, cleanup, err := setupPlayerRelayForward(nil, "android", "SERIAL123", relayPorts{Device: 3030, Control: 3030})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -71,6 +73,55 @@ func TestSetupPlayerRelayForward_AndroidReverseAndCleanup(t *testing.T) {
 	cleanup()
 	if !unrevCalled {
 		t.Fatal("cleanup did not call unreverseStreamRelay")
+	}
+}
+
+// A device is given the device relay port and never the control port: the
+// control port serves REST and MCP, and an `adb reverse` of it hands them
+// to every app on the phone. A control-port mapping left by an older
+// daemon is removed.
+func TestSetupPlayerRelayForward_AndroidNeverMapsTheControlPort(t *testing.T) {
+	origRev, origUnrev := reverseStreamRelay, unreverseStreamRelay
+	t.Cleanup(func() { reverseStreamRelay, unreverseStreamRelay = origRev, origUnrev })
+	var reversed, removed []int
+	reverseStreamRelay = func(_ string, port int) error { reversed = append(reversed, port); return nil }
+	unreverseStreamRelay = func(_ string, port int) error { removed = append(removed, port); return nil }
+
+	addr, cleanup, err := setupPlayerRelayForward(nil, "android", "SERIAL123", relayPorts{Device: 3034, Control: 3030})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if addr != "127.0.0.1:3034" {
+		t.Fatalf("addr = %q, want the device relay 127.0.0.1:3034", addr)
+	}
+	if len(reversed) != 1 || reversed[0] != 3034 {
+		t.Fatalf("reversed ports %v, want only the device relay port 3034", reversed)
+	}
+	if len(removed) != 1 || removed[0] != 3030 {
+		t.Fatalf("removed mappings %v, want the stale control-port mapping 3030 removed", removed)
+	}
+	cleanup()
+	if len(removed) != 2 || removed[1] != 3034 {
+		t.Fatalf("cleanup removed %v, want 3034 last", removed)
+	}
+
+	// With no device relay listener the launch fails and says why; it does
+	// not fall back to the control port, on a phone or an emulator.
+	reversed = nil
+	for _, id := range []string{"SERIAL123", "emulator-5554"} {
+		addr, _, err := setupPlayerRelayForward(nil, "android", id, relayPorts{Control: 3030, DeviceErr: errors.New("address already in use")})
+		if err == nil || !strings.Contains(err.Error(), "address already in use") || !strings.Contains(err.Error(), DeviceRelayAddrEnv) {
+			t.Fatalf("%s: addr %q err %v, want a refusal naming the cause and %s", id, addr, err, DeviceRelayAddrEnv)
+		}
+	}
+	if len(reversed) != 0 {
+		t.Fatalf("reversed %v with no device relay listener", reversed)
+	}
+	// The emulator's host alias also names the device relay port only.
+	reverseStreamRelay = func(string, int) error { return errors.New("no reverse") }
+	addr, _, err = setupPlayerRelayForward(nil, "android", "emulator-5554", relayPorts{Device: 3034, Control: 3030})
+	if err != nil || addr != "10.0.2.2:3034" {
+		t.Fatalf("emulator fallback addr %q err %v, want 10.0.2.2:3034", addr, err)
 	}
 }
 
@@ -104,7 +155,7 @@ func TestSetupPlayerRelayForward_IOSUsbmuxSpliceAndCleanup(t *testing.T) {
 	devPort := devLn.Addr().(*net.TCPAddr).Port
 
 	fwd := &fakeIOSForwarder{localPort: devPort}
-	addr, cleanup, err := setupPlayerRelayForward(fwd, "ios", "00008110-0014182E0AC2801E", relayPort)
+	addr, cleanup, err := setupPlayerRelayForward(fwd, "ios", "00008110-0014182E0AC2801E", relayPorts{Device: relayPort, Control: 1})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

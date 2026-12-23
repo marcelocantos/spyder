@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -164,6 +165,12 @@ type Handler struct {
 	streamRelay StreamServers
 	// streamListenPort is the HTTP port spyder serve binds (for STREAM_ADDR).
 	streamListenPort int
+	// The device relay: a loopback listener that serves only the player's
+	// relay route, and the only port mapped into a device.
+	deviceRelayHandler http.Handler
+	deviceRelayMu      sync.Mutex
+	deviceRelayPort    int
+	deviceRelayErr     error
 	// playerForwards tracks per-device USB/adb-reverse relay forwards (🎯T257).
 	playerForwards playerForwardTracker
 

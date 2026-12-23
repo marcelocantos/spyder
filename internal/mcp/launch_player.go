@@ -6,6 +6,7 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -112,8 +113,7 @@ func (h *Handler) handleLaunchPlayerContext(ctx context.Context, args map[string
 		return toolErr("launch_player: %v", err)
 	}
 
-	port := h.streamPort()
-	streamAddr, fwdCleanup, err := setupPlayerRelayForward(adapter, platform, id, port)
+	streamAddr, fwdCleanup, err := setupPlayerRelayForward(adapter, platform, id, h.relayPorts())
 	if err != nil {
 		return toolErr("launch_player: stream forward: %v", err)
 	}
@@ -269,6 +269,45 @@ func serverNames(servers []streamrelay.ServerInfo) string {
 		parts = append(parts, s.Name)
 	}
 	return strings.Join(parts, ", ")
+}
+
+// relayPorts is where a player can reach the relay: the device relay
+// listener for devices, the control port for players on this Mac.
+func (h *Handler) relayPorts() relayPorts {
+	p := relayPorts{Control: h.streamPort()}
+	if h != nil {
+		h.deviceRelayMu.Lock()
+		p.Device, p.DeviceErr = h.deviceRelayPort, h.deviceRelayErr
+		h.deviceRelayMu.Unlock()
+	}
+	return p
+}
+
+// SetDeviceRelayHandler records the handler the device relay listener
+// serves (the player's relay route only).
+func (h *Handler) SetDeviceRelayHandler(handler http.Handler) {
+	if h != nil {
+		h.deviceRelayHandler = handler
+	}
+}
+
+// DeviceRelayHandler is the handler for the device relay listener, or nil.
+func (h *Handler) DeviceRelayHandler() http.Handler {
+	if h == nil {
+		return nil
+	}
+	return h.deviceRelayHandler
+}
+
+// SetDeviceRelayPort records the device relay listener's port, or why
+// there is none.
+func (h *Handler) SetDeviceRelayPort(port int, err error) {
+	if h == nil {
+		return
+	}
+	h.deviceRelayMu.Lock()
+	h.deviceRelayPort, h.deviceRelayErr = port, err
+	h.deviceRelayMu.Unlock()
 }
 
 func (h *Handler) streamPort() int {

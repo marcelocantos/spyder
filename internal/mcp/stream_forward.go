@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 🎯T257 — Relay reachability for stream players without widening spyder's
-// loopback bind (SPYDER_ADDR=127.0.0.1:3030):
+// loopback bind (SPYDER_ADDR=127.0.0.1:3030). A device is only ever given
+// the device relay port, which serves the player's relay route and nothing
+// else: mapping the control port into a device hands REST and MCP to every
+// app on it.
 //   - Android (physical + emulator): `adb reverse tcp:<port> tcp:<port>` → player dials 127.0.0.1:<port>
 //   - Physical USB iOS: usbmux forward (`ios_forward.go` ForwardTCP) into the
 //     player's loopback listener (`STREAM_ADDR=usbmux:3039`), spliced on the
 //     host directly to `127.0.0.1:<port>` (pure USB cable; zero LAN bind).
-//   - iOS Simulator / desktop: direct `127.0.0.1:<port>`
+//   - iOS Simulator / desktop: direct `127.0.0.1:<control port>` (a process
+//     on this Mac already reaches it)
 // Every forward is tracked per device and torn down when the session ends.
 
 package mcp
@@ -88,18 +92,59 @@ func (t *playerForwardTracker) cleanupAll() {
 	}
 }
 
+// relayPorts are the two places a stream player can reach the relay.
+type relayPorts struct {
+	// Device is the loopback listener that serves the player's relay route
+	// and nothing else. It is the only port spyder maps into a device.
+	Device int
+	// Control is the daemon's main port. It also serves REST and MCP, so it
+	// is only ever named to a player that runs on this Mac or that reaches
+	// the Mac over a network the owner chose to bind (SPYDER_ADDR).
+	Control int
+	// DeviceErr says why there is no Device listener.
+	DeviceErr error
+}
+
+// device is the port to map into a device, or why there is none. It never
+// falls back to the control port: that would hand every app on the device
+// the daemon's control API.
+func (p relayPorts) device() (int, error) {
+	if p.Device > 0 {
+		return p.Device, nil
+	}
+	if p.DeviceErr != nil {
+		return 0, fmt.Errorf("the device relay listener is not running (%w); set %s to a free loopback address and restart spyder", p.DeviceErr, DeviceRelayAddrEnv)
+	}
+	return 0, fmt.Errorf("the device relay listener is not running; restart spyder")
+}
+
+// DeviceRelayAddrEnv overrides the device relay listener's address
+// (default: 127.0.0.1, the main port + 4).
+const DeviceRelayAddrEnv = "SPYDER_DEVICE_RELAY_ADDR"
+
 // setupPlayerRelayForward establishes a USB-scoped path from the target device
-// to spyder's loopback relay at 127.0.0.1:<relayPort> and returns the
+// to spyder's loopback device relay at 127.0.0.1:<ports.Device> and returns the
 // STREAM_ADDR the player should use along with a cleanup callback.
-func setupPlayerRelayForward(adapter any, platform, deviceID string, relayPort int) (string, func(), error) {
-	if relayPort <= 0 {
-		relayPort = 3030
+func setupPlayerRelayForward(adapter any, platform, deviceID string, ports relayPorts) (string, func(), error) {
+	if ports.Control <= 0 {
+		ports.Control = 3030
 	}
 	switch strings.ToLower(platform) {
 	case "desktop":
-		return fmt.Sprintf("127.0.0.1:%d", relayPort), nil, nil
+		return fmt.Sprintf("127.0.0.1:%d", ports.Control), nil, nil
 
 	case "android":
+		relayPort, err := ports.device()
+		if err != nil {
+			return "", nil, err
+		}
+		// A daemon from before the device relay mapped the control port
+		// into the device; that mapping outlives the daemon. Remove it.
+		if ports.Control != relayPort {
+			if err := unreverseStreamRelay(deviceID, ports.Control); err != nil {
+				slog.Debug("stream_forward: no control-port reverse to remove", "device", deviceID, "port", ports.Control, "err", err)
+			}
+		}
 		if err := reverseStreamRelay(deviceID, relayPort); err != nil {
 			if strings.HasPrefix(deviceID, "emulator-") {
 				slog.Warn("stream_forward: adb reverse failed on emulator, falling back to 10.0.2.2",
@@ -117,9 +162,13 @@ func setupPlayerRelayForward(adapter any, platform, deviceID string, relayPort i
 
 	case "ios":
 		if device.IsSimulatorID(deviceID) {
-			return fmt.Sprintf("127.0.0.1:%d", relayPort), nil, nil
+			return fmt.Sprintf("127.0.0.1:%d", ports.Control), nil, nil
 		}
 		if fwd, ok := adapter.(iosTCPForwarder); ok {
+			relayPort, perr := ports.device()
+			if perr != nil {
+				return "", nil, perr
+			}
 			pf, err := fwd.ForwardTCP(deviceID, 0, iosUsbmuxPlayerPort)
 			if err == nil {
 				stopSplice := startIOSUsbmuxSplice(pf.LocalPort, relayPort)
@@ -138,14 +187,14 @@ func setupPlayerRelayForward(adapter any, platform, deviceID string, relayPort i
 		if herr != nil {
 			return "", nil, herr
 		}
-		return fmt.Sprintf("%s:%d", host, relayPort), nil, nil
+		return fmt.Sprintf("%s:%d", host, ports.Control), nil, nil
 
 	default:
 		host, err := pickAppChannelHost(platform, deviceID)
 		if err != nil {
 			return "", nil, err
 		}
-		return fmt.Sprintf("%s:%d", host, relayPort), nil, nil
+		return fmt.Sprintf("%s:%d", host, ports.Control), nil, nil
 	}
 }
 
