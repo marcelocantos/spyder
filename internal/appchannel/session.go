@@ -172,6 +172,12 @@ type Session struct {
 	// sample state_query{slice} on a fixed interval. Each captureID
 	// is unique within a session.
 	stateCaptures map[string]*StateCapture
+
+	// commentary is the manager's stream for this session's mic pushes
+	// (commentary.go); nil when the session's route does not carry them.
+	// micDropped counts refused audio frames since the last mic_state.
+	commentary *CommentaryStream
+	micDropped atomic.Uint64
 }
 
 // ProgressPush is the app → spyder beat while main-thread work is queued.
@@ -497,6 +503,7 @@ func (s *Session) readLoop(ctx context.Context) {
 				}
 			}
 			s.mu.Unlock()
+			s.commentaryClosed()
 			if !errors.Is(err, net.ErrClosed) {
 				slog.Info("appchannel: read loop ended",
 					"session_id", s.ID, "remote", s.conn.RemoteAddr().String(), "error", err)
@@ -591,6 +598,9 @@ func (s *Session) handlePush(env *Envelope) {
 		_ = pp
 		s.noteProgress()
 	default:
+		if s.handleCommentaryPush(env) {
+			return
+		}
 		slog.Debug("appchannel: unknown push", "method", env.Method)
 	}
 }
@@ -698,6 +708,9 @@ type Manager struct {
 	onRequest RequestHandler
 	appSlots  chan struct{}
 
+	// commentary is every session's microphone pushes (commentary.go).
+	commentary *CommentaryStream
+
 	// dialInWatches each collect the peer of every dial-in session that
 	// goes live while they are open (WatchDialIn).
 	dialInWatches map[*DialInWatch]struct{}
@@ -766,6 +779,8 @@ func NewManager() *Manager {
 		keyed:    map[AppKey]*Listener{},
 		ended:    map[string]AppKey{},
 		appSlots: make(chan struct{}, maxAppRequestsTotal),
+
+		commentary: newCommentaryStream(),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m.closeFn = cancel
@@ -1165,6 +1180,13 @@ func (l *Listener) handleConn(ctx context.Context, conn net.Conn) {
 		// No onRequest: a launch session never services app requests
 		// (servesAppRequests); its refusals still go through the slots.
 		requestSlots: make(chan struct{}, maxAppRequests),
+	}
+	// Microphone audio becomes words in an agent's thread, so it is taken
+	// only from a peer this Mac can vouch for: a loopback listener (a
+	// simulator, a desktop build, or a USB device through adb reverse). A
+	// LAN listener takes any caller that reaches its port.
+	if !l.lan {
+		s.commentary = l.mgr.commentary
 	}
 
 	if err := s.handshake(); err != nil {

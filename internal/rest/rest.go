@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/marcelocantos/spyder/internal/appchannel"
 	spydermcp "github.com/marcelocantos/spyder/internal/mcp"
 	"github.com/marcelocantos/spyder/internal/requester"
 )
@@ -49,15 +50,23 @@ const HealthPath = Prefix + "health"
 // methods return 405; malformed JSON bodies return 400. The special
 // path /api/v1/log_stream is handled by the SSE streaming handler.
 func NewHandler(h *spydermcp.Handler) http.Handler {
+	return NewHandlerWithCommentary(h, nil)
+}
+
+// NewHandlerWithCommentary is NewHandler plus the commentary stream
+// (commentary.go) over commentary, which may be nil.
+func NewHandlerWithCommentary(h *spydermcp.Handler, commentary *appchannel.CommentaryStream) http.Handler {
 	return &restHandler{
-		h:      h,
-		stream: NewStreamHandler(h),
+		h:          h,
+		stream:     NewStreamHandler(h),
+		commentary: &commentaryHandler{stream: commentary},
 	}
 }
 
 type restHandler struct {
-	h      *spydermcp.Handler
-	stream http.Handler
+	h          *spydermcp.Handler
+	stream     http.Handler
+	commentary http.Handler
 }
 
 func (rh *restHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -106,6 +115,10 @@ func (rh *restHandler) serve(w http.ResponseWriter, r *http.Request) {
 	// The SSE log_stream endpoint has its own handler.
 	if r.URL.Path == StreamPath {
 		rh.stream.ServeHTTP(w, r)
+		return
+	}
+	if r.URL.Path == CommentaryPath {
+		rh.commentary.ServeHTTP(w, r)
 		return
 	}
 	// Health is a GET-only pull of the daemon's in-process model (🎯T90.3),

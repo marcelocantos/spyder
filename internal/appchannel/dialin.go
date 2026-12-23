@@ -290,6 +290,8 @@ func (d *DialIn) handle(conn net.Conn) {
 		globalSlots:   d.mgr.appSlots,
 		DialIn:        true,
 		Peer:          deviceID,
+		// The dial-in port authorized this peer before reading a byte.
+		commentary: d.mgr.commentary,
 	}
 	gate := func(h *Hello) error {
 		if d.ctx.Err() != nil { // closed during the handshake: no ack
