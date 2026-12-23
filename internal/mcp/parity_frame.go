@@ -87,10 +87,7 @@ func (h *Handler) handlePullParityFrame(args map[string]any) (*mcpgo.CallToolRes
 		if err != nil {
 			return toolErr("pull_parity_frame: %v", err)
 		}
-		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-			return toolErr("pull_parity_frame: %v", err)
-		}
-		if err := os.WriteFile(dest, data, 0o644); err != nil {
+		if err := writeOutputFile(dest, data); err != nil {
 			return toolErr("pull_parity_frame: %v", err)
 		}
 	} else {

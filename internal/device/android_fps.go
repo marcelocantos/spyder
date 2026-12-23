@@ -223,6 +223,9 @@ func (a *AndroidAdapter) MeasureFrameStats(ctx context.Context, id, packageName 
 	if packageName == "" {
 		return FrameStats{}, errors.New("package is required")
 	}
+	if err := checkPackage(packageName); err != nil {
+		return FrameStats{}, err
+	}
 	if window <= 0 {
 		return FrameStats{}, errors.New("window must be positive")
 	}

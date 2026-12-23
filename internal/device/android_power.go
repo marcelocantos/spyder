@@ -134,6 +134,10 @@ func (a *AndroidAdapter) ThirdPartyForeground(id string) (string, error) {
 	if err != nil || pkg == "" {
 		return "", err
 	}
+	// The name came from the device; it still goes on a command line.
+	if err := checkPackage(pkg); err != nil {
+		return "", err
+	}
 	out, stderr, err := adbProbe(context.Background(), "-s", id, "shell", "pm", "list", "packages", "-3", pkg)
 	if err != nil {
 		return "", fmt.Errorf("pm list packages: %s", truncate(string(stderr), 120))

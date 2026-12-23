@@ -96,6 +96,13 @@ func GrantAndroidPermission(ctx context.Context, id, pkg, perm string) error {
 	if id == "" || pkg == "" || perm == "" {
 		return errors.New("device id, package and permission are required")
 	}
+	if err := checkPackage(pkg); err != nil {
+		return err
+	}
+	// A permission name has a package name's shape (android.permission.CAMERA).
+	if !validPackageName(perm) {
+		return fmt.Errorf("invalid Android permission %q", truncate(perm, 80))
+	}
 	out, stderr, err := mutatingAdb(ctx, "permission grant", "-s", id, "shell", "pm", "grant", pkg, perm)
 	combined := string(stderr) + " " + string(out)
 	if isAndroidDeviceNotConnected(combined) {

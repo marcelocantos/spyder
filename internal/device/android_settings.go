@@ -76,7 +76,8 @@ func (a *AndroidAdapter) applySystemSetting(id, key, value string, restore bool)
 		if restore {
 			_, stderr, err = mutatingAdb(manualRequest(), "setting restore", "-s", id, "shell", "settings", "delete", n.Namespace, n.Name)
 		} else {
-			_, stderr, err = mutatingAdb(manualRequest(), "setting write", "-s", id, "shell", "settings", "put", n.Namespace, n.Name, value)
+			// value is the caller's text: one word on the device's command line.
+			_, stderr, err = mutatingAdb(manualRequest(), "setting write", "-s", id, "shell", "settings", "put", n.Namespace, n.Name, shellWord(value))
 		}
 		if err != nil {
 			op := "put"

@@ -434,6 +434,11 @@ var t3ThreadSend = func(thread, msg string) error {
 	if cli == "" {
 		return errors.New("t3 command not found")
 	}
+	// The id is a command-line word: one starting with a dash would be
+	// read as an option.
+	if !validT3Thread(thread) {
+		return fmt.Errorf("t3 thread send: %q is not a thread id", truncateRunes(thread, 80))
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), t3SendTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cli, "thread", "send", thread, msg)
@@ -443,6 +448,23 @@ var t3ThreadSend = func(thread, msg string) error {
 		return fmt.Errorf("t3 thread send: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// validT3Thread reports whether s has the shape of a T3 thread id:
+// letters, digits and the punctuation ids carry (mcp:ae7f…-…), not
+// starting with a dash.
+func validT3Thread(s string) bool {
+	if s == "" || len(s) > 200 || s[0] == '-' {
+		return false
+	}
+	for _, c := range s {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_', c == ':', c == '.':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // t3SendTimeout bounds one `t3 thread send`.

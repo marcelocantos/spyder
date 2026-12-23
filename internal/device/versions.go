@@ -67,6 +67,9 @@ func (a *AndroidAdapter) AppVersion(ctx context.Context, id, pkg string) (AppVer
 	if id == "" || pkg == "" {
 		return AppVersion{}, errors.New("device id and package are required")
 	}
+	if err := checkPackage(pkg); err != nil {
+		return AppVersion{}, err
+	}
 	out, err := adbOut(ctx, id, "shell", "dumpsys", "package", pkg)
 	if err != nil {
 		return AppVersion{}, err

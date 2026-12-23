@@ -34,10 +34,11 @@ func cleanContainerRel(rel string) (string, error) {
 }
 
 func writeHostFile(dest string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+	// An app's own file, at a path a caller chose: private to the owner.
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(dest, data, 0o644)
+	return os.WriteFile(dest, data, 0o600)
 }
 
 // PullAppFile reads the file with run-as, so the app must be debuggable
@@ -47,7 +48,11 @@ func (a *AndroidAdapter) PullAppFile(id, bundleID, rel, dest string) error {
 	if err != nil {
 		return err
 	}
-	out, stderr, err := androidAdbBG("-s", id, "exec-out", "run-as", bundleID, "cat", c)
+	if err := checkPackage(bundleID); err != nil {
+		return err
+	}
+	// exec-out joins its words for the device's shell, as shell does.
+	out, stderr, err := androidAdbBG("-s", id, "exec-out", "run-as", bundleID, "cat", shellWord(c))
 	msg := strings.TrimSpace(string(stderr))
 	// run-as reports a missing file on stdout or stderr with exit 0 on some
 	// builds, so look at the text as well as the status.

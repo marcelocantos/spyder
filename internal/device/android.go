@@ -373,8 +373,13 @@ func (a *AndroidAdapter) StageLaunch(ctx context.Context, id, bundleID string, e
 	if id == "" || bundleID == "" {
 		return Staged{}, errors.New("device id and bundle_id are required")
 	}
-	if Unattended(ctx) && !validPackageName(bundleID) {
-		return Staged{}, errors.New("invalid Android package")
+	if err := checkPackage(bundleID); err != nil {
+		return Staged{}, err
+	}
+	for k := range env {
+		if !validExtraKey(k) {
+			return Staged{}, fmt.Errorf("invalid env name %q: a name is letters, digits, dots and underscores", truncate(k, 80))
+		}
 	}
 	if err := CheckStage(ctx, "launch preparation"); err != nil {
 		return Staged{}, err
@@ -437,7 +442,8 @@ func launchExtras(env map[string]string) []string {
 	sort.Strings(keys)
 	var args []string
 	for _, k := range keys {
-		args = append(args, "--es", k, env[k])
+		// The value is free text on the device's command line: one word.
+		args = append(args, "--es", k, shellWord(env[k]))
 	}
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
@@ -453,6 +459,9 @@ func launchExtras(env map[string]string) []string {
 // androidLauncherComponent returns "package/activity" for the package's
 // MAIN/LAUNCHER activity via `cmd package resolve-activity --brief`.
 func androidLauncherComponent(ctx context.Context, id, bundleID string) (string, error) {
+	if err := checkPackage(bundleID); err != nil {
+		return "", err
+	}
 	out, stderr, err := adbProbe(ctx,
 		"-s", id, "shell", "cmd", "package", "resolve-activity", "--brief",
 		"-a", "android.intent.action.MAIN",
@@ -496,6 +505,9 @@ func (a *AndroidAdapter) TerminateApp(id, bundleID string) error {
 func (a *AndroidAdapter) TerminateAppContext(ctx context.Context, id, bundleID string) error {
 	if id == "" || bundleID == "" {
 		return errors.New("device id and bundle_id are required")
+	}
+	if err := checkPackage(bundleID); err != nil {
+		return err
 	}
 	_, stderr, err := mutatingAdb(ctx, "force-stop", "-s", id, "shell", "am", "force-stop", bundleID)
 	if isAndroidDeviceNotConnected(string(stderr)) {
@@ -1203,6 +1215,9 @@ func (a *AndroidAdapter) UninstallApp(id, bundleID string) error {
 	if _, err := exec.LookPath("adb"); err != nil {
 		return fmt.Errorf("adb not found in PATH: %w", err)
 	}
+	if err := checkPackage(bundleID); err != nil {
+		return err
+	}
 	out, stderr, err := mutatingAdb(manualRequest(), "uninstall", "-s", id, "uninstall", bundleID)
 	combined := string(stderr) + " " + string(out)
 	if isAndroidDeviceNotConnected(combined) {
@@ -1226,6 +1241,9 @@ func (a *AndroidAdapter) AppPIDContext(ctx context.Context, id, bundleID string)
 	}
 	if _, err := exec.LookPath("adb"); err != nil {
 		return 0, fmt.Errorf("adb not found in PATH: %w", err)
+	}
+	if err := checkPackage(bundleID); err != nil {
+		return 0, err
 	}
 	out, stderr, err := adbProbe(ctx, "-s", id, "shell", "pidof", bundleID)
 	if ctx.Err() != nil {

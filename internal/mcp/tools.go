@@ -2324,14 +2324,15 @@ func resolveOutputPath(path string) (string, error) {
 }
 
 // writeOutputFile writes data to an absolute path, creating any missing
-// parent directories. The file is world-readable (0o644) because it is
-// a user-requested artefact at a user-chosen location, not internal
-// state.
+// parent directories. What it writes is a device's screen or an app's
+// frame, which can show anything the owner was looking at, so the file
+// and the directories it creates are the owner's alone (0o600, 0o700). A
+// file or directory that already exists keeps its mode.
 func writeOutputFile(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("creating directory: %w", err)
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return fmt.Errorf("writing %q: %w", path, err)
 	}
 	return nil
