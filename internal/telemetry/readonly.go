@@ -118,9 +118,11 @@ func truncateCell(s string) string {
 	return s[:maxCellBytes] + fmt.Sprintf("… [%d more bytes]", len(s)-maxCellBytes)
 }
 
-// readOnlyHandle opens the second connection pool, which the database
-// itself refuses to write through (mode=ro, query_only), so the
-// statement check is a second lock, not the only one.
+// readOnlyHandle opens the second connection pool. Three locks hold it
+// read-only: the database file is opened mode=ro with query_only, an
+// authorizer on every connection refuses all but reads (see
+// authorizer.go), and CheckSelect refuses the text early with a clear
+// error.
 func (d *DB) readOnlyHandle() (*sql.DB, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -128,7 +130,7 @@ func (d *DB) readOnlyHandle() (*sql.DB, error) {
 		return d.ro, nil
 	}
 	dsn := "file:" + d.path + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(2000)"
-	ro, err := sql.Open("sqlite", dsn)
+	ro, err := openReadOnly(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("telemetry: open read-only: %w", err)
 	}
@@ -154,13 +156,22 @@ func CheckSelect(query string) error {
 	default:
 		return fmt.Errorf("only a single SELECT statement is allowed, not %s", words[0])
 	}
-	for _, w := range words {
+	for i, w := range words {
 		switch w {
-		case "ATTACH", "DETACH", "PRAGMA", "INSERT", "UPDATE", "DELETE", "REPLACE", "DROP", "CREATE", "ALTER", "VACUUM", "REINDEX":
+		case "ATTACH", "DETACH", "PRAGMA", "INSERT", "UPDATE", "DELETE", "DROP", "CREATE", "ALTER", "VACUUM", "REINDEX":
 			return fmt.Errorf("%s is not allowed in a read-only query", w)
+		case "REPLACE":
+			// replace(x, y, z) is a string function; REPLACE INTO is a write.
+			if i+1 < len(words) && words[i+1] == "INTO" {
+				return fmt.Errorf("%s is not allowed in a read-only query", w)
+			}
 		}
 	}
 	return nil
+}
+
+func isSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'
 }
 
 // sqlWords returns the upper-cased bare words outside literals and
@@ -199,6 +210,9 @@ func sqlWords(q string) ([]string, error) {
 			words = append(words, "?")
 		case c == '[':
 			flush()
+			if semicolon {
+				return nil, errors.New("only one statement is allowed")
+			}
 			j := strings.IndexByte(q[i:], ']')
 			if j < 0 {
 				return nil, errors.New("unterminated [identifier]")
@@ -231,6 +245,11 @@ func sqlWords(q string) ([]string, error) {
 			cur.WriteByte(c)
 		default:
 			flush()
+			// Anything but whitespace after the separator is a second
+			// statement (or garbage SQLite will refuse); either way, no.
+			if semicolon && !isSpace(c) {
+				return nil, errors.New("only one statement is allowed")
+			}
 		}
 	}
 	flush()

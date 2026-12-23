@@ -213,7 +213,7 @@ func TestReadOnlyHandleCannotWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ro.Exec(`INSERT INTO devices VALUES ('x','','',0,0)`); err == nil || !strings.Contains(strings.ToLower(err.Error()), "readonly") && !strings.Contains(strings.ToLower(err.Error()), "read-only") && !strings.Contains(err.Error(), "attempt to write") {
+	if _, err := ro.Exec(`INSERT INTO devices VALUES ('x','','',0,0)`); err == nil || !strings.Contains(strings.ToLower(err.Error()), "readonly") && !strings.Contains(strings.ToLower(err.Error()), "read-only") && !strings.Contains(err.Error(), "attempt to write") && !strings.Contains(err.Error(), "not authorized") {
 		t.Errorf("write through read-only handle: %v", err)
 	}
 }
