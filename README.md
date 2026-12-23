@@ -37,7 +37,8 @@ brew install marcelocantos/tap/spyder
 brew services start spyder
 
 # 3. Register with Claude Code (HTTP transport)
-claude mcp add --scope user --transport http spyder http://localhost:3030/mcp
+claude mcp add-json --scope user spyder \
+  '{"type":"http","url":"http://localhost:3030/mcp","headersHelper":"spyder local-auth headers"}'
 
 # 4. Restart your agent session
 ```

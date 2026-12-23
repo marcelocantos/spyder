@@ -2,7 +2,7 @@
 
 Status: the relay is a byte pipe. It does not inspect message magic, and it counts opaque frames and bytes (`TestRelay_PipesCommandStreamMagic`). Command-stream (SP2S) is the default rung: the player advertises it, and the server selects it when the capability record, sokol backend, and shader format all match (ge `selectTransportFromCaps`). H.264 (SP2V) remains when that record is missing, H.264 is forced, or the formats do not match. Pigeon is a separate paired path. The HTTP listener stays on loopback (`127.0.0.1:3030`) unless `--addr`, `SPYDER_ADDR`, or an address remembered in `~/.spyder/listen-addr` says otherwise.
 
-The HTTP and WebSocket relay has no authentication, and neither do `/mcp` and `/api/v1/` on the same listener: any client that can reach the bind address can use them, on loopback and on a LAN bind alike. While `launch_player` holds an `adb reverse` or usbmux forward, the attached device reaches that listener too. Pigeon players are the exception: they authenticate with their pairing record. Pairing itself is started and confirmed through verbs on this listener; confirming takes the code the player shows, and `auto_confirm` takes the local credential in `~/.spyder/local-auth` (🎯T286). What the listener does check is where a request comes from: Host must name this machine and a browser's Origin must be the daemon's own, so a web page (cross-site or by DNS rebinding) cannot call it (🎯T286). A future production stream is a separate design.
+The HTTP and WebSocket relay has no authentication, and neither do the ordinary `/mcp` and `/api/v1/` verbs on the same listener: any client that can reach the bind address can use them, on loopback and on a LAN bind alike. The verbs that act as the Mac's owner (run a program, read or write a named file, install an app, write into an agent's thread) ask for the local credential (`X-Spyder-Local-Auth`; see agents-guide.md). While `launch_player` holds an `adb reverse` or usbmux forward, the attached device reaches the device relay only: a separate loopback listener that serves the player's `/ws/wire` route and no REST or MCP. Pigeon players are the exception: they authenticate with their pairing record. Pairing itself is started and confirmed through verbs on this listener; confirming takes the code the player shows, and `auto_confirm` takes the local credential in `~/.spyder/local-auth` (🎯T286). What the listener does check is where a request comes from: Host must name this machine and a browser's Origin must be the daemon's own, so a web page (cross-site or by DNS rebinding) cannot call it (🎯T286). A future production stream is a separate design.
 
 ## Architecture (what plugs where)
 
@@ -140,21 +140,28 @@ relay and MCP control plane are not exposed to untrusted Wi-Fi networks.
 Lab devices reach the loopback relay over USB without changing the bind address:
 
 - **Desktop / iOS Simulator**: direct loopback `127.0.0.1:3030`.
-- **Android devices and emulators**: `launch_player` (and matrix harnesses) run
-  `adb reverse tcp:3030 tcp:3030` (`internal/mcp/stream_forward.go`) and inject
-  `STREAM_ADDR=127.0.0.1:3030`. The reverse rule is removed on `terminate_app`
-  or device `release`.
+- **Android devices and emulators**: `launch_player` runs
+  `adb reverse tcp:3034 tcp:3034` (`internal/mcp/stream_forward.go`) and injects
+  `STREAM_ADDR=127.0.0.1:3034`. 3034 is the **device relay**: a loopback
+  listener (main port + 4, `SPYDER_DEVICE_RELAY_ADDR`) that serves the player's
+  `/ws/wire` route and nothing else. The control port (3030) is never mapped
+  into a device, because every app on the device could then call REST and MCP;
+  a `tcp:3030` mapping left by an older daemon is removed at the next launch.
+  Do not `adb reverse` the control port by hand. The reverse rule is removed on
+  `terminate_app` or device `release`.
 - **USB-attached iOS devices**: `launch_player` (or `bin/ios-usbmux-relay` for
   standalone scripts) opens a usbmux TCP forward to the player's loopback
-  listener (`STREAM_ADDR=usbmux:3039`) and splices it to `127.0.0.1:3030`. The
+  listener (`STREAM_ADDR=usbmux:3039`) and splices it to the device relay,
+  `127.0.0.1:3034`. The
   usbmux forward is torn down on `terminate_app` or `release`.
 
 ### Opt-in LAN bind (`SPYDER_ADDR`)
 
 Setting `SPYDER_ADDR=:3030` (or `spyder serve --addr :3030`) is an **explicit
 owner opt-in** for wireless/LAN playtesting. Note the exposure: spyder's stream
-relay and `/api/v1/` / `/mcp` endpoints on `:3030` are unauthenticated on the
-local network, so only bind off loopback on a trusted private LAN. Nothing in
+relay and the ordinary `/api/v1/` / `/mcp` verbs on `:3030` are then open to the
+local network (only the owner-only verbs ask for the local credential), so only
+bind off loopback on a trusted private LAN. Nothing in
 the device matrix or `launch_player` requires a LAN bind.
 
 ## Pigeon path: bind once, play any server (🎯T93.2)

@@ -10,8 +10,8 @@ that is the only viable transport. This is separate from the stream relay.
 | iOS simulator | `127.0.0.1` | host loopback | simulator shares host loopback |
 | Android emulator (`emulator-*`) | `10.0.2.2` | host loopback | emulator's host-loopback alias |
 | USB Android (adb serial, not `host:port`) | `127.0.0.1` | host loopback | `adb -s SERIAL reverse tcp:PORT tcp:PORT`, reinstalled at every launch; removed when listener stops |
-| Physical iOS | LAN IPv4 | `0.0.0.0` | device connects over LAN; macOS firewall and iOS Local Network permission can block |
-| LAN-only Android (`host:port` adb serial) | LAN IPv4 | `0.0.0.0` | device connects over LAN; no USB reverse assumed |
+| Physical iOS | the Mac's address on the device's USB network link, else a LAN IPv4 | that one address | device connects over the cable's network link (or the LAN); macOS firewall and iOS Local Network permission can block |
+| LAN-only Android (`host:port` adb serial) | LAN IPv4 | that one address | device connects over LAN; no USB reverse assumed |
 | Desktop | `127.0.0.1` | host loopback | local process |
 
 The USB reverse is installed **before** launching the app; failure aborts
@@ -121,3 +121,27 @@ The macOS firewall was enabled; **this is not a passing LAN fallback**. ALF
 permission for the test binary or another device-policy investigation is
 needed before claiming the A23 can be served. Do not turn on the exception
 in production assuming that selection alone proves connectivity.
+
+## Who is on the other end
+
+A listener on loopback is reached only by a process on this Mac, a
+simulator, or a USB device through `adb reverse`. A listener for a device
+that cannot use loopback is bound to the one address the app is told to
+dial, never to every interface, so it is reachable only on that network.
+(`SPYDER_APP_CHANNEL_HOST` naming an address that is not this Mac's, a
+forwarded one, is the exception: that listener binds every interface and
+the daemon says so in its log.)
+
+Each listener also has a random **launch token**. spyder passes it to the
+app it launches as `SPYDER_APP_CHANNEL_TOKEN`, beside
+`SPYDER_APP_CHANNEL`, and the app returns it as `launch_token` in its
+hello. A hello with a wrong token is refused. A hello with no token on a
+network listener is accepted, because apps built before the token do not
+send it, and the session is listed with `"proof": "none"` and logged as a
+warning; `"proof": "launch_token"` and `"proof": "loopback"` are the
+proven ones. Once the app's engine sends the token, set
+`SPYDER_APP_CHANNEL_REQUIRE_TOKEN=1` in the daemon's environment and a
+network listener refuses any hello without it.
+
+A listener holds at most 8 connections that have not finished their
+hello; further ones are closed at once.

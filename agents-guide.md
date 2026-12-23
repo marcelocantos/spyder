@@ -44,8 +44,10 @@ brew install marcelocantos/tap/spyder
 #    svc restart spyder
 #    launchctl kickstart -k gui/$(id -u)/com.marcelocantos.spyder
 
-# 3. Register with Claude Code (user-scope; HTTP transport).
-claude mcp add --scope user --transport http spyder http://localhost:3030/mcp
+# 3. Register with Claude Code (user-scope; HTTP transport). The helper
+#    sends the owner's credential, which owner-only verbs ask for (below).
+claude mcp add-json --scope user spyder \
+  '{"type":"http","url":"http://localhost:3030/mcp","headersHelper":"spyder local-auth headers"}'
 
 # 3b. Register with Grok Build (same HTTP endpoint).
 grok mcp add --transport http spyder http://localhost:3030/mcp
@@ -90,6 +92,49 @@ For agents that configure MCP servers via a JSON file rather than
   }
 }
 ```
+
+That is enough for everything except the owner-only verbs.
+
+### Owner-only verbs and the local credential
+
+Reaching spyder's port does not make a caller the Mac's owner: an app on
+an attached phone, an emulator guest and a sandboxed app can all reach a
+loopback port. Verbs that act as the owner therefore ask for the daemon's
+local credential, a random value in `~/.spyder/local-auth` (mode 0600)
+that only a process running as the owner can read:
+
+| Needs the credential | Why |
+|---|---|
+| `verify` (every form) | runs programs on this Mac |
+| `app_exec` / `run_script` with a script **file** (`script_path="/x/y.star"`) | reads a file the caller names; a library name or `bundled:name` does not need it |
+| `screenshot`, `app_screenshot` with `path`; `pull_parity_frame` with `out` | writes a file the caller names; without the argument the daemon picks the path and no credential is needed |
+| `baseline_update`, `diff` with `screenshot_path` | reads a file the caller names (`screenshot_base64` does not need it) |
+| `install_app`, `deploy_app`; `ensure_session`, `launch_player` with `path` | puts an app on a device |
+| `order_add`, `order_remove`, `pending_add` | makes spyder install or launch by itself later |
+| any verb with `t3_thread` | writes into an agent's thread |
+
+The rule holds for REST, for MCP, and for every verb a script calls: a
+script reaches exactly the verbs its caller could call. A refused call
+returns `owner_credential_required: …` and says how to get through.
+
+- **The `spyder` CLI sends the credential by itself.** `spyder install
+  …`, `spyder verify …`, `spyder exec FILE.star` need no setup. When an
+  MCP call is refused, the same verb through the CLI works.
+- **Claude Code**: register with a header helper, as in step 3 above
+  (`"headersHelper": "spyder local-auth headers"`). No secret is stored
+  in the config.
+- **Codex**: `http_headers = { "X-Spyder-Local-Auth" = "<credential>" }`
+  under `[mcp_servers.spyder]` in `~/.codex/config.toml` (keep that file
+  mode 0600).
+- **Any other client or `curl`**: send the header
+  `X-Spyder-Local-Auth: $(cat "$(spyder local-auth path)")`. Never put
+  the credential in a file other accounts can read.
+- `spyder local-auth check` asks the daemon whether it accepts the
+  credential; `spyder local-auth` prints this setup.
+
+The daemon logs each refusal (`owner gate: refused …`). To recover a
+machine whose clients cannot send the header, start the daemon with
+`SPYDER_OWNER_GATE=off`; it warns at every start while that is set.
 
 ## Ship front door
 
@@ -2659,7 +2704,9 @@ daemon restart.
 
 Every spyder verb is also exposed over plain HTTP+JSON on the same
 listener, at `POST /api/v1/<verb>`. REST is the direct-verb transport —
-MCP is app_exec-only. The request body is the verb's arguments; the response
+MCP is app_exec-only. Owner-only verbs need the `X-Spyder-Local-Auth`
+header (see "Owner-only verbs and the local credential"); the CLI
+subcommands send it by themselves. The request body is the verb's arguments; the response
 is a JSON-encoded `mcp.CallToolResult`:
 
 ```bash

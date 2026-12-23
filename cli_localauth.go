@@ -39,6 +39,12 @@ Client setup:
   curl          curl -H "` + localauth.Header + `: $(cat "$(spyder local-auth path)")" ...
 `
 
+// ownerProbeVerb is the owner-only verb `local-auth check` calls to see
+// whether the daemon accepts the credential. It is a probe, not a front
+// end for the verb, so the command takes none of the verb's parameters
+// (and is not in cliVerbOf).
+const ownerProbeVerb = "verify"
+
 // runLocalAuth is `spyder local-auth [headers|path|check]`.
 func runLocalAuth(args []string) {
 	if len(args) != 1 {
@@ -65,7 +71,7 @@ func runLocalAuth(args []string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		// verify is an owner verb; validate_only parses and runs nothing.
-		res, err := postTool(ctx, "verify", map[string]any{
+		res, err := postTool(ctx, ownerProbeVerb, map[string]any{
 			"workflow":      "name: local-auth-check\nsteps:\n  - id: noop\n    type: shell\n    argv: [\"/usr/bin/true\"]\n",
 			"validate_only": true,
 		})
