@@ -120,6 +120,7 @@ func init() {
 		{"stream", "spyder stream stats [SERVER] [--device D] [--samples] [--json]  (stream bandwidth: Mbit/s, frame sizes; --device adds the player's view)", runStream},
 		{"pairings", "spyder pairings [--revoke PEER_ID] [--json]  (players bound over pigeon)", runPairings},
 		{"local-auth", "spyder local-auth [headers|path|check]  (the credential owner verbs ask for; how MCP and REST clients send it)", runLocalAuth},
+		{"dashboard", "spyder dashboard  (open the dashboard in the browser as this Mac's owner)", runDashboard},
 	}
 }
 

@@ -98,6 +98,7 @@
   .toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--panel2);
            border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; max-width: 360px; }
   .toast.err { border-color: var(--err); color: var(--err); }
+  .authbar { position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 50; padding: 6px 12px; background: var(--panel2); border: 1px solid var(--err); border-top: none; border-radius: 0 0 6px 6px; color: var(--err); font-size: 12px; }
   .muted { color: var(--dim); }
   label.tog { display: inline-flex; align-items: center; gap: 4px; color: var(--dim); font-size: 12px; }
   .batt-wrap { width: 100%; overflow: hidden; }
@@ -246,6 +247,7 @@
 </style>
 </head>
 <body>
+  <div id="authbar" class="authbar hidden">Owner actions here (tweaks, Verify answers and re-runs, Wi-Fi, idle halt, run details) need this Mac's owner credential. Open the dashboard with <code>spyder dashboard</code>.</div>
   <div class="sidebar">
     <div class="brand">spyder <small id="conn">connecting…</small></div>
     <div class="apps" id="apps"><div class="empty">Loading apps…</div></div>
@@ -402,6 +404,41 @@
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
+
+// The owner's credential. `spyder dashboard` opens this page with it in the
+// URL fragment (#auth=...), which the browser never sends to the server, so
+// it reaches no log. It is kept in this origin's localStorage, where only
+// the daemon's own pages can read it, and taken out of the address bar at
+// once. Owner verbs need it; without it the dashboard's reads still work.
+const AUTH_KEY = "spyder-local-auth";
+const AUTH_HEADER = "X-Spyder-Local-Auth";
+function takeAuthFromFragment() {
+  const m = /(^#|&)auth=([0-9a-f]{64})(?=&|$)/.exec(location.hash);
+  if (!m) return;
+  try { localStorage.setItem(AUTH_KEY, m[2]); } catch (e) {}
+  let rest = location.hash.replace(/(^#|&)auth=[0-9a-f]{64}/, "$1").replace(/^#&/, "#").replace(/&$/, "");
+  if (rest === "#") rest = "";
+  history.replaceState(null, "", location.pathname + location.search + rest);
+  const bar = document.getElementById("authbar");
+  if (bar) bar.classList.add("hidden");
+}
+takeAuthFromFragment();
+// Registered before the tab router's own hashchange listener, so a
+// fragment that arrives in an open page is taken before the router reads it.
+window.addEventListener("hashchange", takeAuthFromFragment);
+function ownerHeaders(h) {
+  let cred = null;
+  try { cred = localStorage.getItem(AUTH_KEY); } catch (e) {}
+  if (cred) h[AUTH_HEADER] = cred;
+  return h;
+}
+// A refusal for want of the credential shows the banner; a stored credential
+// the daemon refused is stale (the daemon made a new one) and is dropped.
+function noteOwnerRefusal(text) {
+  if (!String(text).includes("owner_credential_required")) return;
+  try { localStorage.removeItem(AUTH_KEY); } catch (e) {}
+  $("authbar").classList.remove("hidden");
+}
 let sel = null;         // selected session_id
 let curTab = "tweaks";
 let logTimer = null, logDropped = 0;
@@ -425,13 +462,17 @@ function toast(msg, isErr) {
 // block is parsed as JSON. Throws on tool/transport error.
 async function callTool(tool, args) {
   const res = await fetch("/api/v1/" + tool, {
-    method: "POST", headers: {"Content-Type": "application/json"},
+    method: "POST", headers: ownerHeaders({"Content-Type": "application/json"}),
     body: JSON.stringify(args || {}),
   });
   if (!res.ok) throw new Error(tool + ": HTTP " + res.status + " " + (await res.text()).trim());
   const body = await res.json();
   const blocks = body.content || [];
-  if (body.isError) throw new Error(tool + ": " + ((blocks[0] || {}).text || "error"));
+  if (body.isError) {
+    const text = (blocks[0] || {}).text || "error";
+    noteOwnerRefusal(text);
+    throw new Error(tool + ": " + text);
+  }
   const img = blocks.find(b => b.type === "image");
   if (img) return {image: img, text: (blocks.find(b => b.type === "text") || {}).text};
   const txt = (blocks.find(b => b.type === "text") || {}).text || "";
@@ -1327,7 +1368,8 @@ async function maybeOpenHashRun() {
   if (!id || verifyRuns.has(id) || verifyLinkedMisses.has(id)) return;
   let rep;
   try {
-    const resp = await fetch("/verify/runs/" + encodeURIComponent(id) + "/report.json");
+    const resp = await fetch("/verify/runs/" + encodeURIComponent(id) + "/report.json", {headers: ownerHeaders({})});
+    if (resp.status === 403) noteOwnerRefusal(await resp.text());
     if (!resp.ok) { verifyLinkedMisses.add(id); return; }
     rep = await resp.json();
   } catch (e) { verifyLinkedMisses.add(id); return; }
@@ -1849,7 +1891,7 @@ window.addEventListener("pagehide", () => {
   for (const st of verifyReviewSync.values()) {
     if (!st.pending) continue;
     fetch("/api/v1/verify_review", {method: "POST", keepalive: true,
-      headers: {"Content-Type": "application/json"}, body: JSON.stringify(st.pending)});
+      headers: ownerHeaders({"Content-Type": "application/json"}), body: JSON.stringify(st.pending)});
   }
 });
 function renderVerifyGate(gate, card) {
