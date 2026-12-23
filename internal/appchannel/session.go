@@ -6,11 +6,13 @@ package appchannel
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -120,6 +122,11 @@ type Session struct {
 	// lab device or loopback).
 	DialIn bool
 	Peer   string
+
+	// Proof says how a launch session's sender is known to be the launched
+	// app (ProofLoopback, ProofLaunchToken) or that it is not (ProofNone).
+	// Set during the hello, before the session is listed.
+	Proof string
 
 	// takeMu / taken: whether a lab run has already taken this session over
 	// (TakeOnce).
@@ -839,7 +846,28 @@ type StartParams struct {
 	Owner string
 	Key   AppKey // when non-zero, the listener is registered under this key
 	LAN   bool   // expose to LAN only for peers without a loopback transport
+	// Bind is the one address a LAN listener binds: the address the app is
+	// told to dial. Empty with LAN binds every interface, which only tests
+	// use; a launch always names the address (AcquireListenerOn).
+	Bind string
 }
+
+// LaunchTokenEnv carries a listener's launch token to the app spyder
+// launches, beside SPYDER_APP_CHANNEL. The app returns it in its hello
+// (Hello.LaunchToken) to prove it is the app spyder launched and not
+// another host that found the port.
+const LaunchTokenEnv = "SPYDER_APP_CHANNEL_TOKEN"
+
+// RequireLaunchTokenEnv set to 1 makes a LAN listener refuse a hello
+// without the launch token. It is off by default because apps built
+// before the token existed do not send it; a wrong token is always
+// refused.
+const RequireLaunchTokenEnv = "SPYDER_APP_CHANNEL_REQUIRE_TOKEN"
+
+// maxLaunchPending caps one listener's connections between accept and the
+// end of the hello. A launch listener expects one app; excess connections
+// are closed at once so a peer cannot hold sockets and goroutines open.
+const maxLaunchPending = 8
 
 // Listener is the sentinel returned by GetOrCreateListener; the
 // underlying TCP listener stays open until Stop is called or the
@@ -871,6 +899,13 @@ type Listener struct {
 	// listener with one joining is not idle (stopIfIdle).
 	joining int
 	lan     bool
+	// bind is the address a LAN listener is bound to ("" = every
+	// interface, tests only); token is its launch token; pendingHello
+	// bounds connections that have not finished their hello. All fixed at
+	// creation.
+	bind         string
+	token        string
+	pendingHello chan struct{}
 	// dialIn marks a socketless listener that keys sessions an app opened on
 	// its own through the dial-in port (dialin.go). Its key's device id is
 	// the authenticated peer (IsDialInDevice), never a launched device.
@@ -898,29 +933,62 @@ func (m *Manager) GetOrCreateListenerAt(key AppKey, lan bool) (*Listener, error)
 // AcquireListener reports creation atomically so a failed launch only
 // unwinds a mapping it created, never an existing app's shared channel.
 func (m *Manager) AcquireListener(key AppKey, lan bool) (*Listener, bool, error) {
+	return m.acquireListener(key, lan, "")
+}
+
+// AcquireListenerOn is AcquireListener for a launch: bind is the address
+// the app will be told to dial. A loopback address (or the emulator's host
+// alias, which arrives on loopback) gives a loopback listener. Any other
+// address gives a listener bound to that address alone, so a physical
+// device's listener is reachable on the one network chosen for it and not
+// on every network the Mac is attached to.
+func (m *Manager) AcquireListenerOn(key AppKey, bind string) (*Listener, bool, error) {
+	if ip := net.ParseIP(bind); bind == "" || bind == "10.0.2.2" || (ip != nil && ip.IsLoopback()) {
+		return m.acquireListener(key, false, "")
+	}
+	return m.acquireListener(key, true, bind)
+}
+
+func (m *Manager) acquireListener(key AppKey, lan bool, bind string) (*Listener, bool, error) {
 	if key.DeviceID == "" || key.BundleID == "" {
 		return nil, false, fmt.Errorf("appchannel: GetOrCreateListener: key.DeviceID and key.BundleID are required")
 	}
 	if IsDialInDevice(key.DeviceID) {
 		return nil, false, fmt.Errorf("appchannel: device %q names a dial-in peer; spyder cannot launch onto it", key.DeviceID)
 	}
-	m.mu.Lock()
-	if l, ok := m.keyed[key]; ok {
-		m.mu.Unlock()
+	// reuse decides what to do with the listener the key already has.
+	reuse := func(l *Listener) (*Listener, bool, error) {
 		if l.dialIn {
 			// Unreachable while dial-in device ids keep their own namespace;
 			// a launch must never join or displace an app's own connection.
 			return nil, false, fmt.Errorf("appchannel: %v is held by a dial-in session", key)
 		}
-		l.Touch()
 		if l.lan != lan {
 			return nil, false, fmt.Errorf("appchannel: listener %v already uses LAN=%t", key, l.lan)
 		}
+		l.Touch()
 		return l, false, nil
 	}
-	m.mu.Unlock()
+	m.mu.Lock()
+	if l, ok := m.keyed[key]; ok {
+		m.mu.Unlock()
+		// The Mac's address on the device's network changed (a replugged
+		// cable, another Wi-Fi) and the old one is gone: the listener bound
+		// to it can never be reached again. Replace it. While the old
+		// address is still up the listener stays, and the caller injects
+		// its address (BindHost).
+		if lan && l.lan && !l.dialIn && bind != "" && l.bind != "" && l.bind != bind && !LocalAddress(l.bind) {
+			slog.Info("appchannel: listener's address is gone; replacing it",
+				"listener_id", l.ID, "old", l.bind, "new", bind)
+			l.Stop()
+		} else {
+			return reuse(l)
+		}
+	} else {
+		m.mu.Unlock()
+	}
 
-	l, err := m.startListener(StartParams{Key: key, LAN: lan})
+	l, err := m.startListener(StartParams{Key: key, LAN: lan, Bind: bind})
 	if err != nil {
 		return nil, false, err
 	}
@@ -930,20 +998,39 @@ func (m *Manager) AcquireListener(key AppKey, lan bool) (*Listener, bool, error)
 		m.mu.Unlock()
 		// We lost the race; tear down the duplicate.
 		l.Stop()
-		if existing.dialIn {
-			return nil, false, fmt.Errorf("appchannel: %v is held by a dial-in session", key)
-		}
-		existing.Touch()
-		if existing.lan != lan {
-			return nil, false, fmt.Errorf("appchannel: listener %v already uses LAN=%t", key, existing.lan)
-		}
-		return existing, false, nil
+		return reuse(existing)
 	}
 	m.keyed[key] = l
 	m.mu.Unlock()
 	l.Touch()
 	return l, true, nil
 }
+
+// LocalAddress reports whether host is an address of one of this
+// machine's interfaces now.
+func LocalAddress(host string) bool {
+	want := net.ParseIP(host)
+	if want == nil {
+		return false
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return true // cannot tell: keep what works
+	}
+	for _, a := range addrs {
+		if ipn, ok := a.(*net.IPNet); ok && ipn.IP.Equal(want) {
+			return true
+		}
+	}
+	return false
+}
+
+// BindHost is the address a LAN listener is bound to, "" for a loopback
+// listener (and for a test listener bound to every interface).
+func (l *Listener) BindHost() string { return l.bind }
+
+// LaunchToken is the value the launched app returns in its hello.
+func (l *Listener) LaunchToken() string { return l.token }
 
 // LookupKeyed returns the keyed listener for `key` if one exists.
 func (m *Manager) LookupKeyed(key AppKey) (*Listener, bool) {
@@ -977,10 +1064,22 @@ func (m *Manager) startListener(p StartParams) (*Listener, error) {
 	host := "127.0.0.1:0"
 	if p.LAN {
 		host = "0.0.0.0:0"
+		if p.Bind != "" {
+			ip := net.ParseIP(p.Bind)
+			if ip == nil || ip.To4() == nil || ip.IsUnspecified() {
+				return nil, fmt.Errorf("appchannel: listen: %q is not one IPv4 address to bind", p.Bind)
+			}
+			host = net.JoinHostPort(ip.To4().String(), "0")
+		}
 	}
 	ln, err := net.Listen("tcp4", host)
 	if err != nil {
-		return nil, fmt.Errorf("appchannel: listen: %w", err)
+		return nil, fmt.Errorf("appchannel: listen on %s: %w", host, err)
+	}
+	token, err := newLaunchToken()
+	if err != nil {
+		_ = ln.Close()
+		return nil, err
 	}
 	id, err := newID()
 	if err != nil {
@@ -989,20 +1088,23 @@ func (m *Manager) startListener(p StartParams) (*Listener, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &Listener{
-		ID:          id,
-		Port:        ln.Addr().(*net.TCPAddr).Port,
-		Owner:       p.Owner,
-		Key:         p.Key,
-		mgr:         m,
-		listener:    ln,
-		cancel:      cancel,
-		done:        make(chan struct{}),
-		lastTouched: time.Now(),
-		lan:         p.LAN,
+		ID:           id,
+		Port:         ln.Addr().(*net.TCPAddr).Port,
+		Owner:        p.Owner,
+		Key:          p.Key,
+		mgr:          m,
+		listener:     ln,
+		cancel:       cancel,
+		done:         make(chan struct{}),
+		lastTouched:  time.Now(),
+		lan:          p.LAN,
+		bind:         p.Bind,
+		token:        token,
+		pendingHello: make(chan struct{}, maxLaunchPending),
 	}
 	go l.acceptLoop(ctx)
 	slog.Info("appchannel: listener started",
-		"listener_id", id, "port", l.Port, "owner", p.Owner,
+		"listener_id", id, "addr", ln.Addr().String(), "owner", p.Owner,
 		"device_id", p.Key.DeviceID, "bundle_id", p.Key.BundleID)
 	return l, nil
 }
@@ -1161,11 +1263,26 @@ func (l *Listener) acceptLoop(ctx context.Context) {
 		l.lastAttempt = time.Now()
 		l.lastRemote = conn.RemoteAddr().String()
 		l.mu.Unlock()
+		// Bound the connections that have not said hello yet.
+		select {
+		case l.pendingHello <- struct{}{}:
+		default:
+			l.mu.Lock()
+			l.handshakeFailures++
+			l.mu.Unlock()
+			slog.Warn("appchannel: too many connections waiting to say hello; closing one",
+				"listener_id", l.ID, "remote", conn.RemoteAddr().String(), "limit", maxLaunchPending)
+			_ = conn.Close()
+			continue
+		}
 		go l.handleConn(ctx, conn)
 	}
 }
 
 func (l *Listener) handleConn(ctx context.Context, conn net.Conn) {
+	// The slot is held until the hello is over, whichever way it ends.
+	releaseHello := sync.OnceFunc(func() { <-l.pendingHello })
+	defer releaseHello()
 	id, err := newID()
 	if err != nil {
 		_ = conn.Close()
@@ -1196,7 +1313,7 @@ func (l *Listener) handleConn(ctx context.Context, conn net.Conn) {
 		s.commentary = l.mgr.commentary
 	}
 
-	if err := s.handshake(); err != nil {
+	if err := s.handshakeChecked(l.checkLaunchToken(s)); err != nil {
 		l.mu.Lock()
 		l.handshakeFailures++
 		l.mu.Unlock()
@@ -1205,8 +1322,57 @@ func (l *Listener) handleConn(ctx context.Context, conn net.Conn) {
 		_ = conn.Close()
 		return
 	}
+	releaseHello()
 
 	l.serve(sCtx, s)
+}
+
+// Proofs a launch session can carry of who is on the other end.
+const (
+	// ProofLoopback: the listener is on loopback, reachable by a process on
+	// this Mac, a simulator, or a USB device through adb reverse.
+	ProofLoopback = "loopback"
+	// ProofLaunchToken: the hello carried this listener's launch token,
+	// which only the app spyder launched was given.
+	ProofLaunchToken = "launch_token"
+	// ProofNone: a LAN listener took a hello without the token. Any host
+	// that can reach the address could be the one answering.
+	ProofNone = "none"
+)
+
+// checkLaunchToken is the hello gate for a launch listener. A token that
+// is present must be this listener's. A LAN listener's hello without one
+// is refused when RequireLaunchTokenEnv is set, and otherwise accepted and
+// marked unproven (apps built before the token do not send it).
+func (l *Listener) checkLaunchToken(s *Session) func(*Hello) error {
+	return func(h *Hello) error {
+		switch {
+		case h.LaunchToken != "":
+			if subtle.ConstantTimeCompare([]byte(h.LaunchToken), []byte(l.token)) != 1 {
+				return errors.New("launch_token does not match this launch")
+			}
+			s.Proof = ProofLaunchToken
+		case !l.lan:
+			s.Proof = ProofLoopback
+		case os.Getenv(RequireLaunchTokenEnv) == "1":
+			return fmt.Errorf("this listener needs the launch token (%s) in the hello's launch_token", LaunchTokenEnv)
+		default:
+			s.Proof = ProofNone
+			slog.Warn("appchannel: an app joined a network listener without the launch token; any host that reaches the address could be answering. Update the app's engine to send launch_token, then set "+RequireLaunchTokenEnv+"=1",
+				"listener_id", l.ID, "bind", l.listener.Addr().String(), "remote", s.conn.RemoteAddr().String(),
+				"device_id", l.Key.DeviceID, "bundle_id", l.Key.BundleID)
+		}
+		return nil
+	}
+}
+
+// newLaunchToken is 16 random bytes as hex.
+func newLaunchToken() (string, error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("appchannel: launch token: %w", err)
+	}
+	return hex.EncodeToString(buf), nil
 }
 
 // noteEndedLocked records that session id (accepted under key) has

@@ -921,9 +921,24 @@ func (h *Handler) prepareAppChannel(ctx context.Context, env map[string]string, 
 	if err != nil {
 		return nil, fmt.Errorf("appchannel: %w", err)
 	}
-	l, created, err := h.appChannel.AcquireListener(appchannel.AppKey{DeviceID: deviceID, BundleID: bundleID}, host != "127.0.0.1" && host != "10.0.2.2")
+	// A device that cannot reach loopback gets a listener bound to the one
+	// address chosen for it, never to every interface.
+	key := appchannel.AppKey{DeviceID: deviceID, BundleID: bundleID}
+	l, created, err := h.appChannel.AcquireListenerOn(key, host)
+	if override := strings.TrimSpace(os.Getenv("SPYDER_APP_CHANNEL_HOST")); override == host && host != "127.0.0.1" && !appchannel.LocalAddress(host) {
+		// The owner named an address that is not this Mac's (a forwarded or
+		// translated one). Nothing but every-interface can serve it.
+		slog.Warn("appchannel: SPYDER_APP_CHANNEL_HOST is not an address of this Mac; the listener binds every interface",
+			"host", host, "device", deviceID, "bundle_id", bundleID)
+		l, created, err = h.appChannel.AcquireListener(key, true)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("appchannel: %w", err)
+	}
+	// A listener kept from an earlier launch answers on the address it was
+	// bound to.
+	if bound := l.BindHost(); bound != "" {
+		host = bound
 	}
 	if rollback != nil && created && device.Unattended(ctx) {
 		*rollback = func(bool) { l.Stop() }
@@ -981,6 +996,8 @@ func (h *Handler) prepareAppChannel(ctx context.Context, env map[string]string, 
 		env = map[string]string{}
 	}
 	env["SPYDER_APP_CHANNEL"] = fmt.Sprintf("%s:%d", host, l.Port)
+	// The app returns this in its hello to prove it is the one launched.
+	env[appchannel.LaunchTokenEnv] = l.LaunchToken()
 	l.RecordInjectedAddress(env["SPYDER_APP_CHANNEL"])
 	return env, nil
 }

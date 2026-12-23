@@ -50,7 +50,8 @@ func pickAppChannelHost(platform, deviceID string) (string, error) {
 		// 🎯T176: prefer the cable. The phone reaches the Mac's USB NCM
 		// link-local address whenever it is attached, whereas the Wi-Fi
 		// path silently fails under client isolation, a different SSID or
-		// a VPN. The LAN listener binds the wildcard, so it accepts here.
+		// a VPN. The listener binds this address alone (AcquireListenerOn), so
+		// only the cabled device reaches it.
 		if host, err := iosUSBNetworkHost(deviceID); err == nil && host != "" {
 			return host, nil
 		}

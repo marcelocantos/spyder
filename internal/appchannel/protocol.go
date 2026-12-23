@@ -334,6 +334,10 @@ type Hello struct {
 	// VersionCode is the installed build's Android versionCode, which a dev
 	// build that updates itself reports so its build is visible (🎯T345).
 	VersionCode int64 `msgpack:"version_code,omitempty"`
+	// LaunchToken is the value spyder passed the app at launch in
+	// SPYDER_APP_CHANNEL_TOKEN (LaunchTokenEnv). It proves the sender is
+	// the app spyder launched; a listener on a network refuses a wrong one.
+	LaunchToken string `msgpack:"launch_token,omitempty"`
 }
 
 // HelloAck is spyder's response.

@@ -22,8 +22,8 @@ import (
 // depends on the phone and Mac sharing a LAN that permits peer traffic
 // (client isolation, a different SSID, or a VPN silently drops the SYNs).
 // iOS 17+ devices always expose a link-local NCM interface over the cable,
-// and spyder's LAN listener binds the wildcard address, so the cable path
-// is the one that works whenever the device is attached at all.
+// and spyder binds the app's listener to that address alone, so the cable
+// path works whenever the device is attached and nothing else reaches it.
 func IOSUSBNetworkHost(udid string) (string, error) {
 	if runtime.GOOS != "darwin" {
 		return "", fmt.Errorf("usb network lookup: unsupported on %s", runtime.GOOS)

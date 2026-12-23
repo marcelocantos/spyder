@@ -129,6 +129,11 @@ type sessionInfo struct {
 	// authenticated sender.
 	Transport string `json:"transport"`
 	Peer      string `json:"peer,omitempty"`
+	// Proof says how a launch session's sender is known to be the launched
+	// app: "loopback", "launch_token", or "none" (a network listener took
+	// a hello without the launch token; any host on that network could be
+	// answering).
+	Proof string `json:"proof,omitempty"`
 	// VersionCode is the running build's Android versionCode when the app
 	// reports it (dev builds that update themselves, 🎯T345).
 	VersionCode int64 `json:"version_code,omitempty"`
@@ -161,6 +166,7 @@ func sessionInfoFrom(s *appchannel.Session) sessionInfo {
 		Owner:     s.Owner,
 		StartedAt: s.StartedAt.Format(time.RFC3339),
 		Transport: "launch",
+		Proof:     s.Proof,
 	}
 	if s.DialIn {
 		info.Transport, info.Peer = "dial-in", s.Peer
