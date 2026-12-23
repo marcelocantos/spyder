@@ -280,7 +280,7 @@ exact-package crash evidence; it does not keep its own logcat grammar.
 | `spyder <verb> [--param VALUE]... [--args JSON\|-]` | Runs any daemon verb with schema-typed flags. | Beta (🎯T198) |
 | `spyder exec (FILE\|-\|--script TEXT) [--params K=V]... [--max-duration-ms N]` | Runs an app_exec script. | Beta (🎯T198) |
 | `spyder help-agent` / `--help-agent` / `-help-agent` | Usage + embedded agents-guide.md. | Stable |
-| `spyder doctor [--fix] [--install-sudoers]` | Cross-check iOS device-stack diagnosis. `--fix` restarts usbmuxd via `spyder-killusbmuxd`. Can run without the daemon. | Stable (🎯T90 / 🎯T99) |
+| `spyder doctor [--fix] [--install-sudoers]` | Cross-check iOS device-stack diagnosis. `--fix` restarts usbmuxd with `sudo /usr/bin/killall usbmuxd`. Can run without the daemon. | Stable (🎯T90 / 🎯T99) |
 | `spyder status [--json]` | HTTP client of a running daemon; prints the live health model. Does not start the daemon. | Stable (🎯T90) |
 | `spyder devices [--platform ios\|android\|all] [--json]` | REST proxy to `devices` tool. | Stable |
 | `spyder resolve (<name>\|--on PREDICATE) [--json]` | REST proxy to `resolve` tool. Positional `<name>` is treated as an alias / raw UUID. `--on PREDICATE` (or a positional that contains `=`) is parsed as a selector predicate, resolved against live devices via the daemon, and the matched inventory entry is returned. Inputs that are neither a known alias (per local inventory) nor a parseable predicate exit 15 (`ExitSelectorNotSupported`) — distinct from exit 1 for alias-known-but-resolution-failed. The CLI does the alias/predicate triage locally before round-tripping to the daemon, so unknown strings no longer get the synthetic Android-serial classification the underlying MCP `resolve` tool falls back to for legacy callers. | Stable (🎯T38.3) |
@@ -789,7 +789,7 @@ above. The env var names, the `retry` parameter and the snapshot fields are
 | `GET /api/v1/health` | Same model over REST (JSON). | **Stable** |
 | `health()` app_exec builtin | Same model as a Starlark dict. | **Stable** |
 | `spyder doctor` / `spyder doctor --fix` | Cross-check diagnosis; findings should align with the health model for wedge state. | **Stable** |
-| `spyder doctor --install-sudoers` | Installs sudoers for `spyder-killusbmuxd` (usbmuxd wedge recovery). Documented agent path. | **Stable** |
+| `spyder doctor --install-sudoers` | Installs sudoers for exactly `/usr/bin/killall usbmuxd` (usbmuxd wedge recovery). Documented agent path. | **Stable** |
 | SIGQUIT → `~/.spyder/goroutine-*.txt` | Full goroutine dump without process exit (🎯T99.5). | **Stable** |
 | Tool-class dispatch deadlines | Fast read ≤15s, device op ≤60s, install ≤5m (tunable); structured timeout + session invalidate (🎯T99.1). | **Stable** |
 | Cancelled session setup | Caller cancellation stops Spyder-owned `ensure_session` handshake/health/readiness/PID waits and releases the device lifecycle gate. Underlying adapter RPC cancellation remains separate (🎯T160.2). | **Stable** (🎯T160.3; desktop REST live gate) |

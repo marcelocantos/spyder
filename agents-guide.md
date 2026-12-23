@@ -2989,24 +2989,21 @@ Recovery is `killall usbmuxd` — launchd respawns it within ~1 s and the device
 
 ```bash
 spyder doctor          # diagnose only; exits 2 if wedged
-spyder doctor --fix    # diagnose; if wedged, run the bundled killusbmuxd helper via sudo
+spyder doctor --fix    # diagnose; if wedged, restart usbmuxd (sudo /usr/bin/killall usbmuxd)
 spyder doctor --json   # machine-readable report
 ```
 
-`--fix` shells out to the bundled `spyder-killusbmuxd` binary (installed alongside `spyder`). The helper does literally one thing — `killall usbmuxd` — and exits. It's separated from `spyder` itself so the operator can grant it `NOPASSWD` sudo without giving the main binary any privilege.
+`--fix` runs `sudo /usr/bin/killall usbmuxd`, and so does the daemon's own recovery (`sudo -n`, once per wedge).
 
-For auth-free recovery, add a sudoers entry (one-time setup):
+For auth-free recovery, install the sudoers entry (one-time setup, one sudo prompt):
 
 ```bash
-# Pick the install path for your environment:
-#   Homebrew:   /opt/homebrew/bin/spyder-killusbmuxd
-#   Source dev: /path/to/spyder/bin/spyder-killusbmuxd
-HELPER=/opt/homebrew/bin/spyder-killusbmuxd
-echo "$USER ALL=(root) NOPASSWD: $HELPER" | sudo tee /etc/sudoers.d/spyder-killusbmuxd
-sudo chmod 0440 /etc/sudoers.d/spyder-killusbmuxd
+spyder doctor --install-sudoers
 ```
 
-After that, `spyder doctor --fix` runs without any password prompt. With PAM touchid configured for sudo, you don't even need the sudoers entry — touchid handles the auth interactively.
+It grants your account passwordless sudo for exactly `/usr/bin/killall usbmuxd`, validated with `visudo` before it goes live. Never point a `NOPASSWD` entry at a program under a directory your account can write to (Homebrew's tree, a source checkout): whoever can replace that file becomes root. An entry written by an older spyder named the bundled `spyder-killusbmuxd` helper in exactly that way; running `--install-sudoers` again replaces it.
+
+With PAM touchid configured for sudo, `spyder doctor --fix` needs no sudoers entry — touchid handles the auth interactively. The daemon's unattended recovery does need it.
 
 **When `--fix` doesn't recover everything**: occasionally a device-side state (lockdown / RemotePairing) also gets stuck and the device stays missing from usbmux even after the restart. Unplug+replug the device and re-pair if the dialog appears.
 

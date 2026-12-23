@@ -10,7 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/adbserver"
@@ -25,8 +27,8 @@ import (
 // ~1s) which requires root.
 //
 // Without --fix, doctor only diagnoses and prints any recommended
-// action. With --fix, it shells out to spyder-killusbmuxd via sudo;
-// the sudoers entry the user installs makes that auth-free.
+// action. With --fix, it runs `sudo /usr/bin/killall usbmuxd`; the
+// sudoers entry the user installs makes that auth-free.
 //
 // Exit codes:
 //   - 0: healthy (or --fix succeeded and post-fix probe is healthy)
@@ -56,14 +58,18 @@ func runDoctor(args []string) {
 Probes the local iOS device stack and reports inconsistencies between
 xcrun devicectl's view and go-ios's usbmux view.
 
-  --fix              If wedged, run the bundled spyder-killusbmuxd
-                     helper via sudo to restart usbmuxd.
+  --fix              If wedged, restart usbmuxd with
+                     sudo /usr/bin/killall usbmuxd.
   --json             Emit a machine-readable report.
   --install-sudoers  One-time setup: install a sudoers.d entry that
-                     grants NOPASSWD sudo for the bundled
-                     spyder-killusbmuxd helper, so --fix runs without
-                     a password prompt. Requires one sudo invocation
-                     to write to /etc/sudoers.d/.
+                     grants NOPASSWD sudo for exactly
+                     /usr/bin/killall usbmuxd, so --fix and the
+                     daemon's own recovery run without a password
+                     prompt. Requires one sudo invocation to write to
+                     /etc/sudoers.d/. Run it again after upgrading from
+                     a spyder that granted the spyder-killusbmuxd
+                     helper: that grant let any process running as you
+                     become root.
 `)
 			return
 		default:
@@ -99,22 +105,19 @@ xcrun devicectl's view and go-ios's usbmux view.
 	}
 	if !fix {
 		fmt.Println()
-		fmt.Println("Re-run with --fix to invoke the bundled spyder-killusbmuxd helper.")
+		fmt.Println("Re-run with --fix to restart usbmuxd (sudo killall usbmuxd).")
 		os.Exit(2)
 	}
 
-	helper, err := findKillHelper()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "doctor: %v\n", err)
-		os.Exit(3)
-	}
-	fmt.Printf("\ndoctor: invoking `sudo %s` to restart usbmuxd…\n", helper)
-	cmd := exec.Command("sudo", helper)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	fmt.Printf("\ndoctor: invoking `sudo %s` to restart usbmuxd…\n", strings.Join(usbmuxdKill, " "))
+	cmd := exec.Command("sudo", usbmuxdKill...)
 	cmd.Stdin = os.Stdin
-	if err := cmd.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "doctor: helper failed: %v\n", err)
+	out, err := cmd.CombinedOutput()
+	os.Stdout.Write(out)
+	// killall exits 1 when usbmuxd is not running; launchd starts it on
+	// the next access, which is the outcome wanted.
+	if err != nil && !wedge.NothingToKill(out) {
+		fmt.Fprintf(os.Stderr, "doctor: restarting usbmuxd failed: %v\n", err)
 		os.Exit(2)
 	}
 
@@ -349,51 +352,70 @@ func joinOrNone(s []string) string {
 	return strings.Join(s, ", ")
 }
 
-// findKillHelper resolves the spyder-killusbmuxd binary path.
-// Order: alongside the spyder binary (typical Homebrew layout) →
-// $PATH lookup → return error.
-func findKillHelper() (string, error) {
-	const name = "spyder-killusbmuxd"
-	if exe, err := os.Executable(); err == nil {
-		candidate := filepath.Join(filepath.Dir(exe), name)
-		if _, err := os.Stat(candidate); err == nil {
-			return candidate, nil
+// usbmuxdKill is the one command spyder runs as root: restart usbmuxd by
+// killing it (launchd respawns it). It is a system program in a
+// root-owned directory, named in full with its argument, so the sudoers
+// grant covers exactly this and nothing an unprivileged process can
+// replace. An older spyder's grant named the bundled spyder-killusbmuxd
+// helper, which lives in Homebrew's tree and is writable by the user:
+// any process running as the user could overwrite it and run as root.
+var usbmuxdKill = wedge.RecoveryCommand
+
+// rootOnly checks that path, followed through every symlink, is a file
+// only root can replace: it and every directory above it are owned by
+// root and not writable by group or others. A passwordless sudo grant
+// for anything else is a grant of root to whoever can write it.
+func rootOnly(path string) error {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if real, err = filepath.Abs(real); err != nil {
+		return err
+	}
+	for p := real; ; p = filepath.Dir(p) {
+		fi, err := os.Stat(p)
+		if err != nil {
+			return err
+		}
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		if !ok {
+			return fmt.Errorf("%s: cannot read its owner", p)
+		}
+		if st.Uid != 0 {
+			return fmt.Errorf("%s (from %s) is owned by uid %d, not root", p, path, st.Uid)
+		}
+		// The sticky bit keeps others from replacing entries they do not
+		// own (/private/tmp); without it, group or other write is a way in.
+		if fi.Mode().Perm()&0o022 != 0 && fi.Mode()&os.ModeSticky == 0 {
+			return fmt.Errorf("%s (from %s) is writable by group or others (%v)", p, path, fi.Mode().Perm())
+		}
+		if p == filepath.Dir(p) {
+			return nil
 		}
 	}
-	if p, err := exec.LookPath(name); err == nil {
-		return p, nil
-	}
-	return "", fmt.Errorf("%s not found alongside spyder or in $PATH; install the spyder package or build bin/%s in the source tree", name, name)
 }
 
+// sudoersUser is a login name that is safe to write into a sudoers file.
+var sudoersUser = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*$`)
+
 // installSudoers writes a sudoers.d entry granting the current user
-// NOPASSWD sudo for the bundled spyder-killusbmuxd helper. One sudo
-// prompt at install time, none thereafter. Uses `visudo -c -f` to
-// validate before installing (per sudoers best practice) and
-// `install -m 0440 -o root -g wheel` for the atomic privileged copy.
+// NOPASSWD sudo for usbmuxdKill. One sudo prompt at install time, none
+// thereafter. The content is validated with `visudo -c -f` before and
+// after it is copied, and moved into place in one step, so a rejected
+// file never becomes live.
 func installSudoers() {
-	helper, err := findKillHelper()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "doctor: %v\n", err)
+	if err := rootOnly(usbmuxdKill[0]); err != nil {
+		fmt.Fprintf(os.Stderr, "doctor: refusing to grant passwordless sudo: %v\n", err)
 		os.Exit(3)
 	}
-	// Resolve symlinks so the sudoers entry refers to the real path —
-	// sudoers matches on the literal path, and a symlinked location
-	// (e.g. /opt/homebrew/bin/spyder-killusbmuxd → ../Cellar/...) might
-	// not match unless we name what the user actually invokes.
-	// Pick whichever resolves first.
-	resolved := helper
-	if abs, err := filepath.Abs(helper); err == nil {
-		resolved = abs
-	}
-
 	user := os.Getenv("USER")
-	if user == "" {
-		fmt.Fprintln(os.Stderr, "doctor: $USER is empty; can't compose the sudoers entry")
+	if !sudoersUser.MatchString(user) {
+		fmt.Fprintf(os.Stderr, "doctor: $USER is %q; can't compose the sudoers entry\n", user)
 		os.Exit(3)
 	}
 
-	content := sudoersContent(user, resolved)
+	content := sudoersContent(user)
 
 	tmp, err := os.CreateTemp("", "spyder-sudoers.*.tmp")
 	if err != nil {
@@ -420,9 +442,14 @@ func installSudoers() {
 	}
 
 	const dest = "/etc/sudoers.d/spyder-killusbmuxd"
+	// sudo ignores sudoers.d files with a dot in the name, so the staged
+	// copy is inert until the rename.
+	const staged = dest + ".new"
 	fmt.Printf("doctor: installing sudoers entry at %s (one sudo prompt incoming)…\n", dest)
-	fmt.Printf("        entry: %s ALL=(root) NOPASSWD: %s\n", user, resolved)
-	cmd := exec.Command("sudo", "install", "-m", "0440", "-o", "root", "-g", "wheel", tmpPath, dest)
+	fmt.Printf("        entry: %s ALL=(root) NOPASSWD: %s\n", user, strings.Join(usbmuxdKill, " "))
+	script := fmt.Sprintf("install -m 0440 -o root -g wheel %q %q && visudo -c -f %q >/dev/null && mv -f %q %q",
+		tmpPath, staged, staged, staged, dest)
+	cmd := exec.Command("sudo", "/bin/sh", "-c", script)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.Stdin = os.Stdin
@@ -432,31 +459,36 @@ func installSudoers() {
 	}
 	fmt.Println()
 	fmt.Println("doctor: installed. From now on, `spyder doctor --fix` runs without a password prompt.")
+	fmt.Println("        An entry from an older spyder (for the spyder-killusbmuxd helper) was replaced by this one.")
 }
 
 // sudoersContent builds the body of /etc/sudoers.d/spyder-killusbmuxd
-// for the given user and absolute helper path. Two directives:
+// for the given user. Three lines:
 //
-//  1. `Defaults!<path> !authenticate` — bypass PAM auth (incl. TouchID)
-//     for invocations of this specific command. Without this, sudo's
-//     `-n` flag fails in non-tty contexts (e.g. the spyder daemon
-//     under launchd) because pam_tid.so wants user interaction even
-//     when NOPASSWD is set. With it, sudo skips PAM entirely for
-//     this command and NOPASSWD does the rest.
-//  2. `<user> ALL=(root) NOPASSWD: <path>` — the actual permission
-//     grant. The path must match the daemon's literal invocation.
+//  1. `Cmnd_Alias` — the exact command with its argument. Everything
+//     below refers to the alias, so neither line can widen to another
+//     killall.
+//  2. `Defaults!<alias> !authenticate` — bypass PAM auth (incl. TouchID)
+//     for this command. Without this, sudo's `-n` flag fails in non-tty
+//     contexts (e.g. the spyder daemon under launchd) because pam_tid.so
+//     wants user interaction even when NOPASSWD is set.
+//  3. `<user> ALL=(root) NOPASSWD: <alias>` — the permission grant.
 //
 // Pure function — separated from installSudoers so the format is
 // testable without touching /etc/.
-func sudoersContent(user, resolved string) string {
+func sudoersContent(user string) string {
 	return fmt.Sprintf(`# Generated by `+"`"+`spyder doctor --install-sudoers`+"`"+` (🎯T66).
-# Grants %s NOPASSWD sudo for the spyder usbmuxd-restart helper.
-# The Defaults!…!authenticate line bypasses PAM (incl. TouchID) so the
-# spyder daemon's `+"`"+`sudo -n`+"`"+` from a non-tty context succeeds — the
-# auto-recovery path in `+"`"+`wedge.RunMonitor`+"`"+` depends on this.
-Defaults!%s !authenticate
-%s ALL=(root) NOPASSWD: %s
-`, user, resolved, user, resolved)
+# Grants %s passwordless sudo for exactly one command: restarting usbmuxd.
+# The command is a system program only root can replace. Do not name a
+# program under a directory your account can write to here: whoever can
+# replace it becomes root.
+# The Defaults line bypasses PAM (incl. TouchID) so the spyder daemon's
+# `+"`"+`sudo -n`+"`"+` from a non-tty context succeeds — the auto-recovery path in
+# `+"`"+`wedge.RunMonitor`+"`"+` depends on this.
+Cmnd_Alias SPYDER_KILLUSBMUXD = %s
+Defaults!SPYDER_KILLUSBMUXD !authenticate
+%s ALL=(root) NOPASSWD: SPYDER_KILLUSBMUXD
+`, user, strings.Join(usbmuxdKill, " "), user)
 }
 
 // resolveBundledIOSBinary mirrors daemon.resolveIOSTunnelBinary's

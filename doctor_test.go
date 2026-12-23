@@ -107,14 +107,63 @@ func TestIOSBinaryAlongside_Missing(t *testing.T) {
 // the NOPASSWD grant. Without either, `sudo -n` from the wedge
 // monitor fails.
 func TestSudoersContent_HasBypassAndNopasswd(t *testing.T) {
-	got := sudoersContent("marcelo", "/opt/homebrew/bin/spyder-killusbmuxd")
+	got := sudoersContent("marcelo")
 	for _, want := range []string{
-		"Defaults!/opt/homebrew/bin/spyder-killusbmuxd !authenticate",
-		"marcelo ALL=(root) NOPASSWD: /opt/homebrew/bin/spyder-killusbmuxd",
+		"Cmnd_Alias SPYDER_KILLUSBMUXD = /usr/bin/killall usbmuxd",
+		"Defaults!SPYDER_KILLUSBMUXD !authenticate",
+		"marcelo ALL=(root) NOPASSWD: SPYDER_KILLUSBMUXD",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("sudoers content missing required line %q\n--- generated ---\n%s", want, got)
 		}
+	}
+	// The grant names no program the user can replace: nothing under
+	// Homebrew, the home directory or the spyder tree, and no bare killall
+	// (which would cover every process).
+	for _, line := range strings.Split(got, "\n") {
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		for _, bad := range []string{"homebrew", "spyder-killusbmuxd", "/Users/", "killall\n", "NOPASSWD: /"} {
+			if strings.Contains(strings.ToLower(line)+"\n", strings.ToLower(bad)) {
+				t.Errorf("sudoers line %q contains %q", line, bad)
+			}
+		}
+	}
+}
+
+// The command spyder is granted root for can only be replaced by root,
+// and the check that says so refuses anything a user could swap: a file
+// they own, a file in a directory they own, and a symlink to either
+// (Homebrew's bin/ links into the Cellar, which the user owns).
+func TestRootOnly(t *testing.T) {
+	if err := rootOnly(usbmuxdKill[0]); err != nil {
+		t.Fatalf("%s must be replaceable by root only: %v", usbmuxdKill[0], err)
+	}
+	dir := t.TempDir()
+	mine := filepath.Join(dir, "helper")
+	if err := os.WriteFile(mine, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := rootOnly(mine); err == nil {
+		t.Error("rootOnly accepted a file the user owns")
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(usbmuxdKill[0], link); err != nil {
+		t.Fatal(err)
+	}
+	if err := rootOnly(link); err != nil {
+		t.Errorf("rootOnly must judge the symlink's target, which is root's: %v", err)
+	}
+	toMine := filepath.Join(dir, "to-mine")
+	if err := os.Symlink(mine, toMine); err != nil {
+		t.Fatal(err)
+	}
+	if err := rootOnly(toMine); err == nil {
+		t.Error("rootOnly accepted a symlink to a file the user owns")
+	}
+	if err := rootOnly(filepath.Join(dir, "missing")); err == nil {
+		t.Error("rootOnly accepted a missing file")
 	}
 }
 
@@ -126,7 +175,7 @@ func TestSudoersContent_VisudoAccepts(t *testing.T) {
 	if _, err := exec.LookPath("visudo"); err != nil {
 		t.Skip("visudo not available; skipping syntax check")
 	}
-	content := sudoersContent("marcelo", "/opt/homebrew/bin/spyder-killusbmuxd")
+	content := sudoersContent("marcelo")
 	tmp, err := os.CreateTemp("", "sudoers-test-*.tmp")
 	if err != nil {
 		t.Fatalf("tempfile: %v", err)

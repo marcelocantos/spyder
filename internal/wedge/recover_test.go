@@ -18,7 +18,7 @@ func TestAttemptRecovery_UsesControlledExecutor(t *testing.T) {
 		cause := errors.New("fixture recovery denied")
 		err := attemptRecovery(ctx, func(actual context.Context, name string, args ...string) ([]byte, error) {
 			calls++
-			if actual != ctx || name != "sudo" || !reflect.DeepEqual(args, []string{"-n", recoveryHelperPath}) {
+			if actual != ctx || name != "sudo" || !reflect.DeepEqual(args, []string{"-n", "/usr/bin/killall", "usbmuxd"}) {
 				t.Fatalf("wrong recovery command %q %q", name, args)
 			}
 			if failure {

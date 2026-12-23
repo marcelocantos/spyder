@@ -6,19 +6,18 @@
 // recovering from the "device list desync" wedge that spyder's heavy
 // device-RPC workload reliably triggers (🎯T66).
 //
-// This binary exists separately from `spyder` so the operator can
-// grant it NOPASSWD sudo via a sudoers.d entry without giving spyder
-// itself any privilege:
+// spyder itself no longer uses this binary. `spyder doctor --fix` and the
+// daemon run `sudo /usr/bin/killall usbmuxd` directly, and `spyder doctor
+// --install-sudoers` grants exactly that command.
 //
-//	# /etc/sudoers.d/spyder
-//	%admin ALL=(root) NOPASSWD: /opt/homebrew/bin/spyder-killusbmuxd
+// Do NOT name this binary in a NOPASSWD sudoers entry. It is installed in
+// Homebrew's tree (or a source checkout), which your account can write
+// to, so any process running as you could replace it and run as root
+// with no prompt. An older spyder recommended such an entry; run `spyder
+// doctor --install-sudoers` to replace it.
 //
-// With that entry in place, `sudo /opt/homebrew/bin/spyder-killusbmuxd`
-// runs without prompting. spyder's `doctor --fix` (or any operator
-// invocation) just shells out to it.
-//
-// Without the sudoers entry, the binary still works but requires the
-// user's normal sudo auth (password or PAM touchid).
+// Run by hand with sudo and your normal authentication it is harmless,
+// and is kept for scripts that call it that way.
 //
 // The binary takes no arguments and prints what it did. It exits
 // non-zero only if killall itself fails for a reason other than "no
@@ -36,9 +35,9 @@ import (
 func main() {
 	if os.Geteuid() != 0 {
 		fmt.Fprintln(os.Stderr, "spyder-killusbmuxd: must run as root (typically via sudo).")
-		fmt.Fprintln(os.Stderr, "  For auth-free recovery, add this line to /etc/sudoers.d/spyder:")
-		fmt.Fprintln(os.Stderr, "    %admin ALL=(root) NOPASSWD: /opt/homebrew/bin/spyder-killusbmuxd")
-		fmt.Fprintln(os.Stderr, "  (or use your account/group and the installed path).")
+		fmt.Fprintln(os.Stderr, "  For auth-free recovery run `spyder doctor --install-sudoers`, which grants")
+		fmt.Fprintln(os.Stderr, "  /usr/bin/killall usbmuxd. Do not put this binary in sudoers: your account")
+		fmt.Fprintln(os.Stderr, "  can replace it, so that would grant root to any process running as you.")
 		os.Exit(2)
 	}
 	cmd := exec.Command("/usr/bin/killall", "usbmuxd")
