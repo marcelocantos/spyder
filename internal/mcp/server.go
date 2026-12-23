@@ -198,6 +198,9 @@ type Handler struct {
 	// batteryStore holds fleet charge history (🎯T137). Nil until
 	// SetBatteryStore or OpenTelemetry opens ~/.spyder/telemetry.db.
 	batteryStore *battery.Store
+	// telOpenMu serialises openTelemetry so that h.mu need not be held
+	// while the old JSONL is imported.
+	telOpenMu sync.Mutex
 	// Connection history (🎯T347): the recorder over the telemetry
 	// database, the channel adb frames wake its Android observer on, and
 	// whether this daemon is the one recording.

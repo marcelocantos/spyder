@@ -5,6 +5,7 @@ package telemetry
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -240,5 +241,63 @@ func TestReadOnlyTruncatesLongCells(t *testing.T) {
 	got := res.Rows[0][0].(string)
 	if len(got) >= 10000 || !strings.Contains(got, "more bytes") {
 		t.Errorf("cell not truncated: %d bytes", len(got))
+	}
+}
+
+// A database written before the unique (device, second) key existed may
+// hold duplicates; opening it drops them and adds the key.
+func TestOpenUpgradesV1DatabaseWithDuplicateSamples(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "telemetry.db")
+	raw, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range schemaV1 {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, stmt := range []string{
+		`INSERT INTO devices VALUES ('A','android','',1,1)`,
+		`INSERT INTO samples (device_id, ts, battery_level) VALUES ('A',100,50),('A',100,51),('A',101,52)`,
+		`PRAGMA user_version = 1`,
+	} {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = raw.Close()
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	var n int
+	_ = db.SQL().QueryRow(`SELECT count(*) FROM samples`).Scan(&n)
+	if n != 2 {
+		t.Errorf("%d samples after upgrade; want 2", n)
+	}
+	if _, err := db.SQL().Exec(`INSERT INTO samples (device_id, ts) VALUES ('A',100)`); err == nil {
+		t.Error("duplicate (device, ts) accepted after upgrade")
+	}
+}
+
+// A failed sweep does not spend the hour.
+func TestPruneRetriesAfterAFailure(t *testing.T) {
+	db := openTest(t)
+	_, _ = db.SQL().Exec(`INSERT INTO devices VALUES ('A','','',0,0)`)
+	_, _ = db.SQL().Exec(`INSERT INTO samples (device_id, ts) VALUES ('A', ?)`, t0.Add(-20*24*time.Hour).Unix())
+	_, _ = db.SQL().Exec(`ALTER TABLE link_events RENAME TO link_events_away`)
+	if err := db.Prune(t0, SampleRetention); err == nil {
+		t.Fatal("prune over a missing table succeeded")
+	}
+	_, _ = db.SQL().Exec(`ALTER TABLE link_events_away RENAME TO link_events`)
+	if err := db.Prune(t0.Add(time.Minute), SampleRetention); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	_ = db.SQL().QueryRow(`SELECT count(*) FROM samples`).Scan(&n)
+	if n != 0 {
+		t.Errorf("retry skipped for an hour: %d old samples left", n)
 	}
 }

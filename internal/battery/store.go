@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -79,23 +80,27 @@ func (s *Store) Append(sm Sample) error {
 	if s == nil {
 		return fmt.Errorf("battery: nil store")
 	}
-	return s.insert(s.db.SQL(), sm)
+	_, err := s.insert(s.db.SQL(), sm)
+	return err
 }
 
-func (s *Store) insert(ex telemetry.Execer, sm Sample) error {
+// insert writes one sample and reports whether it added a row. A device
+// has one sample per second: a second one for the same (device, ts) is
+// dropped, which is what makes a repeated import add nothing.
+func (s *Store) insert(ex telemetry.Execer, sm Sample) (bool, error) {
 	if sm.TS.IsZero() {
 		sm.TS = time.Now()
 	}
 	ts := sm.TS.UTC().Unix()
 	if err := telemetry.Touch(ex, sm.DeviceID, sm.Platform, sm.Alias, ts); err != nil {
-		return err
+		return false, err
 	}
 	var power, details, source *string
 	var temp *float64
 	if sm.Power != nil {
 		b, err := json.Marshal(sm.Power)
 		if err != nil {
-			return err
+			return false, err
 		}
 		p := string(b)
 		power = &p
@@ -107,19 +112,24 @@ func (s *Store) insert(ex telemetry.Execer, sm Sample) error {
 	if len(sm.Details) > 0 {
 		b, err := json.Marshal(sm.Details)
 		if err != nil {
-			return err
+			return false, err
 		}
 		d := string(b)
 		details = &d
 	}
-	_, err := ex.Exec(`INSERT INTO samples
+	res, err := ex.Exec(`INSERT INTO samples
 		(device_id, ts, battery_level, charging, power_source, temperature_c,
 		 transport, usb_speed, usb_ceiling, usb_port, power, details)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(device_id, ts) DO NOTHING`,
 		sm.DeviceID, ts, sm.BatteryLevel, sm.Charging, source, temp,
 		nullString(sm.Transport), nullString(sm.USBSpeed), nullString(sm.USBCeiling), nullString(sm.USBPort),
 		power, details)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func nullString(s string) *string {
@@ -211,9 +221,11 @@ func (s *Store) Prune(now time.Time, retention time.Duration) error {
 }
 
 // ImportJSONL moves the pre-🎯T347 daily JSONL history in dir into the
-// database, in one transaction, and returns how many samples it read.
-// Malformed lines are skipped. Calling it again imports again, so the
-// caller renames or removes dir once it succeeds.
+// database, in one transaction, and returns how many samples it added.
+// Malformed lines are skipped. It is idempotent: a sample already in the
+// database for the same device and second is left alone, so a crash
+// between the commit and the caller's rename of dir costs nothing on the
+// next start. It logs when it starts and when it finishes.
 func (s *Store) ImportJSONL(dir string) (int, error) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
@@ -223,19 +235,25 @@ func (s *Store) ImportJSONL(dir string) (int, error) {
 		return 0, err
 	}
 	var files []string
+	var bytes int64
 	for _, e := range ents {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
 			continue
 		}
 		files = append(files, filepath.Join(dir, e.Name()))
+		if fi, err := e.Info(); err == nil {
+			bytes += fi.Size()
+		}
 	}
 	sort.Strings(files)
+	start := time.Now()
+	slog.Info("telemetry: importing battery JSONL", "dir", dir, "files", len(files), "bytes", bytes)
 	tx, err := s.db.SQL().Begin()
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	n := 0
+	read, added := 0, 0
 	for _, path := range files {
 		f, err := os.Open(path)
 		if err != nil {
@@ -252,11 +270,15 @@ func (s *Store) ImportJSONL(dir string) (int, error) {
 			if json.Unmarshal([]byte(line), &sm) != nil || sm.DeviceID == "" || sm.TS.IsZero() {
 				continue
 			}
-			if err := s.insert(tx, sm); err != nil {
+			read++
+			inserted, err := s.insert(tx, sm)
+			if err != nil {
 				_ = f.Close()
 				return 0, err
 			}
-			n++
+			if inserted {
+				added++
+			}
 		}
 		serr := sc.Err()
 		_ = f.Close()
@@ -264,5 +286,10 @@ func (s *Store) ImportJSONL(dir string) (int, error) {
 			return 0, serr
 		}
 	}
-	return n, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	slog.Info("telemetry: imported battery JSONL", "dir", dir, "read", read, "added", added,
+		"already_present", read-added, "elapsed", time.Since(start).Round(time.Millisecond))
+	return added, nil
 }

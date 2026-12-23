@@ -164,3 +164,39 @@ func TestOpenTelemetry_ImportsOldBatteryJSONLOnce(t *testing.T) {
 		t.Errorf("duplicated on reopen: %d", len(got))
 	}
 }
+
+// A crash between the import's commit and the rename leaves the old
+// directory behind with its samples already in the database. The next
+// start imports it again and adds nothing.
+func TestOpenTelemetry_ReimportAfterCrashBeforeRenameAddsNothing(t *testing.T) {
+	h := newTestHandler(t)
+	old := paths.BatteryDir()
+	if err := os.MkdirAll(old, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lines := `{"ts":"2026-12-22T12:00:00Z","device_id":"R5CR112X76K","battery_level":64}` + "\n" +
+		`{"ts":"2026-12-22T12:01:00Z","device_id":"R5CR112X76K","battery_level":63}` + "\n"
+	if err := os.WriteFile(filepath.Join(old, "2026-12-22.jsonl"), []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// First run: imports, then "crashes" before the rename.
+	st, err := battery.Open(paths.Base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := st.ImportJSONL(old); err != nil || n != 2 {
+		t.Fatalf("first import = %d, %v", n, err)
+	}
+	_ = st.Close()
+	// Second run: the directory is still there.
+	if err := h.OpenTelemetry(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.batteryStore.Query(battery.Query{})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("after re-import: %d samples, %v; want 2", len(got), err)
+	}
+	if _, err := os.Stat(old + importedSuffix); err != nil {
+		t.Errorf("directory not set aside: %v", err)
+	}
+}

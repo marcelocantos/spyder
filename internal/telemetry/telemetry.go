@@ -40,7 +40,7 @@ const (
 	// pruneEvery spaces the retention sweeps: the sampler asks every tick.
 	pruneEvery = time.Hour
 
-	schemaVersion = 1
+	schemaVersion = 2
 )
 
 // DB is the shared telemetry database. Writers use it through the
@@ -111,7 +111,33 @@ func migrate(db *sql.DB) error {
 				return fmt.Errorf("%w in %.60q", err, stmt)
 			}
 		}
-		if _, err := db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion)); err != nil {
+		if _, err := db.Exec(`PRAGMA user_version = 1`); err != nil {
+			return err
+		}
+	}
+	if v < 2 {
+		// One sample per device per second: the key that makes a re-import
+		// of the old JSONL (a crash between its commit and the rename of
+		// its directory) add nothing. Duplicates a v1 database may hold
+		// are dropped, keeping the first.
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err := tx.Exec(`DELETE FROM samples WHERE id NOT IN (SELECT min(id) FROM samples GROUP BY device_id, ts)`); err != nil {
+			return fmt.Errorf("dedupe samples: %w", err)
+		}
+		if _, err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS samples_device_ts_unique ON samples(device_id, ts)`); err != nil {
+			return fmt.Errorf("unique samples key: %w", err)
+		}
+		if _, err := tx.Exec(`DROP INDEX IF EXISTS samples_device_ts`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion)); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
 			return err
 		}
 	}
@@ -214,7 +240,6 @@ func (d *DB) Prune(now time.Time, sampleRetention time.Duration) error {
 		d.mu.Unlock()
 		return nil
 	}
-	d.lastPrune = now
 	d.mu.Unlock()
 	if _, err := d.db.Exec(`DELETE FROM samples WHERE ts < ?`, now.Add(-sampleRetention).UTC().Unix()); err != nil {
 		return fmt.Errorf("telemetry: prune samples: %w", err)
@@ -222,6 +247,11 @@ func (d *DB) Prune(now time.Time, sampleRetention time.Duration) error {
 	if _, err := d.db.Exec(`DELETE FROM link_events WHERE ts < ?`, now.Add(-EventRetention).UTC().Unix()); err != nil {
 		return fmt.Errorf("telemetry: prune events: %w", err)
 	}
+	// The hour is spent only once the sweep has worked: a failure is
+	// retried on the next tick, not skipped for an hour.
+	d.mu.Lock()
+	d.lastPrune = now
+	d.mu.Unlock()
 	return nil
 }
 

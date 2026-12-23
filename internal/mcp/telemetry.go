@@ -32,17 +32,31 @@ func (h *Handler) OpenTelemetry() error {
 }
 
 func (h *Handler) openTelemetry() (*battery.Store, error) {
+	// telOpenMu keeps a second caller from opening and importing at the
+	// same time; h.mu is held only to read and set the field, so the
+	// import's copy does not stall every other verb.
+	h.telOpenMu.Lock()
+	defer h.telOpenMu.Unlock()
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.batteryStore != nil {
-		return h.batteryStore, nil
+	st := h.batteryStore
+	h.mu.Unlock()
+	if st != nil {
+		return st, nil
 	}
 	st, err := battery.Open(paths.Base())
 	if err != nil {
 		return nil, err
 	}
 	importBatteryJSONL(st, paths.BatteryDir())
+	h.mu.Lock()
+	if h.batteryStore != nil { // injected while the import ran
+		existing := h.batteryStore
+		h.mu.Unlock()
+		_ = st.Close()
+		return existing, nil
+	}
 	h.batteryStore = st
+	h.mu.Unlock()
 	return st, nil
 }
 
@@ -61,7 +75,7 @@ func importBatteryJSONL(st *battery.Store, dir string) {
 		slog.Warn("telemetry: could not rename imported battery dir", "dir", dir, "error", err)
 		return
 	}
-	slog.Info("telemetry: imported battery history", "samples", n, "from", dir)
+	slog.Info("telemetry: battery JSONL directory set aside", "added", n, "from", dir, "to", dir+importedSuffix)
 }
 
 // linkRecorder returns the link recorder, creating it over the open
