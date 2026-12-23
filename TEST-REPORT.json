@@ -1,13 +1,13 @@
 {
   "schema_version": 2,
-  "generated_at": "2026-12-23T06:36:36Z",
-  "head_sha": "d98520085549b3ad28eb300e7d4ddf5bf3c0133e",
+  "generated_at": "2026-12-23T07:02:54Z",
+  "head_sha": "a734ec1c76f654062ef34d69e4d5f676e81ba25c",
   "host": "colossus",
   "suites": [
     {
       "name": "go-unit",
       "cmd": "env -u SPYDER_LIVE_UDID -u SPYDER_LIVE_UDIDS -u SPYDER_LIVE_BUNDLE_ID -u SPYDER_LIVE_WEDGE -u SPYDER_LIVE_ANDROID_SERIAL -u SPYDER_LIVE_WIFI_SERIAL -u SPYDER_LIVE_WIFI_APK -u SPYDER_LIVE_WIFI_RECONNECT -u SPYDER_LIVE_APPRAISE_DEVICE -u SPYDER_LIVE_FOLD_SERIAL -u SPYDER_LIVE_DUO_UDID -u SPYDER_LIVE_AVD_IMAGE -u SPYDER_LIVE_IDLE_AVD -u SPYDER_LIVE_IDLE_SIM_TYPE -u SPYDER_LIVE_IDLE_SIM_RUNTIME go test -json -timeout 2m -timeout 10m ./... github.com/danielpaulus/go-ios/ios/installationproxy",
-      "duration_s": 13,
+      "duration_s": 134,
       "status": "pass"
     },
     {
@@ -25,13 +25,13 @@
     {
       "name": "govulncheck",
       "cmd": "GOWORK=off govulncheck ./...",
-      "duration_s": 5,
+      "duration_s": 2,
       "status": "pass"
     },
     {
       "name": "player-wire",
       "cmd": "make check-wire && ./scripts/check-wire-ge-test.sh",
-      "duration_s": 21,
+      "duration_s": 16,
       "status": "pass"
     },
     {
