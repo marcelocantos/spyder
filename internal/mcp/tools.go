@@ -44,6 +44,10 @@ import (
 // handleLogsRange returns log lines between since and until for a device.
 // Read-only; not subject to reservation checks.
 func (h *Handler) handleLogsRange(args map[string]any) (*mcpgo.CallToolResult, error) {
+	return h.handleLogsRangeContext(device.WithInteractive(context.Background()), args)
+}
+
+func (h *Handler) handleLogsRangeContext(ctx context.Context, args map[string]any) (*mcpgo.CallToolResult, error) {
 	dev, err := requireString(args, "device")
 	if err != nil {
 		return nil, err
@@ -112,7 +116,7 @@ func (h *Handler) handleLogsRange(args map[string]any) (*mcpgo.CallToolResult, e
 		since = t
 	}
 
-	lines, err := adapter.LogRange(id, filter, since, until)
+	lines, err := adapter.LogRange(ctx, id, filter, since, until)
 	if err != nil {
 		return toolErr("log range on %s: %v", dev, err)
 	}

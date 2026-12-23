@@ -1434,7 +1434,7 @@ func expandAndroidLevel(l string) string {
 // LogRange returns log lines from `adb logcat` between since and until.
 // Uses --format=threadtime for structured output. Tag filter is passed
 // as a logcat argument; process/regex are applied client-side.
-func (a *AndroidAdapter) LogRange(id string, filter LogFilter, since, until time.Time) ([]LogLine, error) {
+func (a *AndroidAdapter) LogRange(ctx context.Context, id string, filter LogFilter, since, until time.Time) ([]LogLine, error) {
 	if id == "" {
 		return nil, errors.New("device identifier is empty")
 	}
@@ -1443,7 +1443,7 @@ func (a *AndroidAdapter) LogRange(id string, filter LogFilter, since, until time
 		return nil, fmt.Errorf("adb not found: %w", err)
 	}
 
-	args := append(androidSelector(manualRequest(), id), "logcat", "--format=threadtime", "-d")
+	args := append(androidSelector(WithInteractive(ctx), id), "logcat", "--format=threadtime", "-d")
 	if !since.IsZero() {
 		// -t accepts "MM-DD HH:MM:SS.mmm" format.
 		args = append(args, "-t", since.Format("01-02 15:04:05.000"))
@@ -1461,8 +1461,15 @@ func (a *AndroidAdapter) LogRange(id string, filter LogFilter, since, until time
 		}
 	}
 
-	out, stderr, runErr := runCapture(bin, args...)
+	// logcat -d dumps a buffer that can hold 16 MB: bounded as a bulk
+	// read when the caller set no deadline, ended with its caller's.
+	rctx, cancel := boundedProbe(ctx, adbBulkTimeout)
+	defer cancel()
+	out, stderr, runErr := runCaptureCtx(rctx, bin, args...)
 	if runErr != nil {
+		if errors.Is(rctx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("adb logcat timed out, the device or its link did not answer in time: %w (%v)", rctx.Err(), runErr)
+		}
 		return nil, fmt.Errorf("adb logcat: %v\n%s", runErr, truncate(string(stderr), 200))
 	}
 

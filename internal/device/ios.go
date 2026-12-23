@@ -2341,7 +2341,7 @@ func (a *IOSAdapter) ClearNetwork(_ string) error {
 //     (the OSLog subsystem registered by the emitter, e.g.
 //     `com.apple.network`).
 //   - Regex: matched client-side against Message.
-func (a *IOSAdapter) LogRange(id string, filter LogFilter, since, until time.Time) ([]LogLine, error) {
+func (a *IOSAdapter) LogRange(ctx context.Context, id string, filter LogFilter, since, until time.Time) ([]LogLine, error) {
 	if id == "" {
 		return nil, errors.New("device identifier is empty")
 	}
@@ -2365,7 +2365,7 @@ func (a *IOSAdapter) LogRange(id string, filter LogFilter, since, until time.Tim
 	} else if cap := time.Now().Add(maxLogWait); deadline.After(cap) {
 		deadline = cap
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 
 	var lines []LogLine

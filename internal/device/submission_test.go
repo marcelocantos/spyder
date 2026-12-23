@@ -8,7 +8,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -126,8 +128,10 @@ func TestUnattendedInstallUnreadableDeviceIsRetryableNotARefusal(t *testing.T) {
 	}
 }
 
-// A probe that hangs is ended: the bound never extends an earlier
-// deadline and never leaves a probe unbounded.
+// The default bound applies only when the caller set no deadline. A
+// caller's deadline, shorter or longer, is kept as it is: the tool's own
+// budget (a Fold screenshot gets 60 s, a screenrecord pull minutes) says
+// how long its read may take.
 func TestBoundedProbe(t *testing.T) {
 	ctx, cancel := boundedProbe(context.Background(), time.Minute)
 	defer cancel()
@@ -140,6 +144,93 @@ func TestBoundedProbe(t *testing.T) {
 	defer cancelKept()
 	if kept != short {
 		t.Fatal("a shorter caller deadline was replaced")
+	}
+	long, cancelLong := context.WithTimeout(context.Background(), time.Hour)
+	defer cancelLong()
+	keptLong, cancelKeptLong := boundedProbe(long, time.Minute)
+	defer cancelKeptLong()
+	if keptLong != long {
+		t.Fatal("a longer caller deadline was cut to the default")
+	}
+	if dl, _ := keptLong.Deadline(); time.Until(dl) < 59*time.Minute {
+		t.Fatalf("a longer caller deadline was shortened: %v left", time.Until(dl))
+	}
+}
+
+// What deadline adbProbe hands the read: the caller's when it set one,
+// else 30 s for a small answer and five minutes for one that moves a
+// lot of data.
+func TestAdbProbeDeadlines(t *testing.T) {
+	var got time.Duration
+	var set bool
+	restore := SetAndroidAdbForTest(func(ctx context.Context, _ ...string) ([]byte, []byte, error) {
+		dl, ok := ctx.Deadline()
+		set, got = ok, time.Until(dl)
+		return nil, nil, nil
+	})
+	defer restore()
+	long, cancel := context.WithTimeout(WithInteractive(t.Context()), 2*time.Minute)
+	defer cancel()
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		args []string
+		want time.Duration
+	}{
+		{"small read, no caller deadline", WithInteractive(t.Context()), []string{"-s", "SERIAL", "shell", "dumpsys", "battery"}, adbProbeTimeout},
+		{"screenrecord pull, no caller deadline", WithInteractive(t.Context()), []string{"-s", "SERIAL", "pull", "/sdcard/spyder.mp4", "out.mp4"}, adbBulkTimeout},
+		{"logcat dump, no caller deadline", WithInteractive(t.Context()), []string{"-s", "SERIAL", "logcat", "-d"}, adbBulkTimeout},
+		{"uiautomator dump, no caller deadline", WithInteractive(t.Context()), []string{"-s", "SERIAL", "exec-out", "uiautomator", "dump", "/dev/tty"}, adbBulkTimeout},
+		{"small read, caller gave 2 minutes", long, []string{"-s", "SERIAL", "shell", "dumpsys", "battery"}, 2 * time.Minute},
+		{"pull, caller gave 2 minutes", long, []string{"-s", "SERIAL", "pull", "/sdcard/spyder.mp4", "out.mp4"}, 2 * time.Minute},
+	} {
+		set, got = false, 0
+		if _, _, err := adbProbe(tc.ctx, tc.args...); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if !set || got > tc.want || got < tc.want-10*time.Second {
+			t.Errorf("%s: read ran with %v left (set=%v), want about %v", tc.name, got, set, tc.want)
+		}
+	}
+}
+
+// A read that hangs is ended, and ended for real: the adb process is
+// killed, not left running with nobody waiting for it; and the error
+// says the read timed out, because adb said nothing when it was killed.
+func TestAdbProbeKillsHungProcessAndSaysItTimedOut(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "pid")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	script := "#!/bin/sh\necho $$ > '" + pidFile + "'\nexec sleep 60\n"
+	if err := os.WriteFile(filepath.Join(dir, "adb"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(WithInteractive(t.Context()), 300*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	out, stderr, err := adbProbe(ctx, "-s", "SERIAL", "shell", "dumpsys", "battery")
+	if took := time.Since(started); took > 10*time.Second {
+		t.Fatalf("the read was not ended at its deadline: took %v", took)
+	}
+	if err == nil {
+		t.Fatalf("a killed read reported success: out=%q", out)
+	}
+	if len(stderr) != 0 {
+		t.Fatalf("test premise: a killed adb says nothing, got stderr %q", stderr)
+	}
+	if !strings.Contains(err.Error(), "timed out") || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the error does not say the read timed out: %v", err)
+	}
+	raw, rerr := os.ReadFile(pidFile)
+	if rerr != nil {
+		t.Fatalf("the fake adb never ran: %v", rerr)
+	}
+	pid, perr := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if kerr := syscall.Kill(pid, 0); !errors.Is(kerr, syscall.ESRCH) {
+		t.Fatalf("adb pid %d is still running after its read timed out: %v", pid, kerr)
 	}
 }
 

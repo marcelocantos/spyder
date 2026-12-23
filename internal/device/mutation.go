@@ -403,28 +403,57 @@ func adbProbe(ctx context.Context, args ...string) ([]byte, []byte, error) {
 	if len(args) >= 3 && args[0] == "-s" {
 		noteContact(ctx, args[1], "adb", strings.Join(args[2:], " "))
 	}
-	ctx, cancel := boundedProbe(ctx, adbProbeTimeout)
+	ctx, cancel := boundedProbe(ctx, defaultProbeBound(args))
 	defer cancel()
 	c := newAdbCommand(command{ctx: ctx, operation: "probe"}, args)
-	return c.send(c.ticket())
+	stdout, stderr, err := c.send(c.ticket())
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		// adb is killed with no word on stderr, so the error alone is
+		// "signal: killed". Say what happened, and keep the cause so
+		// errors.Is(err, context.DeadlineExceeded) still holds.
+		err = fmt.Errorf("adb %s timed out, the device or its link did not answer in time: %w", truncate(strings.Join(args, " "), 80), err)
+	}
+	return stdout, stderr, err
 }
 
-// adbProbeTimeout bounds one adb read. A read has no business taking
-// longer: on 2026-12-23 reads of the Fold over Wi-Fi stalled for 25 s
-// and then 77 s (and later 157 s) while its link died, with nothing to
-// end them, and the stalled client was part of what wedged the shared
-// adb server for every other device in the lab.
+// adbProbeTimeout bounds one adb read that has no caller deadline. A
+// read has no business taking longer: on 2026-12-23 reads of the Fold
+// over Wi-Fi stalled for 25 s and then 77 s (and later 157 s) while its
+// link died, with nothing to end them, and the stalled client was part
+// of what wedged the shared adb server for every other device in the lab.
 const adbProbeTimeout = 30 * time.Second
 
+// adbBulkTimeout bounds a read that moves a lot of data and has no
+// caller deadline: a screenrecord file (up to about 90 MB), tombstones,
+// a 16 MB logcat buffer, a screenshot, a uiautomator dump. Five minutes
+// moves 90 MB at 300 kB/s, below any Wi-Fi link worth using, and still
+// ends a transport that has stopped answering.
+const adbBulkTimeout = 5 * time.Minute
+
 // installCheckTimeout bounds each read of the unattended install's
-// prerequisite check (`settings get`, `dumpsys user`): small answers
-// from a settled device, so a slower one means a failing link.
+// prerequisite check (`settings get`, `dumpsys user`) when its caller
+// set no deadline: small answers from a settled device, so a slower one
+// means a failing link.
 const installCheckTimeout = 10 * time.Second
 
-// boundedProbe is ctx with a deadline of at most d from now: a caller's
-// earlier deadline is kept, and never extended.
+// defaultProbeBound is the bound a read gets when its caller set no
+// deadline, by what the read moves.
+func defaultProbeBound(args []string) time.Duration {
+	for _, a := range args {
+		switch a {
+		case "pull", "logcat", "exec-out", "screencap":
+			return adbBulkTimeout
+		}
+	}
+	return adbProbeTimeout
+}
+
+// boundedProbe is ctx, with a deadline of d from now only when the
+// caller set none. A caller's deadline, shorter or longer, is theirs:
+// the tool's budget already says how long its read may take, and the
+// default must not cut a legitimately long one short.
 func boundedProbe(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-	if dl, ok := ctx.Deadline(); ok && time.Until(dl) <= d {
+	if _, ok := ctx.Deadline(); ok {
 		return ctx, func() {}
 	}
 	return context.WithTimeout(ctx, d)

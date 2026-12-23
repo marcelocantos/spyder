@@ -4,6 +4,7 @@
 package device
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
@@ -101,7 +102,7 @@ func TestAndroidLogRange_Live(t *testing.T) {
 	var lines []LogLine
 	var err error
 	for attempt := 1; attempt <= 3; attempt++ {
-		lines, err = adapter.LogRange(serial, LogFilter{}, time.Time{}, time.Now().Add(3*time.Second))
+		lines, err = adapter.LogRange(context.Background(), serial, LogFilter{}, time.Time{}, time.Now().Add(3*time.Second))
 		if err != nil {
 			t.Fatalf("LogRange(%s) attempt %d: %v", serial, attempt, err)
 		}

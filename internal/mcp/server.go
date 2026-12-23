@@ -1132,6 +1132,8 @@ func (h *Handler) contextHandlers() map[string]contextToolFunc {
 		"list_apps":          h.handleListAppsContext,
 		"terminate_app":      h.handleTerminateAppContext,
 		"screenshot":         h.handleScreenshotContext,
+		"logs":               h.handleLogsRangeContext,
+		"stream_stats":       h.handleStreamStatsContext,
 		"posture":            h.handlePostureContext,
 		"input_tap":          h.handleInputTapContext,
 		"input_swipe":        h.handleInputSwipeContext,

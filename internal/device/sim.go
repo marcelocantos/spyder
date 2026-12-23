@@ -377,7 +377,7 @@ func (a *SimulatorAdapter) ClearNetwork(string) error {
 	return errors.New("network shaping is not supported on simulators")
 }
 
-func (a *SimulatorAdapter) LogRange(id string, filter LogFilter, since, until time.Time) ([]LogLine, error) {
+func (a *SimulatorAdapter) LogRange(ctx context.Context, id string, filter LogFilter, since, until time.Time) ([]LogLine, error) {
 	return nil, errors.New("log range is not supported on simulators; use `xcrun simctl spawn <udid> log show`")
 }
 

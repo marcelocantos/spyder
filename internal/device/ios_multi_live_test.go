@@ -4,6 +4,7 @@
 package device
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
@@ -72,7 +73,7 @@ func TestMultiDevice_LogRange_Live(t *testing.T) {
 
 	totalLines := 0
 	for _, udid := range udids {
-		lines, err := adapter.LogRange(udid, LogFilter{}, time.Time{}, time.Now().Add(2*time.Second))
+		lines, err := adapter.LogRange(context.Background(), udid, LogFilter{}, time.Time{}, time.Now().Add(2*time.Second))
 		if err != nil {
 			t.Errorf("LogRange(%s): %v", udid, err)
 			continue

@@ -55,7 +55,7 @@ func (s *stubStreamAdapter) StartRecording(id, dest string) (func() error, int, 
 func (s *stubStreamAdapter) StopRecording(id string, pid int) error                 { return nil }
 func (s *stubStreamAdapter) ApplyNetwork(id string, p network.NetworkProfile) error { return nil }
 func (s *stubStreamAdapter) ClearNetwork(id string) error                           { return nil }
-func (s *stubStreamAdapter) LogRange(id string, _ device.LogFilter, _, _ time.Time) ([]device.LogLine, error) {
+func (s *stubStreamAdapter) LogRange(_ context.Context, id string, _ device.LogFilter, _, _ time.Time) ([]device.LogLine, error) {
 	return s.lines, nil
 }
 func (s *stubStreamAdapter) LogStream(ctx context.Context, id string, _ device.LogFilter, out chan<- device.LogLine) error {

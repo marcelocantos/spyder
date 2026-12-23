@@ -240,7 +240,7 @@ func (a *DesktopAdapter) ListApps(id string) ([]AppInfo, error) { return []AppIn
 // LogRange returns captured stdout/stderr lines for the app in [since, until].
 // The filter's Process/Tag are ignored (desktop lines carry neither); Regex is
 // honoured against the message.
-func (a *DesktopAdapter) LogRange(id string, filter LogFilter, since, until time.Time) ([]LogLine, error) {
+func (a *DesktopAdapter) LogRange(ctx context.Context, id string, filter LogFilter, since, until time.Time) ([]LogLine, error) {
 	if id == "" {
 		return nil, errors.New("device identifier is empty")
 	}

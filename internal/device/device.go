@@ -277,7 +277,7 @@ type Adapter interface {
 	// until means "up to now". The returned slice may be empty when no
 	// lines match. iOS uses the in-process go-ios `syslog` service;
 	// Android uses adb logcat.
-	LogRange(id string, filter LogFilter, since, until time.Time) ([]LogLine, error)
+	LogRange(ctx context.Context, id string, filter LogFilter, since, until time.Time) ([]LogLine, error)
 
 	// LogStream streams filtered log lines from the device into out until
 	// ctx is cancelled. The caller is responsible for closing out after

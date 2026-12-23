@@ -4,6 +4,7 @@
 package streamstats_test
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -51,7 +52,7 @@ func TestPlayerLogReadBack_Live(t *testing.T) {
 	var lines []device.LogLine
 	for deadline := time.Now().Add(livePollFor); ; time.Sleep(livePollEvery) {
 		var err error
-		lines, err = device.NewAndroidAdapter().LogRange(serial,
+		lines, err = device.NewAndroidAdapter().LogRange(context.Background(), serial,
 			device.LogFilter{Tag: "SpyderPlayer", Regex: "PlayerFPS: "}, start, time.Now().Add(liveReadSlack))
 		if err != nil {
 			t.Fatal(err)

@@ -4,6 +4,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -30,13 +31,15 @@ func (f *fakeStatsRelay) Stats(server string, _ bool) []streamrelay.SessionStats
 // playerLogAdapter returns fixed log lines and records the query.
 type playerLogAdapter struct {
 	device.Adapter
+	ctx          context.Context
 	lines        []device.LogLine
 	filter       device.LogFilter
 	since, until time.Time
 	id           string
 }
 
-func (a *playerLogAdapter) LogRange(id string, f device.LogFilter, since, until time.Time) ([]device.LogLine, error) {
+func (a *playerLogAdapter) LogRange(ctx context.Context, id string, f device.LogFilter, since, until time.Time) ([]device.LogLine, error) {
+	a.ctx = ctx
 	a.id, a.filter, a.since, a.until = id, f, since, until
 	return a.lines, nil
 }

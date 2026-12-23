@@ -44,6 +44,7 @@ type stubAdapter struct {
 	appPID            func(id, bundle string) (int, error)
 	applyNetwork      func(id string, p network.NetworkProfile) error
 	clearNetwork      func(id string) error
+	logRangeCtx       context.Context // the context LogRange was last called with
 	logRange          func(id string, filter device.LogFilter, since, until time.Time) ([]device.LogLine, error)
 	logStream         func(ctx context.Context, id string, filter device.LogFilter, out chan<- device.LogLine) error
 	// 🎯T111 optional Android control (interfaces on AndroidAdapter)
@@ -156,7 +157,8 @@ func (s *stubAdapter) ClearNetwork(id string) error {
 	}
 	return s.clearNetwork(id)
 }
-func (s *stubAdapter) LogRange(id string, filter device.LogFilter, since, until time.Time) ([]device.LogLine, error) {
+func (s *stubAdapter) LogRange(ctx context.Context, id string, filter device.LogFilter, since, until time.Time) ([]device.LogLine, error) {
+	s.logRangeCtx = ctx
 	if s.logRange == nil {
 		return nil, nil
 	}

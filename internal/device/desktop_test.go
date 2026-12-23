@@ -4,6 +4,7 @@
 package device
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,7 +41,7 @@ func TestDesktopAdapter_LaunchLifecycle(t *testing.T) {
 
 	// Captured stdout must reach LogRange.
 	if !eventually(t, 15*time.Second, func() bool {
-		lines, _ := a.LogRange(script, LogFilter{}, time.Time{}, time.Time{})
+		lines, _ := a.LogRange(context.Background(), script, LogFilter{}, time.Time{}, time.Time{})
 		for _, ll := range lines {
 			if strings.Contains(ll.Message, "ready") {
 				return true
@@ -48,7 +49,7 @@ func TestDesktopAdapter_LaunchLifecycle(t *testing.T) {
 		}
 		return false
 	}) {
-		lines, _ := a.LogRange(script, LogFilter{}, time.Time{}, time.Time{})
+		lines, _ := a.LogRange(context.Background(), script, LogFilter{}, time.Time{}, time.Time{})
 		t.Fatalf("stdout line 'ready' was not captured into LogRange (got %d lines: %v)", len(lines), lines)
 	}
 

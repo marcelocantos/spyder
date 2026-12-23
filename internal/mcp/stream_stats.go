@@ -4,6 +4,7 @@
 package mcp
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -39,6 +40,10 @@ type streamStatsRow struct {
 // sessions. With device, the newest session also gets the player's own
 // per-second view, read from that device's log for the session's span.
 func (h *Handler) handleStreamStats(args map[string]any) (*mcpgo.CallToolResult, error) {
+	return h.handleStreamStatsContext(device.WithInteractive(context.Background()), args)
+}
+
+func (h *Handler) handleStreamStatsContext(ctx context.Context, args map[string]any) (*mcpgo.CallToolResult, error) {
 	src, ok := h.streamRelay.(StreamStatsSource)
 	if !ok || src == nil {
 		return toolErr("stream_stats: the stream relay is not running in this daemon")
@@ -71,7 +76,7 @@ func (h *Handler) handleStreamStats(args map[string]any) (*mcpgo.CallToolResult,
 		if platform == "android" {
 			filter.Tag = playerLogTag
 		}
-		lines, err := adapter.LogRange(id, filter, r.StartedAt, until)
+		lines, err := adapter.LogRange(ctx, id, filter, r.StartedAt, until)
 		var secs []streamstats.PlayerSecond
 		for _, l := range lines {
 			if p, ok := streamstats.ParsePlayerFPS(l.Message); ok {

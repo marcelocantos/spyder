@@ -4,6 +4,7 @@
 package device
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
@@ -61,7 +62,7 @@ func TestLogRange_Live(t *testing.T) {
 	// Ignore the time window — pass zero values so all entries pass the
 	// since/until check. (Unrelated to deadline: there's a default 5s
 	// cap when until is zero.)
-	lines, err := adapter.LogRange(udid, LogFilter{}, time.Time{}, time.Now().Add(3*time.Second))
+	lines, err := adapter.LogRange(context.Background(), udid, LogFilter{}, time.Time{}, time.Now().Add(3*time.Second))
 	if err != nil {
 		t.Fatalf("LogRange: %v", err)
 	}
@@ -152,7 +153,7 @@ func TestLogRangeThirdPartyApp_Live(t *testing.T) {
 
 	// 5s window — long enough to capture UIKit/SwiftUI lifecycle
 	// entries that fire on launch.
-	lines, err := adapter.LogRange(udid,
+	lines, err := adapter.LogRange(context.Background(), udid,
 		LogFilter{Process: exe},
 		time.Time{}, time.Now().Add(5*time.Second))
 	if err != nil {
