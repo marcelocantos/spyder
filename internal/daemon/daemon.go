@@ -87,6 +87,13 @@ type Config struct {
 	// SPYDER_OWNER=1.
 	Guest bool
 
+	// ProbeSudoGrants, when set, is asked at start which passwordless sudo
+	// grants are in place, and a grant from an older spyder (which let any
+	// process running as the user become root) or a missing current grant
+	// is logged and shown on the health surface. `spyder serve` sets it;
+	// tests leave it nil so they never ask the real sudo.
+	ProbeSudoGrants func(context.Context) wedge.SudoGrants
+
 	// PigeonRelay is the pigeon relay players bind through (🎯T93.2); ""
 	// disables the pigeon path. `spyder serve` defaults it to
 	// pigeonback.DefaultRelayURL; tests leave it empty.
@@ -406,6 +413,9 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	stopDeviceRelay := startDeviceRelay(cfg.Addr, mcpHandler)
 	defer stopDeviceRelay()
+	if cfg.ProbeSudoGrants != nil {
+		go reportSudoGrants(ctx, cfg.ProbeSudoGrants)
+	}
 
 	select {
 	case <-ctx.Done():
@@ -1049,4 +1059,18 @@ func listenIPv6Twin(addr string) (net.Listener, error) {
 		return nil, nil
 	}
 	return net.Listen("tcp6", net.JoinHostPort("::1", port))
+}
+
+// reportSudoGrants records which sudo grants are in place and logs what
+// the owner must fix, with the command that fixes it.
+func reportSudoGrants(ctx context.Context, probe func(context.Context) wedge.SudoGrants) {
+	g := probe(ctx)
+	wedge.RecordSudoGrants(g)
+	for _, p := range g.Problems() {
+		if g.LegacyHelper == wedge.GrantPresent {
+			slog.Error("sudo grant: "+p, "legacy_helper_grant", g.LegacyHelper, "recovery_grant", g.Recovery, "source", g.Source)
+		} else {
+			slog.Warn("sudo grant: "+p, "legacy_helper_grant", g.LegacyHelper, "recovery_grant", g.Recovery, "source", g.Source)
+		}
+	}
 }

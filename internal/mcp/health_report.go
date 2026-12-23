@@ -20,6 +20,12 @@ type HealthReport struct {
 	Entities         []health.EntitySnapshot `json:"entities"`
 	DoctorFinding    wedge.DoctorFinding     `json:"doctor_finding"`
 	InFlight         []InFlightOp            `json:"in_flight"`
+	// OwnerGate is "off" while SPYDER_OWNER_GATE=off lets any caller act
+	// as this Mac's owner, else "on".
+	OwnerGate string `json:"owner_gate"`
+	// SudoGrants is what the daemon found at start about its passwordless
+	// sudo grants (nil until it has looked).
+	SudoGrants *wedge.SudoGrants `json:"sudo_grants,omitempty"`
 }
 
 // HealthReport builds the unified health surface for REST, status, and health().
@@ -42,6 +48,8 @@ func (h *Handler) HealthReport() HealthReport {
 		Entities:         ents,
 		DoctorFinding:    wedge.LastDoctorFinding(),
 		InFlight:         ops,
+		OwnerGate:        ownerGateState(),
+		SudoGrants:       wedge.LastSudoGrants(),
 	}
 }
 

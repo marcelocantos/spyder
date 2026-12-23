@@ -36,6 +36,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/runs"
 	"github.com/marcelocantos/spyder/internal/scriptlib"
 	"github.com/marcelocantos/spyder/internal/secretenv"
+	"github.com/marcelocantos/spyder/internal/wedge"
 )
 
 //go:embed agents-guide.md
@@ -254,6 +255,9 @@ func runServe(args []string) {
 		Guest:       version == "dev" && os.Getenv("SPYDER_OWNER") != "1",
 		PigeonRelay: pigeonCfg.relay, PigeonRelayCA: pigeonCfg.ca,
 		PigeonRelayToken: pigeonCfg.token,
+		ProbeSudoGrants: func(ctx context.Context) wedge.SudoGrants {
+			return wedge.ProbeSudoGrants(ctx, wedge.RealSudoProbe())
+		},
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "serve: %v\n", err)
 		exitlog.Record(1, "serve: "+err.Error())

@@ -284,3 +284,16 @@ func TestOwnerGateClassifiesEveryVerb(t *testing.T) {
 		t.Errorf("%d open verbs (%v): the open list is the dashboard's reads; review before growing it", len(open), open)
 	}
 }
+
+// The health surface (and so `spyder status` and `spyder doctor`) shows
+// whether the gate is off.
+func TestOwnerGate_HealthShowsTheSwitch(t *testing.T) {
+	t.Setenv(OwnerGateEnv, "off")
+	if got := NewHandler().HealthReport().OwnerGate; got != "off" {
+		t.Fatalf("owner_gate with the switch off = %q", got)
+	}
+	gateOn(t)
+	if got := NewHandler().HealthReport().OwnerGate; got != "on" {
+		t.Fatalf("owner_gate with the switch on = %q", got)
+	}
+}

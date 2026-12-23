@@ -18,6 +18,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/clitimeout"
 	"github.com/marcelocantos/spyder/internal/health"
 	"github.com/marcelocantos/spyder/internal/rest"
+	"github.com/marcelocantos/spyder/internal/wedge"
 )
 
 // runStatus implements `spyder status [--json]`: an HTTP CLIENT of the
@@ -79,7 +80,9 @@ Prints the daemon's live health model — one line per monitored entity
 			Detail    string    `json:"detail"`
 			UpdatedAt time.Time `json:"updated_at"`
 		} `json:"doctor_finding"`
-		InFlight []struct {
+		OwnerGate  string            `json:"owner_gate"`
+		SudoGrants *wedge.SudoGrants `json:"sudo_grants"`
+		InFlight   []struct {
 			Tool      string    `json:"tool"`
 			Device    string    `json:"device"`
 			Started   time.Time `json:"started"`
@@ -92,6 +95,14 @@ Prints the daemon's live health model — one line per monitored entity
 	fmt.Print(formatStatus(health.Snapshot{At: rep.At, Entities: rep.Entities}))
 	if rep.Doctor != nil && (rep.Doctor.Wedged || rep.Doctor.Detail != "") {
 		fmt.Printf("doctor: wedged=%v detail=%q\n", rep.Doctor.Wedged, rep.Doctor.Detail)
+	}
+	if rep.OwnerGate == "off" {
+		fmt.Println("⚠ owner gate: OFF (SPYDER_OWNER_GATE=off): any caller that reaches the port acts as this Mac's owner")
+	}
+	if rep.SudoGrants != nil {
+		for _, p := range rep.SudoGrants.Problems() {
+			fmt.Printf("⚠ sudo: %s\n", p)
+		}
 	}
 	if len(rep.InFlight) > 0 {
 		fmt.Println("in_flight:")

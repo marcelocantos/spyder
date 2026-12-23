@@ -5,6 +5,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/marcelocantos/spyder/internal/localauth"
+	"github.com/marcelocantos/spyder/internal/wedge"
 )
 
 // mcpCall is one MCP request to base/mcp with optional extra headers.
@@ -315,5 +317,17 @@ func TestListenIPv6TwinHoldsTheLoopbackPort(t *testing.T) {
 			}
 			t.Errorf("listenIPv6Twin(%q) = %v, %v; want nothing", other, ln, err)
 		}
+	}
+}
+
+// At start the daemon records what it found about the sudo grants, so
+// health shows a live grant for the old helper.
+func TestReportSudoGrantsRecordsForHealth(t *testing.T) {
+	reportSudoGrants(context.Background(), func(context.Context) wedge.SudoGrants {
+		return wedge.SudoGrants{LegacyHelper: wedge.GrantPresent, LegacyHelperPath: "/opt/homebrew/bin/spyder-killusbmuxd", Recovery: wedge.GrantAbsent}
+	})
+	g := wedge.LastSudoGrants()
+	if g == nil || g.LegacyHelper != wedge.GrantPresent || len(g.Problems()) == 0 {
+		t.Fatalf("recorded grants: %+v", g)
 	}
 }

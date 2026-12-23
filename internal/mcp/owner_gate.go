@@ -314,6 +314,14 @@ func OwnerGateOff() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv(OwnerGateEnv)), "off")
 }
 
+// ownerGateState is "off" or "on", for the health surface.
+func ownerGateState() string {
+	if OwnerGateOff() {
+		return "off"
+	}
+	return "on"
+}
+
 // WarnIfOwnerGateOff logs, at daemon start, that the gate is off.
 func WarnIfOwnerGateOff() {
 	if OwnerGateOff() {

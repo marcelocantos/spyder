@@ -17,6 +17,7 @@ import (
 
 	"github.com/marcelocantos/spyder/internal/adbserver"
 	"github.com/marcelocantos/spyder/internal/goios"
+	spydermcp "github.com/marcelocantos/spyder/internal/mcp"
 	"github.com/marcelocantos/spyder/internal/wedge"
 )
 
@@ -69,7 +70,8 @@ xcrun devicectl's view and go-ios's usbmux view.
                      /etc/sudoers.d/. Run it again after upgrading from
                      a spyder that granted the spyder-killusbmuxd
                      helper: that grant let any process running as you
-                     become root.
+                     become root. Doctor and the daemon's start report
+                     such a grant, and a missing current one.
 `)
 			return
 		default:
@@ -79,6 +81,9 @@ xcrun devicectl's view and go-ios's usbmux view.
 	}
 
 	report := probeDevices()
+	g := sudoGrantProbe()
+	report.SudoGrants = &g
+	report.OwnerGateOff = report.OwnerGateOff || spydermcp.OwnerGateOff()
 	// Share diagnosis with wedge monitor / health surfaces (🎯T99.6).
 	detail := "healthy"
 	if report.UsbmuxWedge {
@@ -140,7 +145,8 @@ xcrun devicectl's view and go-ios's usbmux view.
 // unfixed reports findings --fix does not cure: iOS setup pressure and a
 // current adb Local Network fault (🎯T196.1).
 func (r doctorReport) unfixed() bool {
-	return len(r.IOSSetupPressure) > 0 || r.adbLocalNetDenied()
+	return len(r.IOSSetupPressure) > 0 || r.adbLocalNetDenied() || r.OwnerGateOff ||
+		(r.SudoGrants != nil && r.SudoGrants.LegacyHelper == wedge.GrantPresent)
 }
 
 // doctorReport is the result of one device-stack probe.
@@ -163,6 +169,13 @@ type doctorReport struct {
 	// ADBChargeUnknown: this macOS does not expose the responsibility
 	// call, so Spyder cannot attribute or auto-recover the adb server.
 	ADBChargeUnknown bool `json:"adb_charge_unknown,omitempty"`
+	// SudoGrants: whether a grant from an older spyder (for the
+	// user-replaceable spyder-killusbmuxd helper) is still live, and
+	// whether the current grant is in place.
+	SudoGrants *wedge.SudoGrants `json:"sudo_grants,omitempty"`
+	// OwnerGateOff: the running daemon (or this shell, for a `spyder
+	// serve` started from it) has SPYDER_OWNER_GATE=off.
+	OwnerGateOff bool `json:"owner_gate_off,omitempty"`
 }
 
 // adbLocalNetStale bounds how old a recorded Local Network fault may be
@@ -182,7 +195,8 @@ func (r doctorReport) adbLocalNetDenied() bool {
 // list`, classifies the result. UsbmuxWedge fires when devicectl
 // sees N>0 connected iOS devices and usbmux sees fewer.
 func probeDevices() doctorReport {
-	r := doctorReport{IOSSetupPressure: daemonSetupPressure()}
+	pressure, gateOff := daemonHealthFindings()
+	r := doctorReport{IOSSetupPressure: pressure, OwnerGateOff: gateOff}
 	if ln, err := adbserver.LoadLocalNetwork(); err == nil {
 		r.ADBLocalNetwork = &ln
 	}
@@ -277,21 +291,45 @@ func probeDevices() doctorReport {
 	return r
 }
 
-func daemonSetupPressure() []goios.SetupPressure {
+// daemonHealthFindings reads the running daemon's iOS setup pressure and
+// whether its owner gate is off. Both are empty when no daemon answers.
+func daemonHealthFindings() ([]goios.SetupPressure, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	raw, err := getHealth(ctx)
 	if err != nil {
-		return nil
+		return nil, false
 	}
-	var report doctorReport
+	var report struct {
+		IOSSetupPressure []goios.SetupPressure `json:"ios_setup_pressure"`
+		OwnerGate        string                `json:"owner_gate"`
+	}
 	if json.Unmarshal(raw, &report) != nil {
-		return nil
+		return nil, false
 	}
-	return report.IOSSetupPressure
+	return report.IOSSetupPressure, report.OwnerGate == "off"
+}
+
+// sudoGrantProbe asks which passwordless sudo grants are in place. It
+// reads the sudoers file or lists with `sudo -n -l`, and runs nothing.
+var sudoGrantProbe = func() wedge.SudoGrants {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return wedge.ProbeSudoGrants(ctx, wedge.RealSudoProbe())
 }
 
 func printDoctorReport(r doctorReport) {
+	if r.OwnerGateOff {
+		fmt.Println("⚠ owner gate: OFF (" + spydermcp.OwnerGateEnv + "=off). Any process, emulator guest or app that reaches the daemon's port can act as this Mac's owner. Unset it and restart the daemon.")
+	}
+	if g := r.SudoGrants; g != nil {
+		for _, p := range g.Problems() {
+			fmt.Printf("⚠ sudo: %s.\n", p)
+		}
+		if len(g.Problems()) == 0 {
+			fmt.Printf("✓ sudo: the grant for `%s` is in place and no grant from an older spyder is (%s)\n", strings.Join(usbmuxdKill, " "), g.Source)
+		}
+	}
 	if r.ADBServerPID != 0 {
 		fmt.Printf("adb server:              pid %d, Local Network charged to %s\n", r.ADBServerPID, orNone(r.ADBChargedTo))
 	}
@@ -417,49 +455,48 @@ func installSudoers() {
 
 	content := sudoersContent(user)
 
-	tmp, err := os.CreateTemp("", "spyder-sudoers.*.tmp")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "doctor: tempfile: %v\n", err)
-		os.Exit(3)
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if _, err := tmp.WriteString(content); err != nil {
-		_ = tmp.Close()
-		fmt.Fprintf(os.Stderr, "doctor: write tempfile: %v\n", err)
-		os.Exit(3)
-	}
-	if err := tmp.Close(); err != nil {
-		fmt.Fprintf(os.Stderr, "doctor: close tempfile: %v\n", err)
-		os.Exit(3)
-	}
-
-	// Validate the sudoers syntax before asking sudo to install it.
-	if vErr := exec.Command("visudo", "-c", "-f", tmpPath).Run(); vErr != nil {
-		fmt.Fprintf(os.Stderr, "doctor: visudo rejected the generated sudoers content (%v)\n", vErr)
+	// Check the syntax before asking for a password; visudo reads stdin.
+	check := exec.Command("visudo", "-c", "-f", "-")
+	check.Stdin = strings.NewReader(content)
+	if out, vErr := check.CombinedOutput(); vErr != nil {
+		fmt.Fprintf(os.Stderr, "doctor: visudo rejected the generated sudoers content (%v): %s\n", vErr, strings.TrimSpace(string(out)))
 		fmt.Fprintf(os.Stderr, "  content was:\n%s\n", content)
 		os.Exit(3)
 	}
 
 	const dest = "/etc/sudoers.d/spyder-killusbmuxd"
 	// sudo ignores sudoers.d files with a dot in the name, so the staged
-	// copy is inert until the rename.
+	// copy is inert until the rename. The content goes to root on stdin
+	// and is written straight into the root-owned directory: no copy in a
+	// directory this account can write, which another process could swap
+	// between the check and the install. visudo checks the staged file
+	// before it goes live, and a rejected one is removed.
 	const staged = dest + ".new"
 	fmt.Printf("doctor: installing sudoers entry at %s (one sudo prompt incoming)…\n", dest)
 	fmt.Printf("        entry: %s ALL=(root) NOPASSWD: %s\n", user, strings.Join(usbmuxdKill, " "))
-	script := fmt.Sprintf("install -m 0440 -o root -g wheel %q %q && visudo -c -f %q >/dev/null && mv -f %q %q",
-		tmpPath, staged, staged, staged, dest)
-	cmd := exec.Command("sudo", "/bin/sh", "-c", script)
+	cmd := exec.Command("sudo", "/bin/sh", "-c", installSudoersScript(staged, dest))
+	cmd.Stdin = strings.NewReader(content)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	cmd.Stdin = os.Stdin
 	if err := cmd.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "doctor: sudo install failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "  content was:\n%s\n", content)
 		os.Exit(2)
 	}
 	fmt.Println()
 	fmt.Println("doctor: installed. From now on, `spyder doctor --fix` runs without a password prompt.")
 	fmt.Println("        An entry from an older spyder (for the spyder-killusbmuxd helper) was replaced by this one.")
+}
+
+// installSudoersScript is the root shell script that writes stdin to
+// staged with mode 0440, checks it with visudo and moves it to dest,
+// removing it if anything fails. sudo reads the password from the
+// terminal, not stdin, so stdin carries the content.
+func installSudoersScript(staged, dest string) string {
+	return fmt.Sprintf("set -e; umask 0337; rm -f %[1]q; trap 'rm -f %[1]q' EXIT; "+
+		"cat > %[1]q; chown root:wheel %[1]q; chmod 0440 %[1]q; "+
+		"visudo -c -f %[1]q >/dev/null; mv -f %[1]q %[2]q; trap - EXIT",
+		staged, dest)
 }
 
 // sudoersContent builds the body of /etc/sudoers.d/spyder-killusbmuxd
