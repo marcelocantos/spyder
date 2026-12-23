@@ -16,6 +16,7 @@ import (
 
 	"github.com/marcelocantos/spyder/internal/agent"
 	"github.com/marcelocantos/spyder/internal/appchannel"
+	"github.com/marcelocantos/spyder/internal/localauth"
 )
 
 // lanHosts returns the LAN IPv4 candidates an app should dial to
@@ -994,9 +995,25 @@ var appCallArgKeys = map[string]bool{
 	"timeout_ms": true,
 }
 
-// handleAppCall forwards an arbitrary RPC the app advertised in hello.
-// Prefer fixed app_* tools for engine methods; use this for game-private commands.
+// appCallContext is the context a caller-chosen app method is called under.
+// It carries the caller's proof that it is this Mac's owner (the local
+// credential), which the commentary methods need (appchannel.OwnerOnly), and
+// nothing else of the caller's: an app call is bounded by its own timeout.
+func appCallContext(ctx context.Context) context.Context {
+	if localauth.Trusted(ctx) {
+		return appchannel.WithOwner(context.Background())
+	}
+	return context.Background()
+}
+
+// handleAppCall is handleAppCallContext for a caller that has shown nothing.
 func (h *Handler) handleAppCall(args map[string]any) (*mcpgo.CallToolResult, error) {
+	return h.handleAppCallContext(context.Background(), args)
+}
+
+// handleAppCallContext forwards an arbitrary RPC the app advertised in hello.
+// Prefer fixed app_* tools for engine methods; use this for game-private commands.
+func (h *Handler) handleAppCallContext(ctx context.Context, args map[string]any) (*mcpgo.CallToolResult, error) {
 	s, errRes := h.requireSession(args)
 	if errRes != nil {
 		return errRes, nil
@@ -1032,7 +1049,7 @@ func (h *Handler) handleAppCall(args map[string]any) (*mcpgo.CallToolResult, err
 	if ms, ok := args["timeout_ms"].(float64); ok && ms > 0 {
 		timeout = time.Duration(ms) * time.Millisecond
 	}
-	res, err := s.Call(context.Background(), method, params, timeout)
+	res, err := s.Call(appCallContext(ctx), method, params, timeout)
 	if err != nil {
 		// 🎯T123: a failed call names the method, shows the advertised
 		// example_params, and summarises what was actually sent.

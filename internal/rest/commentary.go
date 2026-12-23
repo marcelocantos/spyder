@@ -120,7 +120,9 @@ func (ch *commentaryHandler) serveCall(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "no such session", http.StatusNotFound)
 			return
 		}
-		params := map[string]any{"ready": *body.Ready, "ttl_ms": body.TTLMS, "reason": body.Reason}
+		// The app caps a lease too; spyder passes on no more than it honours.
+		ttl := min(max(body.TTLMS, 0), appchannel.MaxLeaseTTLMS)
+		params := map[string]any{"ready": *body.Ready, "ttl_ms": ttl, "reason": body.Reason}
 		ch.forward(w, r, s, "commentary_heard", params, func(raw msgpack.RawMessage) {
 			var out any
 			if appchannel.UnpackParams(raw, &out) != nil {
@@ -169,11 +171,16 @@ func (ch *commentaryHandler) serveCall(w http.ResponseWriter, r *http.Request) {
 func (ch *commentaryHandler) forward(w http.ResponseWriter, r *http.Request, s appSession, method string, params any, ok func(msgpack.RawMessage)) {
 	ctx, cancel := context.WithTimeout(r.Context(), commentaryCallTimeout)
 	defer cancel()
-	raw, err := s.Call(ctx, method, params, commentaryCallTimeout)
+	// serveCall checked the caller's credential: this is the owner's call.
+	raw, err := s.Call(appchannel.WithOwner(ctx), method, params, commentaryCallTimeout)
 	if err != nil {
 		var rpc *appchannel.RPCError
 		if errors.As(err, &rpc) && rpc.Code == appchannel.ErrCodeUnsupported {
 			http.Error(w, "the app does not support "+method, http.StatusNotImplemented)
+			return
+		}
+		if errors.As(err, &rpc) && rpc.Code == appchannel.ErrCodeOwnerOnly {
+			http.Error(w, rpc.Message, http.StatusForbidden)
 			return
 		}
 		http.Error(w, err.Error(), http.StatusBadGateway)

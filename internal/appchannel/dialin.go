@@ -290,8 +290,13 @@ func (d *DialIn) handle(conn net.Conn) {
 		globalSlots:   d.mgr.appSlots,
 		DialIn:        true,
 		Peer:          deviceID,
-		// The dial-in port authorized this peer before reading a byte.
-		commentary: d.mgr.commentary,
+	}
+	// Microphone audio is taken only from a device the Mac can vouch for: a
+	// tailnet node, proved by tailscale whois. A loopback dial-in is any
+	// process on this Mac, and a LAN one (SPYDER_DIAL_IN_ALLOW) is an
+	// address, not a device.
+	if strings.HasPrefix(deviceID, DialInTailnetPrefix) {
+		s.commentary = d.mgr.commentary
 	}
 	gate := func(h *Hello) error {
 		if d.ctx.Err() != nil { // closed during the handshake: no ack

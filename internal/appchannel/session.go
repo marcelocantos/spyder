@@ -178,6 +178,9 @@ type Session struct {
 	// micDropped counts refused audio frames since the last mic_state.
 	commentary *CommentaryStream
 	micDropped atomic.Uint64
+	// micSource is the source the app last named in a mic_state ("mic", or
+	// "feed" for injected audio); a string.
+	micSource atomic.Value
 }
 
 // ProgressPush is the app → spyder beat while main-thread work is queued.
@@ -254,6 +257,10 @@ func (s *Session) Call(ctx context.Context, method string, params any, timeout t
 		err := s.closeErr
 		s.mu.Unlock()
 		return nil, fmt.Errorf("appchannel: session closed: %w", err)
+	}
+	if err := s.ownerOnlyRefusal(ctx, method); err != nil {
+		s.mu.Unlock()
+		return nil, err
 	}
 	if s.hello != nil && !s.supportsLocked(method) {
 		s.mu.Unlock()

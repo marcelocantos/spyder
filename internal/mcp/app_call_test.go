@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/marcelocantos/spyder/internal/appchannel"
+	"github.com/marcelocantos/spyder/internal/localauth"
 )
 
 func TestAppMethodsAndCall_DiscoverAndInvoke(t *testing.T) {
@@ -268,5 +269,45 @@ func TestAppMethodsToolsDispatchKnown(t *testing.T) {
 		if err != nil && strings.Contains(err.Error(), "unknown tool") {
 			t.Errorf("dispatcher rejects %q: %v", name, err)
 		}
+	}
+}
+
+// The commentary methods are the owner's: app_call, app_calls_batch and the
+// app_call builtin inside app_exec all refuse them for a caller that has not
+// shown the local credential, and the call never reaches the app.
+func TestAppCall_CommentaryMethodsNeedLocalAuth(t *testing.T) {
+	h := startAppChannelHandler(t)
+	_, port := openListener(t, h)
+	client := dialSmoke(t, port, []string{appchannel.MethodPing, "commentary_heard", "commentary_set", "commentary_feed"})
+	defer client.close()
+	sid := waitForAppSession(t, h)
+
+	refused := func(what string, r callToolResultForTest) {
+		t.Helper()
+		if body := resultText(t, &r); !strings.Contains(body, "this Mac's owner") {
+			t.Errorf("%s: want an owner-only refusal, got: %s", what, body)
+		}
+	}
+	for _, method := range []string{"commentary_heard", "commentary_set", "commentary_feed"} {
+		refused("app_call "+method, dispatchJSON(t, h, "app_call", map[string]any{
+			"session_id": sid, "method": method, "params": map[string]any{"ready": true, "on": true},
+		}))
+	}
+	refused("app_calls_batch", dispatchJSON(t, h, "app_calls_batch", map[string]any{
+		"session_id": sid, "calls": []any{map[string]any{"method": "commentary_set", "params": map[string]any{"on": true}}},
+	}))
+	refused("app_exec", dispatchJSON(t, h, "app_exec", map[string]any{
+		"script": `app_call(session_id="` + sid + `", method="commentary_heard", params={"ready": True})`,
+	}))
+	if client.lastAppCallMethod != "" {
+		t.Fatalf("a commentary call reached the app without the credential: %q", client.lastAppCallMethod)
+	}
+
+	// The same call from a caller that showed the credential goes through.
+	res, err := h.Dispatch(localauth.WithTrusted(context.Background()), "app_call", map[string]any{
+		"session_id": sid, "method": "commentary_heard", "params": map[string]any{"ready": true},
+	})
+	if err != nil || res.IsError || client.lastAppCallMethod != "commentary_heard" {
+		t.Fatalf("the owner's app_call: err %v, result %+v, app saw %q", err, res, client.lastAppCallMethod)
 	}
 }

@@ -75,6 +75,15 @@ func TestCommentaryCallsReachTheApp(t *testing.T) {
 		t.Errorf("heard params = %v", p)
 	}
 
+	// A lease is passed on for no longer than the app honours.
+	for asked, want := range map[string]int{"999999999": appchannel.MaxLeaseTTLMS, "-5": 0} {
+		h.serveCall(httptest.NewRecorder(), trusted(httptest.NewRequest(http.MethodPost, CommentaryHeardPath,
+			strings.NewReader(`{"session":"s1","ready":true,"ttl_ms":`+asked+`}`))))
+		if p := app.params.(map[string]any); p["ttl_ms"] != want {
+			t.Errorf("ttl_ms %s was passed on as %v, want %d", asked, p["ttl_ms"], want)
+		}
+	}
+
 	w = httptest.NewRecorder()
 	h.serveCall(w, trusted(httptest.NewRequest(http.MethodPost, CommentaryHeardPath, strings.NewReader(`{"session":"gone","ready":true}`))))
 	if w.Code != http.StatusNotFound {

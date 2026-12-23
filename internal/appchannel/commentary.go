@@ -7,8 +7,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
+	"unicode"
 )
 
 // Spoken commentary (docs/commentary.md). A dev build that was told to listen
@@ -53,6 +56,85 @@ const commentaryKeepBytes = 4 << 20
 // commentaryEventOverhead is what an event without audio counts for.
 const commentaryEventOverhead = 256
 
+// maxMicContextBytes bounds the game state one mic_context push carries: it
+// becomes a line under a note, and it is kept in the same bounded stream as
+// the audio. An app channel frame may be 16 MiB; a state past this bound is
+// dropped.
+const maxMicContextBytes = 16 << 10
+
+// maxAppTextBytes bounds each string an app says about itself or its
+// listen (its name, its version, a state, an error). They reach notes in an
+// agent's thread and notices on the Mac.
+const maxAppTextBytes = 200
+
+// MaxLeaseTTLMS is the longest "heard" lease spyder passes on, whatever the
+// caller asks: the app honours no more.
+const MaxLeaseTTLMS = 10000
+
+// OwnerOnly reports whether an app method is one only this Mac's owner may
+// call. The commentary methods open a microphone (commentary_heard), undo or
+// set the owner's mute (commentary_set) and put audio of the caller's
+// choosing on the way to an agent's thread (commentary_feed), so no generic
+// passthrough (app_call, app_calls_batch, app_exec) reaches them for a
+// caller that has not shown the daemon's local credential. The whole
+// prefix is closed, so a commentary method added later starts closed.
+func OwnerOnly(method string) bool { return strings.HasPrefix(method, "commentary_") }
+
+type ownerKey struct{}
+
+// WithOwner marks ctx as a call made for this Mac's owner: the caller
+// showed the daemon's local credential (localauth.Trusted). Session.Call
+// refuses an OwnerOnly method under any other context.
+func WithOwner(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ownerKey{}, true)
+}
+
+func ownerCall(ctx context.Context) bool {
+	v, _ := ctx.Value(ownerKey{}).(bool)
+	return v
+}
+
+// ownerOnlyRefusal is why Call will not send method on this session under
+// ctx, or nil.
+func (s *Session) ownerOnlyRefusal(ctx context.Context, method string) error {
+	if !OwnerOnly(method) {
+		return nil
+	}
+	if !ownerCall(ctx) {
+		return &RPCError{Code: ErrCodeOwnerOnly, Message: fmt.Sprintf(
+			"%q is for this Mac's owner: only a caller that shows the daemon's local credential (X-Spyder-Local-Auth, as the spyder CLI does) may call it", method)}
+	}
+	if s.commentary == nil {
+		// Its microphone would open and its audio would be dropped here.
+		return &RPCError{Code: ErrCodeOwnerOnly, Message: fmt.Sprintf(
+			"%q refused: spyder takes commentary only from a loopback listener or a tailnet dial-in, and this session is neither", method)}
+	}
+	return nil
+}
+
+// plainText is s as short plain text on one line: control and formatting
+// characters (line breaks, bidi overrides, zero-width marks) become spaces,
+// runs of space collapse, and the result is cut to max bytes on a rune
+// boundary.
+func plainText(s string, max int) string {
+	s = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) || r == unicode.ReplacementChar {
+			return ' '
+		}
+		return r
+	}, s)), " ")
+	if len(s) <= max {
+		return s
+	}
+	cut := max
+	for cut > 0 && !utf8RuneStart(s[cut]) {
+		cut--
+	}
+	return strings.TrimSpace(s[:cut])
+}
+
+func utf8RuneStart(b byte) bool { return b&0xC0 != 0x80 }
+
 // CommentaryEvent is one thing an app said about its listen, as a reader of
 // the stream sees it. N orders events within one daemon run (Epoch).
 type CommentaryEvent struct {
@@ -82,6 +164,15 @@ type CommentaryEvent struct {
 	TMS   int64  `json:"t_ms,omitempty"`
 	PCM   []byte `json:"pcm,omitempty"`
 	Value any    `json:"value,omitempty"`
+
+	// cost is what the event counts for in the stream's bound besides its
+	// audio: the packed size of a context's state.
+	cost int
+}
+
+// size is what the event counts for in the stream's bound.
+func (ev *CommentaryEvent) size() int {
+	return len(ev.PCM) + ev.cost + commentaryEventOverhead
 }
 
 // CommentaryStream is the ordered record of commentary events from every
@@ -116,9 +207,9 @@ func (c *CommentaryStream) add(ev CommentaryEvent) {
 	ev.N = c.next
 	c.next++
 	c.events = append(c.events, ev)
-	c.bytes += len(ev.PCM) + commentaryEventOverhead
+	c.bytes += ev.size()
 	for c.bytes > commentaryKeepBytes && len(c.events) > 1 {
-		c.bytes -= len(c.events[0].PCM) + commentaryEventOverhead
+		c.bytes -= c.events[0].size()
 		c.events = c.events[1:]
 	}
 	if ev.Kind == CommentaryState {
@@ -169,7 +260,7 @@ func (c *CommentaryStream) Wait(ctx context.Context, n uint64) ([]CommentaryEven
 func (m *Manager) Commentary() *CommentaryStream { return m.commentary }
 
 func (s *Session) commentaryEvent(kind string) CommentaryEvent {
-	ev := CommentaryEvent{Kind: kind, Session: s.ID, BundleID: s.BundleID()}
+	ev := CommentaryEvent{Kind: kind, Session: s.ID, BundleID: plainText(s.BundleID(), maxAppTextBytes)}
 	if s.listener != nil {
 		ev.Device = s.listener.Key.DeviceID
 	}
@@ -177,7 +268,12 @@ func (s *Session) commentaryEvent(kind string) CommentaryEvent {
 		ev.Device = s.Peer
 	}
 	if h := s.HelloInfo(); h != nil {
-		ev.AppName, ev.AppVersion = h.AppName, h.AppVersion
+		ev.AppName, ev.AppVersion = plainText(h.AppName, maxAppTextBytes), plainText(h.AppVersion, maxAppTextBytes)
+	}
+	// Audio that was not a microphone's says so on every event, so a reader
+	// that joins mid-listen cannot take it for speech.
+	if src, _ := s.micSource.Load().(string); src != "" && src != "mic" {
+		ev.Source = src
 	}
 	return ev
 }
@@ -213,6 +309,8 @@ func (s *Session) handleCommentaryPush(env *Envelope) bool {
 		if c == nil || UnpackParams(env.Params, &p) != nil {
 			return true
 		}
+		p.State, p.Source, p.Error = plainText(p.State, maxAppTextBytes), plainText(p.Source, maxAppTextBytes), plainText(p.Error, maxAppTextBytes)
+		s.micSource.Store(p.Source)
 		ev := s.commentaryEvent(CommentaryState)
 		ev.State, ev.Source, ev.Rate, ev.WallMS, ev.Error = p.State, p.Source, p.Rate, p.WallMS, p.Error
 		ev.Dropped = s.micDropped.Swap(0)
@@ -235,11 +333,11 @@ func (s *Session) handleCommentaryPush(env *Envelope) bool {
 			TMS   int64 `msgpack:"t_ms"`
 			State any   `msgpack:"state"`
 		}
-		if c == nil || UnpackParams(env.Params, &p) != nil {
+		if c == nil || len(env.Params) > maxMicContextBytes || UnpackParams(env.Params, &p) != nil {
 			return true
 		}
 		ev := s.commentaryEvent(CommentaryContext)
-		ev.TMS, ev.Value = p.TMS, jsonSafe(p.State)
+		ev.TMS, ev.Value, ev.cost = p.TMS, jsonSafe(p.State), len(env.Params)
 		c.add(ev)
 	default:
 		return false
