@@ -75,7 +75,10 @@ func TestServeEnvTakesTheRelayToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(out), pigeonRelayTokenEnv) || strings.Contains(string(out), "child-must-not-see-this") {
-		t.Errorf("a child process inherited the relay token:\n%s", out)
+		// Never print the child's environment: it may hold the token.
+		t.Errorf("a child process inherited the relay token (variable present: %t, value present: %t)",
+			strings.Contains(string(out), pigeonRelayTokenEnv),
+			strings.Contains(string(out), "child-must-not-see-this"))
 	}
 	if !strings.Contains(string(out), pigeonRelayEnv+"=") {
 		t.Errorf("the relay setting should stay in the environment, not be taken with the secret")
