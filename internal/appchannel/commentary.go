@@ -25,8 +25,12 @@ const (
 	// listen started, stopped, or could not start.
 	PushMicState = "mic_state"
 	// PushMicContext: {t_ms, state} — the game's own state slice, once a
-	// second while listening.
+	// second while speech is going out.
 	PushMicContext = "mic_context"
+	// PushMicSpeech: {on, t_ms} — the app's voice detector heard speech
+	// start (its audio follows, from a moment before) or stop. Between
+	// stops and starts nothing is sent: silence costs nothing.
+	PushMicSpeech = "mic_speech"
 )
 
 // Commentary event kinds.
@@ -34,6 +38,7 @@ const (
 	CommentaryState   = "state"
 	CommentaryAudio   = "audio"
 	CommentaryContext = "context"
+	CommentarySpeech  = "speech"
 )
 
 // maxMicFrameBytes bounds one audio frame: a second of 48 kHz stereo 16-bit.
@@ -62,12 +67,15 @@ type CommentaryEvent struct {
 	AppVersion string `json:"app_version,omitempty"`
 
 	// state
-	State   string `json:"state,omitempty"` // off | opening | listening | denied | error
+	State   string `json:"state,omitempty"` // ready | opening | listening | off | denied | error
 	Source  string `json:"source,omitempty"`
 	Rate    int    `json:"rate,omitempty"`
 	WallMS  int64  `json:"wall_ms,omitempty"`
 	Error   string `json:"error,omitempty"`
 	Dropped uint64 `json:"dropped,omitempty"` // audio frames refused since the last state
+
+	// speech
+	On bool `json:"on,omitempty"`
 
 	// audio (PCM is base64 in JSON) and context
 	Seq   uint64 `json:"seq,omitempty"`
@@ -86,8 +94,9 @@ type CommentaryStream struct {
 	bytes   int
 	next    uint64
 	changed chan struct{}
-	// listening is the sessions whose last state was not off, so a session
-	// that drops mid-listen is closed for the reader.
+	// listening is the sessions whose last state was not off (ready,
+	// opening or listening), so a session that drops is closed for the
+	// reader.
 	listening map[string]CommentaryEvent
 }
 
@@ -113,7 +122,7 @@ func (c *CommentaryStream) add(ev CommentaryEvent) {
 		c.events = c.events[1:]
 	}
 	if ev.Kind == CommentaryState {
-		if ev.State == "opening" || ev.State == "listening" {
+		if ev.State == "ready" || ev.State == "opening" || ev.State == "listening" {
 			c.listening[ev.Session] = ev
 		} else {
 			delete(c.listening, ev.Session)
@@ -208,6 +217,18 @@ func (s *Session) handleCommentaryPush(env *Envelope) bool {
 		ev.State, ev.Source, ev.Rate, ev.WallMS, ev.Error = p.State, p.Source, p.Rate, p.WallMS, p.Error
 		ev.Dropped = s.micDropped.Swap(0)
 		slog.Info("appchannel: commentary", "session_id", s.ID, "bundle_id", ev.BundleID, "state", p.State, "source", p.Source)
+		c.add(ev)
+	case PushMicSpeech:
+		s.noteProgress()
+		var p struct {
+			On  bool  `msgpack:"on"`
+			TMS int64 `msgpack:"t_ms"`
+		}
+		if c == nil || UnpackParams(env.Params, &p) != nil {
+			return true
+		}
+		ev := s.commentaryEvent(CommentarySpeech)
+		ev.On, ev.TMS = p.On, p.TMS
 		c.add(ev)
 	case PushMicContext:
 		var p struct {

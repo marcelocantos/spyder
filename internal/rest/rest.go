@@ -53,20 +53,25 @@ func NewHandler(h *spydermcp.Handler) http.Handler {
 	return NewHandlerWithCommentary(h, nil)
 }
 
-// NewHandlerWithCommentary is NewHandler plus the commentary stream
-// (commentary.go) over commentary, which may be nil.
-func NewHandlerWithCommentary(h *spydermcp.Handler, commentary *appchannel.CommentaryStream) http.Handler {
+// NewHandlerWithCommentary is NewHandler plus the commentary stream and its
+// calls back to an app (commentary.go), over the app channel manager, which
+// may be nil.
+func NewHandlerWithCommentary(h *spydermcp.Handler, apps *appchannel.Manager) http.Handler {
+	ch := &commentaryHandler{session: managerSessions(apps)}
+	if apps != nil {
+		ch.stream = apps.Commentary()
+	}
 	return &restHandler{
 		h:          h,
 		stream:     NewStreamHandler(h),
-		commentary: &commentaryHandler{stream: commentary},
+		commentary: ch,
 	}
 }
 
 type restHandler struct {
 	h          *spydermcp.Handler
 	stream     http.Handler
-	commentary http.Handler
+	commentary *commentaryHandler
 }
 
 func (rh *restHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -119,6 +124,10 @@ func (rh *restHandler) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == CommentaryPath {
 		rh.commentary.ServeHTTP(w, r)
+		return
+	}
+	if r.URL.Path == CommentaryHeardPath || r.URL.Path == CommentaryScreenshotPath {
+		rh.commentary.serveCall(w, r)
 		return
 	}
 	// Health is a GET-only pull of the daemon's in-process model (🎯T90.3),

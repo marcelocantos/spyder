@@ -637,7 +637,7 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 		server.WithHeartbeatInterval(30*time.Second),
 		// 🎯T307: leases record the process on the other end of the connection.
 		server.WithHTTPContextFunc(requester.WithRequest)))
-	mux.Handle(rest.Prefix, rest.NewHandlerWithCommentary(handler, appChanMgr.Commentary()))
+	mux.Handle(rest.Prefix, rest.NewHandlerWithCommentary(handler, appChanMgr))
 	// 🎯T91.5 the single-page dashboard over the app-channel surface.
 	// REST for mutations; 🎯T139 Verify live feed at /ws/verify.
 	dash := dashboard.NewHandler()
