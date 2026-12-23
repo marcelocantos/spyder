@@ -146,6 +146,8 @@ func TestAndroidBusyFileUpdating(t *testing.T) {
 		{"updater committed, writer alive", "state=idle\npid=4242\n" + at(0) + "updating=723\nrunning=4242\n", time.Second, AudioUpdating},
 		{"install finished: the process is gone", "state=idle\npid=4242\n" + at(0) + "updating=723\nrunning=5000\n", time.Second, AudioSilent},
 		{"claim left by a stuck app", "state=idle\npid=4242\n" + at(0) + "updating=723\nrunning=4242\n", 10 * time.Minute, AudioSilent},
+		{"future claim, writer alive", "state=idle\npid=4242\n" + at(0) + "updating=723\nrunning=4242\n", -time.Hour, AudioSilent},
+		{"claim a little ahead of the host clock", "state=idle\npid=4242\n" + at(0) + "updating=723\nrunning=4242\n", -10 * time.Second, AudioUpdating},
 		{"no claim", "state=idle\npid=4242\n" + at(0) + "running=4242\n", time.Second, AudioSilent},
 		{"a bad version is no claim", "state=idle\npid=4242\n" + at(0) + "updating=x\nrunning=4242\n", time.Second, AudioSilent},
 		{"recording outranks the update", "state=recording\npid=4242\n" + at(0) + "updating=723\nrunning=4242\n", time.Second, AudioRecording},

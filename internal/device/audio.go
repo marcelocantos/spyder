@@ -28,7 +28,8 @@ import (
 // AudioUse is what spyder could tell about one app's audio.
 type AudioUse struct {
 	Package string `json:"package"`
-	// Kind is AudioRecording, AudioPlaying, AudioSilent or AudioUnknown.
+	// Kind is AudioRecording, AudioPlaying, AudioUpdating, AudioSilent or
+	// AudioUnknown.
 	Kind string `json:"kind"`
 	// Source is AudioFromApp (the app's own BusyFile) or AudioFromSystem
 	// (the platform's audio service or process list).
@@ -74,6 +75,8 @@ type AudioProber interface {
 //	state=recording|playing|idle
 //	pid=<the writing process>   (Android)
 //	at=<unix milliseconds of the last write>
+//	updating=<versionCode>      (Android only: the app's own updater has
+//	                             committed a silent install of that version)
 //
 // While it is recording or playing the app rewrites it every
 // BusyHeartbeat, so a file left behind by an app that died says so by
@@ -90,6 +93,13 @@ const (
 	// after two minutes, so a claim older than this is a stuck app, not an
 	// install in flight.
 	updatingFresh = 3 * time.Minute
+	// busySkew is how far ahead of the host's clock a claim's time may be
+	// and still count as written "now". The Android claim is stamped by
+	// the phone and read against the host clock, so the two clocks may
+	// disagree; anything later than this is not a clock difference, it is
+	// a claim that would otherwise stay fresh for as long as its process
+	// lives.
+	busySkew = 30 * time.Second
 )
 
 // busyNow is the clock a claim's age is read against.
@@ -106,9 +116,16 @@ type busyClaim struct {
 }
 
 // fresh says whether the claim was written recently enough to believe an
-// install is still in flight. A claim with no time is not fresh.
+// install is still in flight. A claim with no time is not fresh, and
+// neither is one dated beyond busySkew in the future. The age is read
+// against the host clock: the Android probe returns no device time, so
+// busySkew absorbs a difference between the two.
 func (c busyClaim) fresh() bool {
-	return !c.at.IsZero() && busyNow().Sub(c.at) < updatingFresh
+	if c.at.IsZero() {
+		return false
+	}
+	age := busyNow().Sub(c.at)
+	return age >= -busySkew && age < updatingFresh
 }
 
 // parseBusyFile reads BusyFile's text. A file that is absent or empty is

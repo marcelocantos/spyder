@@ -615,7 +615,18 @@ func TestAnOrderLeavesABuildTheAppIsInstallingItself(t *testing.T) {
 		w.installed["FOLD"] = Installed{Present: true, VersionCode: "0", UpdatedAt: t0.Add(-time.Hour)}
 		w.sounding = "com.example.app is installing an update of itself: spyder-busy says its updater is installing version 1"
 	})
-	m, _ := start(t, w)
+	args := w.args(filepath.Join(t.TempDir(), "orders.json"))
+	args.Match = func(context.Context, DeviceRef, Build, *Installed) (func() error, string, error) {
+		return func() error { return nil }, "", nil
+	}
+	m, err := Open(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { m.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
 	if _, err := m.Add(order(fold)); err != nil {
 		t.Fatal(err)
 	}
@@ -631,7 +642,10 @@ func TestAnOrderLeavesABuildTheAppIsInstallingItself(t *testing.T) {
 		w.installed["FOLD"] = Installed{Present: true, VersionCode: "1", UpdatedAt: t0.Add(time.Minute)}
 		w.sounding = ""
 	})
-	eventually(t, "up to date", func() bool { return m.List()[0].Status["Fold"].State == StateUpToDate })
+	eventually(t, "up to date by SHA", func() bool {
+		st := m.List()[0].Status["Fold"]
+		return st.State == StateUpToDate && strings.Contains(st.Detail, "already on version")
+	})
 	if w.count() != 0 {
 		t.Fatalf("installed a build the device already held: %v", w.installs)
 	}
