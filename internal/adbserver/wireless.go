@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -373,14 +374,21 @@ func personalDevice(inv *inventory.Store, id string) bool {
 func connect(ctx context.Context, adb string, inv *inventory.Store, found []service) (advertised, connected map[string]bool) {
 	advertised, connected = map[string]bool{}, map[string]bool{}
 	candidates := map[string]string{}
+	addresses := map[string][]string{}
 	for _, s := range found {
 		if id := s.candidate(inv); id != "" {
 			advertised[id] = true
 			reconnects.advertised(id, s.address, now())
 			candidates[s.address] = id
+			if !slices.Contains(addresses[id], s.address) {
+				addresses[id] = append(addresses[id], s.address)
+			}
 			candidates[s.instance+"."+connectService] = id
 		}
 	}
+	// Before anything trusts an attachment: a dead one would pass for its
+	// phone and suppress a connect to the phone's new address.
+	attached.check(ctx, adb, addresses, now())
 	// A blocker describes this discovery round only. In particular the
 	// last device leaving the network produces an empty candidate set.
 	blockers.Range(func(key, _ any) bool {
@@ -424,6 +432,11 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 		}
 		if id != "" {
 			connected[id] = true
+			address := t.Name // or an mDNS name, which outlives a port change
+			if !slices.Contains(addresses[id], address) && len(addresses[id]) > 0 && strings.Contains(address, connectService) {
+				address = addresses[id][0]
+			}
+			attached.proven(t, id, address, now())
 			reconnects.seen(id, now())
 			noteReachable(id, t.Name)
 		}
@@ -457,6 +470,7 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 			for _, t := range ParseTransports(raw) {
 				if t.Name == s.address && t.serial(ctx, adb, inv) == id {
 					connected[id] = true
+					attached.proven(t, id, s.address, now())
 					break
 				}
 			}
@@ -511,6 +525,7 @@ func WatchWireless(ctx context.Context, adb string, sink notice.Sink) {
 		if !last.IsZero() && start.Round(0).Sub(last.Round(0))-start.Sub(last) > sleptAfter {
 			slog.Info("adb: the Mac slept; retrying wireless reconnects")
 			reconnects.woke()
+			attached.woke(start)
 		}
 		last = start
 		if len(inv.Entries()) > 0 {

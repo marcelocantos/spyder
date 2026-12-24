@@ -32,11 +32,13 @@ func wirelessFixture(t *testing.T) func(string, string) {
 	chargeOf = func(pid int) (int, string) { return pid, "/test/adb" }
 	resetLocalNetMemory()
 	reconnects = newReconnectGovernor()
+	attached = newLiveness()
 	usbAttached = map[string]bool{}
 	t.Cleanup(func() {
 		serverPIDOf, chargeOf = oldPID, oldCharge
 		resetLocalNetMemory()
 		reconnects = newReconnectGovernor()
+		attached = newLiveness()
 		usbAttached = map[string]bool{}
 	})
 	write := func(name, body string) {
@@ -61,6 +63,7 @@ case "$1" in
   mv "$SPYDER_DATA_DIR/tmp" "$SPYDER_DATA_DIR/devices";;
  -s|-t)
   case "$4" in
+   :) test ! -e "$SPYDER_DATA_DIR/silent" || exec sleep 60;;
    getprop) case "$2" in 8) exec sleep 10;; 6) echo WRONG;; *) echo PHONE;; esac;;
    umask*) test "$1 $2" = "-s PHONE" || exit 1; cat > "$SPYDER_DATA_DIR/key";;
    '{ printf '*)

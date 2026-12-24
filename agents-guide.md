@@ -2405,6 +2405,16 @@ the downtime, how many mappings came back, and the adb and Unity
 processes it saw. A run never fails to start because the server is down:
 any adb call starts it again.
 
+spyder starts the server with `ADB_TCP_KEEPALIVE_INTERVAL=0`. adb's
+default probes every wireless phone each second, which keeps a sleeping
+phone awake. In its place spyder checks a wireless attachment only when
+the phone stops advertising wireless debugging for 15 s, advertises a new
+address, or the Mac has slept, and disconnects it after 10 s of silence.
+A phone that answers but stays unadvertised is checked again after 5 min,
+then less often, down to every 30 min. If you start an adb server
+yourself, set the same variable. `spyder doctor` warns when the running
+server lacks it.
+
 ### Wi-Fi reachability (🎯T260)
 
 A mesh access point can keep stale state for a client and drop the
