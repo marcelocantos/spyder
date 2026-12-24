@@ -44,6 +44,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/marcelocantos/spyder/internal/boundedexec"
 	"github.com/marcelocantos/spyder/internal/paths"
 )
 
@@ -334,13 +335,7 @@ func serverPID(addr string) int {
 	if err != nil {
 		return 0
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), lsofTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "lsof", "-nP", "-t", "-iTCP:"+port, "-sTCP:LISTEN")
-	// lsof forks a helper that outlives it and holds the output open; on a
-	// busy Mac that stopped wireless discovery for over a minute (🎯T357).
-	cmd.WaitDelay = 100 * time.Millisecond
-	out, err := cmd.Output()
+	out, err := boundedexec.Output(context.Background(), lsofTimeout, "lsof", "-nP", "-t", "-iTCP:"+port, "-sTCP:LISTEN")
 	if err != nil {
 		return 0
 	}

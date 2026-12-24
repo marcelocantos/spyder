@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/marcelocantos/spyder/internal/boundedexec"
 )
 
 // Host is the machine as the watcher sees it. Each probe may fail; a
@@ -56,9 +58,7 @@ type LabJob struct {
 const probeTimeout = 10 * time.Second
 
 func run(ctx context.Context, name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, name, args...).Output()
+	out, err := boundedexec.Output(ctx, probeTimeout, name, args...)
 	return string(out), err
 }
 

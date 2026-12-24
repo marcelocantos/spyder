@@ -7,6 +7,7 @@
 package listenpreflight
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -14,6 +15,9 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
+
+	"github.com/marcelocantos/spyder/internal/boundedexec"
 )
 
 // DaemonPort is the default HTTP port for the shipped brew service and the
@@ -38,13 +42,16 @@ func AnyTCPListener(port int) (bool, error) {
 	return probeWithBind(port)
 }
 
+// lsofTimeout bounds lsof; past it the bind probe answers instead.
+const lsofTimeout = 10 * time.Second
+
 func probeWithLsof(port int) (bool, error) {
 	lsof, err := exec.LookPath("lsof")
 	if err != nil {
 		return false, err
 	}
 	spec := fmt.Sprintf("-iTCP:%d", port)
-	out, err := exec.Command(lsof, "-nP", spec, "-sTCP:LISTEN", "-t").Output()
+	out, err := boundedexec.Output(context.Background(), lsofTimeout, lsof, "-nP", spec, "-sTCP:LISTEN", "-t")
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 && len(out) == 0 {

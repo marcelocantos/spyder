@@ -10,13 +10,14 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/danielpaulus/go-ios/ios"
+
+	"github.com/marcelocantos/spyder/internal/boundedexec"
 	"github.com/marcelocantos/spyder/internal/goios"
 	"github.com/marcelocantos/spyder/internal/inventory"
 )
@@ -185,10 +186,13 @@ func probeIOSLock(ctx context.Context, id string) (bool, string, error) {
 	return true, "", nil
 }
 
+// hostHelperTimeout bounds lsof and pgrep.
+const hostHelperTimeout = 5 * time.Second
+
 // Transport numbers are unique only for the lifetime of one server.
 // Query the actual listener, including a private adb server used by a lab.
 func transportServer(ctx context.Context, platform string) string {
-	var cmd *exec.Cmd
+	var helper []string
 	switch platform {
 	case "android":
 		port := os.Getenv("ANDROID_ADB_SERVER_PORT")
@@ -213,14 +217,13 @@ func transportServer(ctx context.Context, platform string) string {
 		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
 			return ""
 		}
-		cmd = exec.CommandContext(ctx, "lsof", "-nP", "-iTCP:"+port, "-sTCP:LISTEN", "-t")
+		helper = []string{"lsof", "-nP", "-iTCP:" + port, "-sTCP:LISTEN", "-t"}
 	case "ios":
-		cmd = exec.CommandContext(ctx, "pgrep", "-x", "usbmuxd")
+		helper = []string{"pgrep", "-x", "usbmuxd"}
 	default:
 		return ""
 	}
-	cmd.WaitDelay = 100 * time.Millisecond // lsof's helper outlives it and holds the output open
-	out, err := cmd.Output()
+	out, err := boundedexec.Output(ctx, hostHelperTimeout, helper[0], helper[1:]...)
 	pid := strings.TrimSpace(string(out))
 	if err != nil {
 		return ""
