@@ -54,16 +54,27 @@ function takeAuthFromFragment() {
   return true;
 }
 takeAuthFromFragment();
+// The credential arrived after the page was built: what was refused without
+// it can be asked for again.
+function onUnlock() {
+  $("authbar").classList.add("hidden");
+  verifyLinkedMisses.clear();
+  restartVerifyWS();
+}
 // Registered before the tab router's own hashchange listener, so a
 // fragment that arrives in an open page is taken before the router reads it.
-window.addEventListener("hashchange", () => { if (takeAuthFromFragment()) restartVerifyWS(); });
+window.addEventListener("hashchange", () => {
+  if (!takeAuthFromFragment()) return;
+  onUnlock();
+  // A fragment that names a tab is reloaded by the router below.
+  if (!location.hash) showTab(curTab, true);
+});
 function storedAuth() {
   let cred = null;
   try { cred = localStorage.getItem(AUTH_KEY); } catch (e) {}
   return /^[0-9a-f]{64}$/.test(cred || "") ? cred : null;
 }
-function ownerHeaders(h) {
-  const cred = storedAuth();
+function ownerHeaders(h, cred = storedAuth()) {
   if (cred) h[AUTH_HEADER] = cred;
   return h;
 }
@@ -76,13 +87,29 @@ async function isOwnerRefusal(res) {
   if (res.status !== 403) return false;
   try { return (await res.clone().json()).error === "owner_credential_required"; } catch (e) { return false; }
 }
+// Every owner request goes through ownerFetch, which holds a refusal against
+// the credential that request carried. If another has been stored since (a
+// second tab unlocked while this one waited), the refusal is out of date:
+// ask again with the new one. A refused call ran nothing, so asking again is
+// safe. Only a refusal of what is stored now locks the tab.
+async function ownerFetch(url, opts = {}) {
+  for (;;) {
+    const cred = storedAuth();
+    const res = await fetch(url, {...opts, headers: ownerHeaders({...opts.headers}, cred)});
+    if (!(await isOwnerRefusal(res))) return res;
+    const now = storedAuth();
+    if (now && now !== cred) continue;
+    noteOwnerRefusal();
+    return res;
+  }
+}
 // A refusal for want of the credential shows the banner; a stored credential
 // the daemon refused is stale (the daemon made a new one) and is dropped.
 function noteOwnerRefusal() {
   try { localStorage.removeItem(AUTH_KEY); } catch (e) {}
   $("authbar").classList.remove("hidden");
   // A table still waiting for its first answer will not get one.
-  for (const td of document.querySelectorAll("td")) if (td.textContent.startsWith("Loading")) td.textContent = LOCKED;
+  for (const td of document.querySelectorAll("td.loading")) { td.textContent = LOCKED; td.classList.remove("loading"); }
 }
 // What an owner control says in place while the tab is locked; the bar at
 // the top carries the one thing to do.
@@ -100,8 +127,7 @@ $("auth-copy").onclick = async () => {
 // stored, so it unlocks too without a reload.
 window.addEventListener("storage", (ev) => {
   if (ev.key !== AUTH_KEY || !storedAuth()) return;
-  $("authbar").classList.add("hidden");
-  restartVerifyWS();
+  onUnlock();
   showTab(curTab, true);
 });
 // One authenticated read of an owner route: "refused" (the daemon said 403
@@ -109,7 +135,7 @@ window.addEventListener("storage", (ev) => {
 // (no answer at all: the daemon is restarting or the network is out).
 async function probeOwner() {
   try {
-    const res = await fetch("/stream/stats", {headers: ownerHeaders({}), cache: "no-store"});
+    const res = await ownerFetch("/stream/stats", {cache: "no-store"});
     return (await isOwnerRefusal(res)) ? "refused" : "up";
   } catch (e) { return "down"; }
 }
@@ -130,18 +156,40 @@ function toast(msg, isErr) {
   t._h = setTimeout(() => t.classList.add("hidden"), isErr ? 6000 : 2500);
 }
 
+// ---- late answers ---------------------------------------------------------
+// An answer can arrive long after its question: the owner has picked another
+// app, slice or window, or a later request has already painted. Every answer
+// that paints a panel goes through whenCurrent. context() names what the
+// question is about; if it has changed by the time the answer (or the error)
+// is in, or a request made after this one has painted the same slot, the
+// answer is dropped. A slow poll still paints: only a later answer beats it.
+let asked = 0;
+const painted = new Map(); // slot -> number of the request now showing
+async function whenCurrent(slot, context, request, use, fail) {
+  const n = ++asked, was = context();
+  let value, err, failed = false;
+  try { value = await request(); } catch (e) { err = e; failed = true; }
+  if (context() !== was || n < (painted.get(slot) || 0)) return;
+  painted.set(slot, n);
+  if (!failed) {
+    try { use(value); return; } catch (e) { err = e; }
+  }
+  fail(err);
+}
+const selectedApp = () => sel;
+const anyContext = () => "";
+
 // callTool POSTs to the spyder REST surface and returns the tool's result. If
 // any content block is an image (e.g. app_screenshot returns a text summary
 // AND an image block), it's returned as {image}. Otherwise the first text
 // block is parsed as JSON. Throws on tool/transport error.
 async function callTool(tool, args) {
-  const res = await fetch("/api/v1/" + tool, {
-    method: "POST", headers: ownerHeaders({"Content-Type": "application/json"}),
+  const res = await ownerFetch("/api/v1/" + tool, {
+    method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify(args || {}),
   });
   if (!res.ok) {
     if (await isOwnerRefusal(res)) {
-      noteOwnerRefusal();
       const err = new Error(LOCKED);
       err.ownerRefused = true;
       throw err;
@@ -184,13 +232,15 @@ function markUnsupportedTabs() {
 }
 
 // ---- app list -------------------------------------------------------------
-async function refreshApps() {
-  let sessions = [];
-  try {
-    const r = await callTool("app_channel_list", {});
+function refreshApps() {
+  return whenCurrent("apps", anyContext, () => callTool("app_channel_list", {}), (r) => {
+    const sessions = [];
     for (const l of (r.listeners || [])) for (const s of (l.sessions || [])) sessions.push(s);
     $("conn").textContent = sessions.length + " app" + (sessions.length === 1 ? "" : "s");
-  } catch (e) { $("conn").textContent = "offline"; }
+    showApps(sessions);
+  }, () => { $("conn").textContent = "offline"; showApps([]); });
+}
+function showApps(sessions) {
   appInfo.clear();
   for (const s of sessions) appInfo.set(s.session_id, s);
   markUnsupportedTabs();
@@ -281,30 +331,24 @@ async function loadTweaks() {
   if (lacks("tweak_list")) { none(true); return; }
   none(false);
   const id = sel;
-  let list;
-  try { list = await callTool("app_tweak_list", {session_id: id}); }
-  catch (e) {
-    if (id !== sel) return;
-    if (e.unsupported) none(true); else toast(e.message, true);
-    return;
-  }
-  if (id !== sel) return;
-  none(!list.length);
-  body.replaceChildren();
-  for (const tw of list) {
-    const tr = document.createElement("tr");
-    setHTML(tr, html`<td class="name">${tw.name}</td><td></td>
-      <td class="def">${fmt(tw.default)}</td><td></td>`);
-    const inp = document.createElement("input");
-    inp.className = "tw"; inp.value = fmt(tw.value);
-    inp.oninput = () => inp.classList.add("dirty");
-    inp.onkeydown = (e) => { if (e.key === "Enter") setTweak(tw.name, inp); };
-    tr.children[1].appendChild(inp);
-    const b = document.createElement("button");
-    b.className = "sm"; b.textContent = "Set"; b.onclick = () => setTweak(tw.name, inp);
-    tr.children[3].appendChild(b);
-    body.appendChild(tr);
-  }
+  await whenCurrent("tweaks", selectedApp, () => callTool("app_tweak_list", {session_id: id}), (list) => {
+    none(!list.length);
+    body.replaceChildren();
+    for (const tw of list) {
+      const tr = document.createElement("tr");
+      setHTML(tr, html`<td class="name">${tw.name}</td><td></td>
+        <td class="def">${fmt(tw.default)}</td><td></td>`);
+      const inp = document.createElement("input");
+      inp.className = "tw"; inp.value = fmt(tw.value);
+      inp.oninput = () => inp.classList.add("dirty");
+      inp.onkeydown = (e) => { if (e.key === "Enter") setTweak(tw.name, inp); };
+      tr.children[1].appendChild(inp);
+      const b = document.createElement("button");
+      b.className = "sm"; b.textContent = "Set"; b.onclick = () => setTweak(tw.name, inp);
+      tr.children[3].appendChild(b);
+      body.appendChild(tr);
+    }
+  }, (e) => { if (e.unsupported) none(true); else toast(e.message, true); });
 }
 async function setTweak(name, inp) {
   let value = inp.value.trim();
@@ -325,19 +369,23 @@ $("tw-reset-all").onclick = async () => {
 // ---- logs -----------------------------------------------------------------
 function startLogPoll() {
   $("log-body").replaceChildren(); logDropped = 0;
+  $("log-stat").textContent = "";
+  // Reading a line takes it from the app, so one read at a time: two in
+  // flight could land out of order and lose the earlier lines.
+  let busy = false;
   const tick = async () => {
-    try {
-      const r = await callTool("app_log_get", {session_id: sel});
+    if (busy) return;
+    busy = true;
+    await whenCurrent("log", selectedApp, () => callTool("app_log_get", {session_id: sel}), (r) => {
       logDropped += (r.dropped_lines || 0);
       for (const ln of (r.lines || [])) appendLog(ln);
       $("log-stat").textContent = logDropped ? ("(" + logDropped + " dropped)") : "";
-    } catch (e) {
+    }, (e) => {
       // The log is the app's to give once: reading it takes the lines, so
       // it is the owner's. Anything else is transient.
-      if (e.ownerRefused) {
-        $("log-stat").textContent = LOCKED;
-      }
-    }
+      if (e.ownerRefused) $("log-stat").textContent = LOCKED;
+    });
+    busy = false;
   };
   tick();
   logTimer = setInterval(tick, 1500);
@@ -365,29 +413,40 @@ function renderFmt(ln) {
 $("log-clear").onclick = () => { $("log-body").replaceChildren(); };
 
 // ---- state ----------------------------------------------------------------
+let stateApp = null, curSlice = null; // whose state the tab shows, and which slice
 async function loadSlices() {
   const box = $("state-slices"); box.replaceChildren();
-  let slices = [];
-  if (!lacks("state_query")) {
-    try { const r = await callTool("app_state_slices", {session_id: sel}); slices = r.slices || []; }
-    catch (e) { if (!e.unsupported) { toast(e.message, true); setHTML(box, html``); $("state-body").textContent = e.message; return; } }
-  }
-  $("state-refresh").classList.toggle("hidden", !slices.length);
-  $("state-body").classList.toggle("hidden", !slices.length);
-  if (!slices.length) { setHTML(box, html`<span class="muted">This build of ${appName()} has no state to show.</span>`); return; }
-  box.replaceChildren();
-  for (const sl of slices) {
-    const name = typeof sl === "string" ? sl : sl.name;
-    const el = document.createElement("div");
-    el.className = "slice"; el.textContent = name;
-    el.onclick = () => { for (const x of box.children) x.classList.remove("sel"); el.classList.add("sel"); loadState(name); };
-    box.appendChild(el);
-  }
+  const body = $("state-body");
+  if (stateApp !== sel) { stateApp = sel; curSlice = null; body.textContent = "Pick a slice."; }
+  const id = sel;
+  const show = (slices) => {
+    $("state-refresh").classList.toggle("hidden", !slices.length);
+    body.classList.toggle("hidden", !slices.length);
+    if (!slices.length) { setHTML(box, html`<span class="muted">This build of ${appName()} has no state to show.</span>`); return; }
+    box.replaceChildren();
+    for (const sl of slices) {
+      const name = typeof sl === "string" ? sl : sl.name;
+      const el = document.createElement("div");
+      el.className = "slice" + (name === curSlice ? " sel" : ""); el.textContent = name;
+      el.onclick = () => { for (const x of box.children) x.classList.remove("sel"); el.classList.add("sel"); loadState(name); };
+      box.appendChild(el);
+    }
+  };
+  await whenCurrent("slices", selectedApp,
+    async () => lacks("state_query") ? [] : (await callTool("app_state_slices", {session_id: id})).slices || [],
+    show, (e) => {
+      if (e.unsupported) { show([]); return; }
+      toast(e.message, true);
+      body.classList.remove("hidden");
+      body.textContent = e.message;
+    });
 }
-async function loadState(slice) {
-  $("state-body").textContent = "…";
-  try { const r = await callTool("app_state", {session_id: sel, slice}); $("state-body").textContent = JSON.stringify(r, null, 2); }
-  catch (e) { $("state-body").textContent = e.message; }
+function loadState(slice) {
+  curSlice = slice;
+  const body = $("state-body");
+  body.textContent = "…";
+  return whenCurrent("state", () => sel + "\n" + curSlice, () => callTool("app_state", {session_id: sel, slice}),
+    (r) => { body.textContent = JSON.stringify(r, null, 2); }, (e) => { body.textContent = e.message; });
 }
 $("state-refresh").onclick = loadSlices;
 
@@ -402,11 +461,11 @@ async function grabScreenshot(id, isThumb) {
   // Verify's owner gates use workflow-captured physical screenshots. An app
   // screenshot here can disturb the game while the owner is inspecting it.
   if (curTab === "verify" || lacks("screenshot_app", id)) return;
-  try {
-    // inline: the dashboard renders the frame as a data: URL, so it
-    // needs the image bytes, not the daemon-side saved-file path that
-    // app_screenshot returns by default (T114).
-    const r = await callTool("app_screenshot", {session_id: id, inline: true});
+  // inline: the dashboard renders the frame as a data: URL, so it
+  // needs the image bytes, not the daemon-side saved-file path that
+  // app_screenshot returns by default (T114). A frame is cached under its
+  // own app; only the panel and its errors belong to the selected one.
+  await whenCurrent("shot:" + id, anyContext, () => callTool("app_screenshot", {session_id: id, inline: true}), (r) => {
     if (!r.image) return;
     const url = safeImg("data:" + r.image.mimeType + ";base64," + r.image.data);
     if (!url) return;
@@ -422,11 +481,14 @@ async function grabScreenshot(id, isThumb) {
       }
     }
     if (id === sel && !isThumb) paintPanel(id);
-  } catch (e) { if (!isThumb) toast(e.message, true); }
+  }, (e) => { if (!isThumb && id === sel) toast(e.message, true); });
 }
 function paintPanel(id) {
   const c = shots[id];
-  if (lacks("screenshot_app", id)) { setHTML($("shot-wrap"), html`<div class="muted">This build of ${appName(id)} can't send screenshots.</div>`); return; }
+  const unsupported = lacks("screenshot_app", id);
+  $("shot-auto").disabled = $("shot-take").disabled = unsupported;
+  $("shot-meta").textContent = "—";
+  if (unsupported) { setHTML($("shot-wrap"), html`<div class="muted">This build of ${appName(id)} can't send screenshots.</div>`); return; }
   if (!c) { setHTML($("shot-wrap"), html`<div class="muted">No image.</div>`); return; }
   setHTML($("shot-wrap"), html`<img src="${safeImg(c.url)}">`);
   const dims = c.w ? `${c.w}×${c.h}` : "";
@@ -456,10 +518,9 @@ const K_VIDEO = 0x53503256;  // "SP2V" server→player H.264
 const K_SDLEVT = 0x53503249; // "SP2I" player→server SDL_Event
 let streamWS = null, streamDec = null, streamCfg = false, streamFrames = 0;
 
-async function loadStreamServers() {
+function loadStreamServers() {
   const box = $("stream-server");
-  try {
-    const r = await fetch("/stream/servers").then(x => x.json());
+  return whenCurrent("servers", anyContext, () => fetch("/stream/servers").then(x => x.json()), (r) => {
     const servers = r.servers || [];
     const prev = box.value;
     box.replaceChildren();
@@ -471,7 +532,7 @@ async function loadStreamServers() {
     if (prev) box.value = prev;
     $("stream-stat").textContent = servers.length
       ? `${servers.length} streaming server(s)` : "no streaming servers (launch a game with a stream server via spyder)";
-  } catch (e) { $("stream-stat").textContent = "offline"; }
+  }, () => { $("stream-stat").textContent = "offline"; });
 }
 
 // ---- stream bandwidth (🎯T283) ---------------------------------------------
@@ -487,20 +548,21 @@ function bwDur(ms) {
   return s < 120 ? s + " s" : Math.floor(s / 60) + " min " + (s % 60) + " s";
 }
 function bwKB(b) { return (b / 1000).toFixed(b < 10000 ? 1 : 0) + " KB"; }
-async function loadBandwidth() {
+function loadBandwidth() {
   const body = $("bw-body");
-  let r;
-  try {
-    // The bandwidth table is the owner's: it needs the credential.
-    const resp = await fetch("/stream/stats", {headers: ownerHeaders({})});
-    if (await isOwnerRefusal(resp)) {
-      noteOwnerRefusal();
-      setHTML(body, html`<tr><td colspan="12" class="muted">${LOCKED}</td></tr>`);
-      return;
-    }
-    r = await resp.json();
-  } catch (e) { setHTML(body, html`<tr><td colspan="12" class="muted">offline</td></tr>`); return; }
-  const rows = r.sessions || [];
+  const note = (msg) => setHTML(body, html`<tr><td colspan="12" class="muted">${msg}</td></tr>`);
+  // The bandwidth table is the owner's: it needs the credential.
+  const read = async () => {
+    const resp = await ownerFetch("/stream/stats");
+    return (await isOwnerRefusal(resp)) ? null : resp.json();
+  };
+  return whenCurrent("bw", anyContext, read, (r) => {
+    if (!r) { note(LOCKED); return; }
+    showBandwidth(r.sessions || []);
+  }, () => note("offline"));
+}
+function showBandwidth(rows) {
+  const body = $("bw-body");
   if (!rows.length) {
     setHTML(body, html`<tr><td colspan="12" class="muted">No stream sessions yet.</td></tr>`);
     return;
@@ -698,15 +760,12 @@ function renderNetwork(devs) {
   })}`);
   for (const b of document.querySelectorAll(".net-reconnect")) b.onclick = () => netReconnect(b.dataset.device, b.dataset.name, b);
 }
-async function loadNetwork() {
+function loadNetwork() {
   $("net-stat").textContent = "loading…";
-  try {
-    const body = await callTool("devices", {platform: "all"});
+  return whenCurrent("net", anyContext, () => callTool("devices", {platform: "all"}), (body) => {
     renderNetwork(Array.isArray(body) ? body : (body.devices || []));
     $("net-stat").textContent = "";
-  } catch (e) {
-    $("net-stat").textContent = e.message;
-  }
+  }, (e) => { $("net-stat").textContent = e.message; });
 }
 // ---- idle halt (🎯T308) ---------------------------------------------------
 let idleTimer = null;
@@ -743,21 +802,20 @@ function renderIdle(st) {
   for (const b of document.querySelectorAll(".idle-keep")) b.onclick = () => idleKeep("keep", b.dataset.device);
   for (const b of document.querySelectorAll(".idle-unkeep")) b.onclick = () => idleKeep("unkeep", b.dataset.device);
 }
-async function loadIdle() {
-  try {
-    renderIdle(await callTool("idle_halt", {}));
-  } catch (e) {
-    $("idle-stat").textContent = e.message;
-  }
+function loadIdle() {
+  return whenCurrent("idle", anyContext, () => callTool("idle_halt", {}), renderIdle,
+    (e) => { $("idle-stat").textContent = e.message; });
 }
 async function idleKeep(action, device) {
   try {
     const args = {action, device};
     if (action === "keep") Object.assign(args, {for: "2h", reason: "dashboard", owner: "dashboard"});
-    renderIdle(await callTool("idle_halt", args));
+    await callTool("idle_halt", args);
   } catch (e) {
     toast(e.message, true);
+    return;
   }
+  await loadIdle();
 }
 $("idle-refresh").onclick = () => loadIdle();
 
@@ -794,26 +852,23 @@ function startBattPoll(sampleNow) {
 async function loadBattery(sampleNow) {
   const spec = BATT_WIN[battWin] || BATT_WIN["6h"];
   $("batt-stat").textContent = sampleNow ? "sampling…" : "loading…";
-  let body;
-  try {
-    const args = { since: spec.since };
-    if (spec.bucket) args.bucket_s = spec.bucket;
-    // Sampling the devices now is an owner verb; without the credential the
-    // daemon refuses the whole call, so ask for the stored history alone.
-    if (sampleNow && storedAuth()) args.sample = true;
-    body = await callTool("battery_history", args);
-  } catch (e) {
+  const args = { since: spec.since };
+  if (spec.bucket) args.bucket_s = spec.bucket;
+  // Sampling the devices now is an owner verb; without the credential the
+  // daemon refuses the whole call, so ask for the stored history alone.
+  if (sampleNow && storedAuth()) args.sample = true;
+  await whenCurrent("battery", () => battWin, () => callTool("battery_history", args), (body) => {
+    const samples = body.samples || [];
+    const latest = body.latest || [];
+    renderBattChart(samples, spec.ms, spec.bucket || 60);
+    const nDev = latest.length;
+    $("batt-stat").textContent = nDev
+      ? (nDev + " device" + (nDev === 1 ? "" : "s") + " · " + samples.length + " samples")
+      : "No samples yet. The daemon records charge every minute while devices are connected.";
+  }, (e) => {
     $("batt-stat").textContent = e.message;
     toast(e.message, true);
-    return;
-  }
-  const samples = body.samples || [];
-  const latest = body.latest || [];
-  renderBattChart(samples, spec.ms, spec.bucket || 60);
-  const nDev = latest.length;
-  $("batt-stat").textContent = nDev
-    ? (nDev + " device" + (nDev === 1 ? "" : "s") + " · " + samples.length + " samples")
-    : "No samples yet. The daemon records charge every minute while devices are connected.";
+  });
 }
 function battLabel(s) { return s.alias || s.device_id || "?"; }
 function battColor(id) {
@@ -1115,8 +1170,7 @@ async function maybeOpenHashRun() {
   if (!id || verifyRuns.has(id) || verifyLinkedMisses.has(id)) return;
   let rep;
   try {
-    const resp = await fetch("/verify/runs/" + encodeURIComponent(id) + "/report.json", {headers: ownerHeaders({})});
-    if (await isOwnerRefusal(resp)) noteOwnerRefusal();
+    const resp = await ownerFetch("/verify/runs/" + encodeURIComponent(id) + "/report.json");
     if (!resp.ok) { verifyLinkedMisses.add(id); return; }
     rep = await resp.json();
   } catch (e) { verifyLinkedMisses.add(id); return; }
@@ -1316,7 +1370,6 @@ function startVerifyWS() {
       verifyWSFails++;
       if (await probeOwner() === "refused") {
         if (verifyWS !== ws) return;
-        noteOwnerRefusal();
         $("verify-stat").textContent = LOCKED;
         return;
       }
@@ -1432,13 +1485,12 @@ async function loadVerifyDetail(run, step, card) {
   card.dTitle.textContent = (step.number ? step.number + "  " : "") + (step.label || step.id);
   card.dMeta.textContent = "Loading…";
   card.dBody.replaceChildren();
-  let d;
-  try { d = await callTool("verify_detail", {run_id: run.run_id, step_id: step.id}); }
-  catch (e) {
-    if (verifyDetailKey === key) { card.dMeta.textContent = e.message; verifyDetailKey = ""; }
-    return;
-  }
-  if (verifyDetailKey !== key) return;
+  await whenCurrent("detail", () => verifyDetailKey,
+    () => callTool("verify_detail", {run_id: run.run_id, step_id: step.id}),
+    (d) => showVerifyDetail(run, step, card, d),
+    (e) => { card.dMeta.textContent = e.message; verifyDetailKey = ""; });
+}
+function showVerifyDetail(run, step, card, d) {
   const meta = [step.id, step.type, step.status];
   if (step.judgment && step.type === "human_gate") meta.push(step.judgment + " judgment");
   if (step.duration_ms) meta.push(step.duration_ms + "ms");
@@ -1744,6 +1796,7 @@ async function answerVerifyGate(gate, choice, card) {
     return;
   }
   card.error.textContent = "";
+  const key = `${gate.run_id}:${gate.step_id}`;
   try {
     await callTool("verify_answer", {
       run_id: gate.run_id, gate_id: gate.step_id, choice_id: choice.id, comment: text
@@ -1751,7 +1804,9 @@ async function answerVerifyGate(gate, choice, card) {
     verifyDrafts.delete(`${gate.run_id}:${gate.step_id}`);
     toast("answered " + choice.id);
   } catch (e) {
-    card.error.textContent = e.message;
+    // By now the card may be asking something else.
+    if (card.gateKey === key) card.error.textContent = e.message;
+    else toast("Answer not sent: " + e.message, true);
   }
 }
 

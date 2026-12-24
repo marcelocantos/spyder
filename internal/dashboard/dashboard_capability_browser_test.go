@@ -27,9 +27,8 @@ import (
 // SPYDER_SHOT_DIR, when set, receives screenshots of each state.
 func TestDashboard_LockedAndUnsupported(t *testing.T) {
 	chromePath := findChrome(t)
-	var locked atomic.Bool
 	var badCalls atomic.Int32
-	locked.Store(true)
+	cred := strings.Repeat("ab", 32)
 
 	reply := func(w http.ResponseWriter, v any) {
 		text, _ := json.Marshal(v)
@@ -49,12 +48,12 @@ func TestDashboard_LockedAndUnsupported(t *testing.T) {
 			badCalls.Add(1)
 			http.Error(w, "called a method the app lacks", http.StatusInternalServerError)
 		case "app_log_get":
-			if locked.Load() {
+			if r.Header.Get("X-Spyder-Local-Auth") != cred {
 				w.WriteHeader(http.StatusForbidden)
 				_, _ = w.Write([]byte(`{"error":"owner_credential_required","message":"long internal text"}`))
 				return
 			}
-			reply(w, map[string]any{"lines": []any{}})
+			reply(w, map[string]any{"lines": []any{map[string]any{"format": "lap done"}}})
 		default:
 			reply(w, map[string]any{})
 		}
@@ -142,14 +141,21 @@ func TestDashboard_LockedAndUnsupported(t *testing.T) {
 	}
 	shot("locked")
 
-	// Unlocking in another tab unlocks this one.
-	locked.Store(false)
-	if _, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`localStorage.setItem('spyder-local-auth', 'ab'.repeat(32));
-		window.dispatchEvent(new StorageEvent('storage', {key: 'spyder-local-auth'})); true`)); err != nil {
-		t.Fatalf("store as another tab would: %v", err)
+	// Unlocking in a second tab unlocks this one, and the owner's read of
+	// the log then works here.
+	other, closeOther := chromedp.NewContext(ctx)
+	defer closeOther()
+	if err := chromedp.Do(other, chromedp.Navigate(srv.URL+dashboard.Path+"#auth="+cred)); err != nil {
+		t.Fatalf("unlock in a second tab: %v", err)
 	}
-	if err := chromedp.Do(ctx, chromedp.WaitNotVisible(`#authbar`)); err != nil {
-		t.Fatalf("unlock from another tab: %v", err)
+	if err := chromedp.Do(ctx,
+		chromedp.WaitNotVisible(`#authbar`),
+		chromedp.WaitVisible(`#log-body .logline`),
+	); err != nil {
+		t.Fatalf("first tab after the unlock: %v", err)
+	}
+	if got := text("#log-stat"); got != "" {
+		t.Errorf("unlocked log tab still says %q", got)
 	}
 	shot("unlocked")
 	if n := badCalls.Load(); n != 0 {
