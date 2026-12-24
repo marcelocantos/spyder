@@ -119,9 +119,6 @@ func getprop(t adbserver.Transport, key string) string {
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "adb", append(t.Selector(), "shell", "getprop", key)...).Output()
 	if err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			adbserver.NoAnswer(t.Selector()...)
-		}
 		return ""
 	}
 	return strings.TrimSpace(string(out))

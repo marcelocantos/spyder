@@ -5,12 +5,10 @@ package adbserver
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
 	"os/exec"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,7 +16,6 @@ import (
 	"time"
 
 	"github.com/grandcat/zeroconf"
-
 	"github.com/marcelocantos/spyder/internal/inventory"
 	"github.com/marcelocantos/spyder/internal/notice"
 )
@@ -153,11 +150,6 @@ func (t Transport) serial(ctx context.Context, adb string, inv *inventory.Store)
 	}
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout())
 	defer cancel()
-	defer func() {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			NoAnswer(t.Selector()...)
-		}
-	}()
 	id, err := run(ctx, adb, "-t", t.Number, "shell", "getprop", "ro.serialno")
 	if err != nil || !known(inv, id) {
 		return ""
@@ -285,17 +277,9 @@ func (s service) candidate(inv *inventory.Store) string {
 	if err != nil || addr.Port() == 0 || !(addr.Addr().IsPrivate() || addr.Addr().IsLinkLocalUnicast()) {
 		return ""
 	}
-	if id := instanceSerial(s.instance); known(inv, id) {
-		return id
-	}
-	return ""
-}
-
-// instanceSerial is the hardware serial an adb mDNS instance name carries.
-func instanceSerial(instance string) string {
-	name, ok := strings.CutPrefix(instance, "adb-")
+	name, ok := strings.CutPrefix(s.instance, "adb-")
 	i := strings.LastIndexByte(name, '-')
-	if !ok || i <= 0 || i == len(name)-1 {
+	if !ok || i <= 0 || i == len(name)-1 || !known(inv, name[:i]) {
 		return ""
 	}
 	return name[:i]
@@ -389,19 +373,14 @@ func personalDevice(inv *inventory.Store, id string) bool {
 func connect(ctx context.Context, adb string, inv *inventory.Store, found []service) (advertised, connected map[string]bool) {
 	advertised, connected = map[string]bool{}, map[string]bool{}
 	candidates := map[string]string{}
-	addresses := map[string][]string{}
 	for _, s := range found {
 		if id := s.candidate(inv); id != "" {
 			advertised[id] = true
 			reconnects.advertised(id, s.address, now())
 			candidates[s.address] = id
-			if !slices.Contains(addresses[id], s.address) {
-				addresses[id] = append(addresses[id], s.address)
-			}
 			candidates[s.instance+"."+connectService] = id
 		}
 	}
-	attached.collect(ctx, adb, now())
 	// A blocker describes this discovery round only. In particular the
 	// last device leaving the network produces an empty candidate set.
 	blockers.Range(func(key, _ any) bool {
@@ -411,13 +390,13 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 		}
 		return true
 	})
+	if len(candidates) == 0 {
+		return
+	}
 	rows, err := Census(ctx, adb)
 	if err != nil {
 		return
 	}
-	// Every wireless attachment has a record, advertised or not, so that
-	// none escapes the liveness check (a restart meets phones asleep).
-	ids := attached.identify(ctx, adb, inv, rows, candidates, now())
 	seen := map[string]bool{}
 	// Only a proven attachment suppresses an attempt at another address.
 	// Leave unrelated adb clients' connections alone.
@@ -426,11 +405,7 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 			continue
 		}
 		expected := candidates[strings.TrimSuffix(t.Name, ".")]
-		id, judged := ids[t.Name]
-		if !judged {
-			seen[t.Name] = true // being checked: leave it be this round
-			continue
-		}
+		id := t.serial(ctx, adb, inv)
 		if expected != "" && id != expected {
 			// A daemon that never enrolled this device cannot tell the
 			// genuine phone from an impostor, and the attachment may be
@@ -449,16 +424,10 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 		}
 		if id != "" {
 			connected[id] = true
-			address := t.Name // or an mDNS name, which outlives a port change
-			if !slices.Contains(addresses[id], address) && len(addresses[id]) > 0 && strings.Contains(address, connectService) {
-				address = addresses[id][0]
-			}
-			attached.proven(t, id, address, now())
 			reconnects.seen(id, now())
 			noteReachable(id, t.Name)
 		}
 	}
-	attached.check(ctx, adb, addresses, now())
 	for _, s := range found {
 		id := s.candidate(inv)
 		if id == "" || connected[id] || seen[s.address] || ctx.Err() != nil {
@@ -488,7 +457,6 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 			for _, t := range ParseTransports(raw) {
 				if t.Name == s.address && t.serial(ctx, adb, inv) == id {
 					connected[id] = true
-					attached.proven(t, id, s.address, now())
 					break
 				}
 			}
@@ -538,13 +506,11 @@ func WatchWireless(ctx context.Context, adb string, sink notice.Sink) {
 	var enrolled map[Transport]bool
 	watch := newReachWatch(sink)
 	var last time.Time
-	defer attached.probes.Wait()
 	for ctx.Err() == nil {
 		start := now()
 		if !last.IsZero() && start.Round(0).Sub(last.Round(0))-start.Sub(last) > sleptAfter {
 			slog.Info("adb: the Mac slept; retrying wireless reconnects")
 			reconnects.woke()
-			attached.woke(start)
 		}
 		last = start
 		if len(inv.Entries()) > 0 {
@@ -557,16 +523,10 @@ func WatchWireless(ctx context.Context, adb string, sink notice.Sink) {
 				watch.observe(inv, advertised, usable, now().Round(0))
 			}
 		}
-		for waiting := true; waiting; {
-			select {
-			case <-ctx.Done():
-				return
-			case <-tick.C:
-				waiting = false
-			case r := <-attached.results:
-				// A dropped phone may be waiting at a new address.
-				waiting = !attached.apply(ctx, adb, r, now())
-			}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
 		}
 	}
 }

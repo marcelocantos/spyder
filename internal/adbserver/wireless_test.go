@@ -32,13 +32,11 @@ func wirelessFixture(t *testing.T) func(string, string) {
 	chargeOf = func(pid int) (int, string) { return pid, "/test/adb" }
 	resetLocalNetMemory()
 	reconnects = newReconnectGovernor()
-	attached = newLiveness()
 	usbAttached = map[string]bool{}
 	t.Cleanup(func() {
 		serverPIDOf, chargeOf = oldPID, oldCharge
 		resetLocalNetMemory()
 		reconnects = newReconnectGovernor()
-		attached = newLiveness()
 		usbAttached = map[string]bool{}
 	})
 	write := func(name, body string) {
@@ -58,15 +56,11 @@ case "$1" in
   case "$2" in 192.168.1.9:*) n=9;; *) n=3;; esac
   echo "$2 device transport_id:$n" >> "$SPYDER_DATA_DIR/devices";;
  disconnect)
-  test ! -e "$SPYDER_DATA_DIR/stuck" || { echo "$2" >> "$SPYDER_DATA_DIR/refused"; exit 1; }
   echo "$2" >> "$SPYDER_DATA_DIR/rejected"
   grep -v "^$2 " "$SPYDER_DATA_DIR/devices" > "$SPYDER_DATA_DIR/tmp"
   mv "$SPYDER_DATA_DIR/tmp" "$SPYDER_DATA_DIR/devices";;
  -s|-t)
-  # A dead phone: nothing proves anything and a no-op never returns.
-  if test -e "$SPYDER_DATA_DIR/dead"; then test "$4" != : || exec sleep 60; exit 1; fi
   case "$4" in
-   :) test ! -e "$SPYDER_DATA_DIR/silent" || exec sleep 60;;
    getprop) case "$2" in 8) exec sleep 10;; 6) echo WRONG;; *) echo PHONE;; esac;;
    umask*) test "$1 $2" = "-s PHONE" || exit 1; cat > "$SPYDER_DATA_DIR/key";;
    '{ printf '*)

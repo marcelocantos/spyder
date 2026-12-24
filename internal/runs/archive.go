@@ -272,7 +272,7 @@ func (a *Archiver) inUse(dir string) bool {
 		dir = real
 	}
 	out, err := boundedexec.Output(context.Background(), lsofTreeTimeout, a.lsof, "+D", dir)
-	if errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, exec.ErrWaitDelay) {
 		return true // unknown: leave the run for a later pass
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")

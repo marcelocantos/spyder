@@ -54,7 +54,8 @@ func probeWithLsof(port int) (bool, error) {
 	out, err := boundedexec.Output(context.Background(), lsofTimeout, lsof, "-nP", spec, "-sTCP:LISTEN", "-t")
 	if err != nil {
 		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 && len(out) == 0 {
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 && len(out) == 0 &&
+			!errors.Is(err, exec.ErrWaitDelay) && !errors.Is(err, context.DeadlineExceeded) {
 			return false, nil
 		}
 		return false, fmt.Errorf("lsof %s: %w", spec, err)

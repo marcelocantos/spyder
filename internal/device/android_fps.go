@@ -144,9 +144,6 @@ func (c *adbCommand) send(p *permit) (stdout, stderr []byte, err error) {
 		// --no-rebind may even name somebody else's listener.
 		return stdout, stderr, fmt.Errorf("%s on %s: reverse outcome unknown after identity check failed: %w", c.operation, c.serial, errors.Join(adbserver.ErrIdentity, err, c.ctx.Err()))
 	}
-	if err != nil && errors.Is(c.ctx.Err(), context.DeadlineExceeded) {
-		adbserver.NoAnswer(c.cmd.Args[1:]...)
-	}
 	if c.ctx.Err() != nil && (err != nil || c.operation == "probe") {
 		err = errors.Join(err, c.ctx.Err())
 	}

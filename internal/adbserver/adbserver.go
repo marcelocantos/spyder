@@ -265,12 +265,7 @@ func (s *Supervisor) track(ctx context.Context) (net.Conn, error) {
 	return conn, nil
 }
 
-// serverGeneration advances each time a tracked adb server goes away. A
-// transport number means nothing across generations.
-var serverGeneration atomic.Uint64
-
 func drain(conn net.Conn, cache bool, onFrame func()) {
-	defer serverGeneration.Add(1)
 	if cache {
 		defer attachments.Store(nil)
 	}

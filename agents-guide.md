@@ -2405,17 +2405,13 @@ the downtime, how many mappings came back, and the adb and Unity
 processes it saw. A run never fails to start because the server is down:
 any adb call starts it again.
 
-spyder starts the server with `ADB_TCP_KEEPALIVE_INTERVAL=0`. adb's
-default probes every wireless phone each second, which keeps a sleeping
-phone awake. In its place spyder follows every wireless attachment adb
-holds and checks one only when there is a reason: the phone stopped
-advertising wireless debugging for 15 s or advertises another address,
-the Mac slept, a command to it got no answer, or (after a spyder restart)
-it did not prove its identity. It disconnects an enrolled device's
-attachment after 10 s of silence, never another client's. One attachment
-is checked at most once a minute; after an answer the next check waits
-5 min, doubling to 30 min. If you start an adb server yourself, set the
-same variable. `spyder doctor` warns when the running server lacks it.
+spyder starts the server with `ADB_TCP_KEEPALIVE_INTERVAL=30` unless the
+caller supplies a value. adb waits 30 s of idle time before probing and
+uses the same interval between unanswered probes. A silently lost idle
+connection can take about 5 to 5.5 minutes to drop after ten misses.
+The adb default is 1 s and can keep a sleeping phone awake. If you start
+the server yourself, set the variable on that process. `spyder doctor`
+and the daemon log warn when the server uses a shorter interval.
 
 ### Wi-Fi reachability (🎯T260)
 

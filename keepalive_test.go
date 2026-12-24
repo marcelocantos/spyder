@@ -17,7 +17,7 @@ import (
 // Whatever spyder command first runs adb may be the one that starts its
 // server, so the whole program carries the setting (🎯T357), unless the
 // caller chose a value.
-func TestSpyderChildrenTurnAdbKeepaliveOff(t *testing.T) {
+func TestSpyderChildrenInheritAdbKeepalive(t *testing.T) {
 	const child = "SPYDER_KEEPALIVE_CHILD"
 	if os.Getenv(child) != "" {
 		out, err := exec.Command("sh", "-c", `echo "$`+adbserver.KeepaliveEnv+`"`).Output()
@@ -28,8 +28,8 @@ func TestSpyderChildrenTurnAdbKeepaliveOff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for set, want := range map[string]string{"": "0", "600": "600"} {
-		cmd := exec.Command(self, "-test.run=^TestSpyderChildrenTurnAdbKeepaliveOff$")
+	for set, want := range map[string]string{"": "30", "0": "0", "600": "600"} {
+		cmd := exec.Command(self, "-test.run=^TestSpyderChildrenInheritAdbKeepalive$")
 		cmd.Env = append(slices.DeleteFunc(os.Environ(), func(v string) bool {
 			return strings.HasPrefix(v, adbserver.KeepaliveEnv+"=")
 		}), child+"=1")

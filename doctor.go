@@ -170,7 +170,7 @@ type doctorReport struct {
 	// ADBChargeUnknown: this macOS does not expose the responsibility
 	// call, so Spyder cannot attribute or auto-recover the adb server.
 	ADBChargeUnknown bool `json:"adb_charge_unknown,omitempty"`
-	// ADBKeepalive: why the adb server keeps wireless phones awake (🎯T357).
+	// ADBKeepalive: a server probing faster than Spyder's default (🎯T357).
 	ADBKeepalive string `json:"adb_keepalive,omitempty"`
 	// SudoGrants: whether a grant from an older spyder (for the
 	// user-replaceable spyder-killusbmuxd helper) is still live, and
