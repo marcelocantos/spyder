@@ -71,6 +71,18 @@ const (
 // verbRules. It is a route, not a verb, but it is gated the same way.
 const LogStreamVerb = "log_stream"
 
+// VerifyFeedRoute names the verify live feed (WebSocket /ws/verify), which
+// pushes what verify_status returns.
+const VerifyFeedRoute = "verify_feed_ws"
+
+// StreamStatsRoute and StreamSessionsRoute name GET /stream/stats and GET
+// /stream/sessions: the stream_stats verb's data and the relay's per-peer
+// hop telemetry (peer addresses).
+const (
+	StreamStatsRoute    = "stream_stats_http"
+	StreamSessionsRoute = "stream_sessions_http"
+)
+
 // VerifyReportRoute names the verify report route (GET
 // /verify/runs/<id>/report.json) in verbRules, gated like verify_report.
 const VerifyReportRoute = "verify_report_http"
@@ -85,8 +97,7 @@ var verbRules = map[string]verbRule{
 	"app_state_slices": openVerb("the dashboard's app panel lists state slices"),
 	"app_state":        openVerb("the dashboard's app panel shows state"),
 	"app_tweak_list":   openVerb("the dashboard's app panel lists tweaks"),
-	"app_log_get":      openVerb("the dashboard's app panel shows the app's log"),
-	"app_screenshot":   openVerb("the dashboard's app panel shows the app's screen (inline only: path needs the credential)"),
+	"app_screenshot":   openVerb("the dashboard's app panel shows the app's screen (inline only: without inline=true it saves a file on this Mac)"),
 
 	// --- owner: everything else ---
 	"agent_ensure":            ownerVerb(ownDrives),
@@ -103,6 +114,7 @@ var verbRules = map[string]verbRule{
 	"app_flush":               ownerVerb(ownApp),
 	"app_foreground":          ownerVerb(ownApp),
 	"app_input":               ownerVerb(ownApp),
+	"app_log_get":             ownerVerb("drains the app's log buffer: a read by one caller takes the lines from the next"),
 	"app_low_memory":          ownerVerb(ownApp),
 	"app_methods":             ownerVerb(ownAppRead),
 	"app_metrics_arm":         ownerVerb(ownApp),
@@ -250,13 +262,25 @@ var verbRules = map[string]verbRule{
 	"wifi_resume":             ownerVerb(ownDrives),
 
 	// --- routes that are not verbs ---
-	LogStreamVerb:     ownerVerb("streams a device's log"),
-	VerifyReportRoute: ownerVerb(ownVerify),
+	LogStreamVerb:       ownerVerb("streams a device's log"),
+	VerifyReportRoute:   ownerVerb(ownVerify),
+	VerifyFeedRoute:     ownerVerb(ownVerify),
+	StreamStatsRoute:    ownerVerb(ownReads),
+	StreamSessionsRoute: ownerVerb("lists the network addresses of stream peers"),
 }
 
 // openVerbArgs are arguments that make an open verb need the credential.
 var openVerbArgs = map[string]map[string]string{
-	"app_screenshot": {"path": "writes a file on this Mac"},
+	"app_screenshot":  {"path": "writes a file on this Mac"},
+	"battery_history": {"sample": "probes every attached device now and writes the sample to spyder's telemetry database"},
+}
+
+// openVerbMustBe are arguments an open verb must carry, with the value, for
+// a caller without the credential: the call's default does something an
+// open call may not.
+var openVerbMustBe = map[string]map[string]bool{
+	// Without inline the screenshot is saved to a file on this Mac.
+	"app_screenshot": {"inline": true},
 }
 
 // ownerArgsAnyVerb need the credential on every verb, open or not.
@@ -264,6 +288,7 @@ var ownerArgsAnyVerb = map[string]string{
 	"t3_thread":   "writes into an agent's thread",
 	"webhook_url": "makes spyder call a URL",
 	"env":         "sets a program's environment",
+	"select":      "runs a query program inside spyder",
 }
 
 // ownerOnly says why calling name with args needs the owner's credential,
@@ -286,6 +311,11 @@ func ownerOnly(name string, args map[string]any) string {
 		}
 		return true
 	}
+	for arg, want := range openVerbMustBe[name] {
+		if got, _ := args[arg].(bool); got != want {
+			return fmt.Sprintf("%s without %s=%v does something that needs the credential (see its description)", name, arg, want)
+		}
+	}
 	// Sorted so the same call is always refused for the same reason.
 	for _, arg := range sortedKeys(openVerbArgs[name]) {
 		if present(arg) {
@@ -307,6 +337,13 @@ func sortedKeys(m map[string]string) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// IsOwnerRoute reports whether name is an owner entry in the gate's table,
+// which a route that is not a verb names to be gated.
+func IsOwnerRoute(name string) bool {
+	rule, ok := verbRules[name]
+	return ok && !rule.open
 }
 
 // OwnerGateOff reports whether the owner has switched the gate off.

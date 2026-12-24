@@ -310,7 +310,7 @@ func TestListenIPv6TwinHoldsTheLoopbackPort(t *testing.T) {
 		squatter.Close()
 		t.Fatal("another process could still bind [::1] on the daemon's port")
 	}
-	for _, other := range []string{":3030", "0.0.0.0:3030", "127.0.0.1:0", "[::1]:3030"} {
+	for _, other := range []string{":3030", "[::]:3030", "0.0.0.0:0", "127.0.0.1:0", "[::1]:3030"} {
 		if ln, err := listenIPv6Twin(other); ln != nil || err != nil {
 			if ln != nil {
 				ln.Close()

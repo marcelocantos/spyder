@@ -84,3 +84,35 @@ func TestMiddlewareTrustsOnlyTheCredential(t *testing.T) {
 		})
 	}
 }
+
+func TestMiddlewareTrustsTheCredentialInAWebSocketSubprotocol(t *testing.T) {
+	const cred = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	for _, tc := range []struct {
+		name, header string
+		want         bool
+		wantProto    string
+	}{
+		{"right credential", "spyder.v1, " + SubprotocolPrefix + cred, true, "spyder.v1"},
+		{"credential alone", SubprotocolPrefix + cred, true, ""},
+		{"wrong credential", "spyder.v1, " + SubprotocolPrefix + "nope", false, "spyder.v1"},
+		{"no credential", "spyder.v1", false, "spyder.v1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var trusted bool
+			var proto string
+			h := Middleware(cred, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				trusted = Trusted(r.Context())
+				proto = r.Header.Get("Sec-WebSocket-Protocol")
+			}))
+			req := httptest.NewRequest(http.MethodGet, "/ws/verify", nil)
+			req.Header.Set("Sec-WebSocket-Protocol", tc.header)
+			h.ServeHTTP(httptest.NewRecorder(), req)
+			if trusted != tc.want {
+				t.Fatalf("trusted = %v, want %v", trusted, tc.want)
+			}
+			if proto != tc.wantProto {
+				t.Fatalf("handler saw subprotocols %q, want %q (the credential must not reach it)", proto, tc.wantProto)
+			}
+		})
+	}
+}

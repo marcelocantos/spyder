@@ -17,6 +17,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/cliexit"
 	"github.com/marcelocantos/spyder/internal/clitimeout"
 	"github.com/marcelocantos/spyder/internal/health"
+	"github.com/marcelocantos/spyder/internal/localauth"
 	"github.com/marcelocantos/spyder/internal/rest"
 	"github.com/marcelocantos/spyder/internal/wedge"
 )
@@ -80,9 +81,10 @@ Prints the daemon's live health model — one line per monitored entity
 			Detail    string    `json:"detail"`
 			UpdatedAt time.Time `json:"updated_at"`
 		} `json:"doctor_finding"`
-		OwnerGate  string            `json:"owner_gate"`
-		SudoGrants *wedge.SudoGrants `json:"sudo_grants"`
-		InFlight   []struct {
+		OwnerGate    string            `json:"owner_gate"`
+		SudoGrants   *wedge.SudoGrants `json:"sudo_grants"`
+		ListenIssues []string          `json:"listen_issues"`
+		InFlight     []struct {
 			Tool      string    `json:"tool"`
 			Device    string    `json:"device"`
 			Started   time.Time `json:"started"`
@@ -98,6 +100,9 @@ Prints the daemon's live health model — one line per monitored entity
 	}
 	if rep.OwnerGate == "off" {
 		fmt.Println("⚠ owner gate: OFF (SPYDER_OWNER_GATE=off): any caller that reaches the port acts as this Mac's owner")
+	}
+	for _, issue := range rep.ListenIssues {
+		fmt.Printf("⚠ listen: %s\n", issue)
 	}
 	if rep.SudoGrants != nil {
 		for _, p := range rep.SudoGrants.Problems() {
@@ -120,6 +125,11 @@ func getHealth(ctx context.Context) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
+	}
+	// The owner's CLI shows the credential, so health gives it the whole
+	// report; without it the daemon answers a redacted one.
+	if auth, aerr := localAuthHeader(); aerr == nil {
+		req.Header[localauth.Header] = auth[localauth.Header]
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

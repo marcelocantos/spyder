@@ -128,9 +128,8 @@ func TestOwnerGate_OpensOnlyTheDashboardReads(t *testing.T) {
 		{"app_state", map[string]any{"session_id": "s"}},
 		{"app_state_slices", map[string]any{"session_id": "s"}},
 		{"app_tweak_list", map[string]any{"session_id": "s"}},
-		{"app_log_get", map[string]any{"session_id": "s"}},
 		{"app_screenshot", map[string]any{"session_id": "s", "inline": true}},
-		{"app_screenshot", map[string]any{"session_id": "s", "path": ""}},
+		{"app_screenshot", map[string]any{"session_id": "s", "inline": true, "path": ""}},
 	} {
 		if why := ownerOnly(tc.name, tc.args); why != "" {
 			t.Errorf("%s %v needs the credential (%s); the dashboard calls it without", tc.name, tc.args, why)
@@ -141,6 +140,18 @@ func TestOwnerGate_OpensOnlyTheDashboardReads(t *testing.T) {
 		args map[string]any
 	}{
 		{"app_screenshot", map[string]any{"path": "/tmp/x.png"}},
+		// Without inline the screenshot is saved to a file on this Mac.
+		{"app_screenshot", map[string]any{"session_id": "s"}},
+		{"app_screenshot", map[string]any{"session_id": "s", "inline": false}},
+		// Draining the app's log takes the lines from the next reader.
+		{"app_log_get", map[string]any{"session_id": "s"}},
+		// A live battery tick probes devices and writes the database.
+		{"battery_history", map[string]any{"sample": true}},
+		// A query program runs inside spyder.
+		{"app_state", map[string]any{"session_id": "s", "slice": "x", "select": "[range(100000000)]"}},
+		{StreamStatsRoute, nil},
+		{StreamSessionsRoute, nil},
+		{VerifyFeedRoute, nil},
 		{"devices", map[string]any{"webhook_url": "https://example.invalid/"}},
 		{"app_state", map[string]any{"t3_thread": "abc"}},
 		{"app_state", map[string]any{"env": map[string]any{"DYLD_INSERT_LIBRARIES": "/x"}}},
@@ -226,7 +237,7 @@ var hostArgName = regexp.MustCompile(`(^|_)(path|out|output|file|dir|cwd|glob|in
 // covers it. A new verb fails here until someone classifies it.
 func TestOwnerGateClassifiesEveryVerb(t *testing.T) {
 	h := NewHandler()
-	verbs := map[string]bool{LogStreamVerb: true, VerifyReportRoute: true}
+	verbs := map[string]bool{LogStreamVerb: true, VerifyReportRoute: true, VerifyFeedRoute: true, StreamStatsRoute: true, StreamSessionsRoute: true}
 	for name := range h.toolHandlers() {
 		verbs[name] = true
 	}
@@ -273,15 +284,49 @@ func TestOwnerGateClassifiesEveryVerb(t *testing.T) {
 			t.Errorf("openVerbArgs names %q, which is not an open verb", name)
 		}
 	}
-	// The open list is short on purpose; growing it is a decision.
-	var open []string
+	// The open list is exactly this, and so is what each open verb takes
+	// without the credential. A new open verb, or a new argument on one,
+	// fails here until someone decides it is safe for any process that
+	// can reach the port: a read with no side effect that drains, writes,
+	// probes, runs a program or names a host resource.
+	wantOpen := map[string][]string{
+		"devices":          {"platform"},
+		"battery_history":  {"since", "until", "device", "bucket_s", "listener_id", "device_id", "bundle_id"},
+		"app_channel_list": {},
+		"app_state_slices": {"session_id", "device", "bundle_id"},
+		"app_state":        {"session_id", "device", "bundle_id", "slice"},
+		"app_tweak_list":   {"session_id", "device", "bundle_id"},
+		"app_screenshot":   {"session_id", "device", "bundle_id", "inline"},
+	}
 	for name, rule := range verbRules {
-		if rule.open {
-			open = append(open, name)
+		if !rule.open {
+			continue
+		}
+		allowed, listed := wantOpen[name]
+		if !listed {
+			t.Errorf("%s is open but the test's open list does not name it: review before growing it", name)
+			continue
+		}
+		ok := map[string]bool{}
+		for _, a := range allowed {
+			ok[a] = true
+		}
+		for _, arg := range schemas[name] {
+			if _, gated := openVerbArgs[name][arg]; gated {
+				continue
+			}
+			if _, gated := ownerArgsAnyVerb[arg]; gated {
+				continue
+			}
+			if !ok[arg] {
+				t.Errorf("open verb %s takes %s, which no one has cleared for a caller without the credential: gate it in openVerbArgs or clear it in this list", name, arg)
+			}
 		}
 	}
-	if len(open) > 8 {
-		t.Errorf("%d open verbs (%v): the open list is the dashboard's reads; review before growing it", len(open), open)
+	for name := range wantOpen {
+		if r := verbRules[name]; !r.open {
+			t.Errorf("the test's open list names %s, which is not open", name)
+		}
 	}
 }
 

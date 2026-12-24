@@ -407,17 +407,7 @@ func Run(ctx context.Context, cfg Config) error {
 	// local process could bind [::1] on this port and collect the requests
 	// those clients send, the owner's credential included. So the daemon
 	// holds that address too.
-	if ln6, err := listenIPv6Twin(cfg.Addr); err != nil {
-		slog.Error("the daemon does not hold [::1] on its port; a client that dials localhost may reach whatever does, and send it the owner's credential. Point clients at 127.0.0.1 (`spyder local-auth` shows the setup)",
-			"addr", cfg.Addr, "error", err)
-	} else if ln6 != nil {
-		slog.Info("spyder also listening", "addr", ln6.Addr().String())
-		go func() {
-			if err := srv.Serve(ln6); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				slog.Error("the [::1] listener stopped", "error", err)
-			}
-		}()
-	}
+	startIPv6Twin(cfg.Addr, srv)
 	stopDeviceRelay := startDeviceRelay(cfg.Addr, mcpHandler)
 	defer stopDeviceRelay()
 	if cfg.ProbeSudoGrants != nil {
@@ -669,44 +659,48 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 		})
 	}
 
-	mux := http.NewServeMux()
+	routes := newRouteTable("main")
 	// 30s heartbeat keeps idle Claude Code sessions' SSE GET streams from
 	// being collapsed by OS/NAT after ~3 minutes of silence (🎯T40).
 	// Without this, the next tool call after an idle period surfaces as
 	// "MCP error -32000: Connection closed" before transparent reconnect
 	// succeeds. mark3labs/mcp-go ships heartbeat disabled by default.
-	mux.Handle("/mcp", server.NewStreamableHTTPServer(srv,
-		server.WithHeartbeatInterval(30*time.Second),
-		// 🎯T307: leases record the process on the other end of the connection.
-		server.WithHTTPContextFunc(requester.WithRequest)))
-	mux.Handle(rest.Prefix, rest.NewHandlerWithCommentary(handler, appChanMgr))
+	routes.selfGated("/mcp", "every MCP call goes through Handler.Dispatch, which applies the owner gate verb by verb",
+		server.NewStreamableHTTPServer(srv,
+			server.WithHeartbeatInterval(30*time.Second),
+			// 🎯T307: leases record the process on the other end of the connection.
+			server.WithHTTPContextFunc(requester.WithRequest)))
+	routes.selfGated(rest.Prefix, "REST verbs go through Handler.Dispatch (owner gate per verb); log_stream, the commentary routes and the redacted health view check the credential in their own handlers",
+		rest.NewHandlerWithCommentary(handler, appChanMgr))
 	// 🎯T91.5 the single-page dashboard over the app-channel surface.
 	// REST for mutations; 🎯T139 Verify live feed at /ws/verify.
 	dash := dashboard.NewHandler()
-	mux.Handle(dashboard.Path, dash)
-	mux.Handle(dashboard.Path+"/", dash)
+	const dashReason = "the page and its script carry no data; every call they make is gated like any other caller's"
+	routes.open(dashboard.Path, dashReason, dash)
+	routes.open(dashboard.Path+"/", dashReason, dash)
 	if handler != nil {
-		mux.HandleFunc(verify.WSPath, handler.VerifyHub().HandleWS)
+		routes.owner(verify.WSPath, spydermcp.VerifyFeedRoute, handler.VerifyHub().HandleWS)
 		// The report carries what verify_report does, and is gated the same.
-		mux.HandleFunc(verify.ReportPathPrefix, rest.OwnerOnly(spydermcp.VerifyReportRoute, handler.VerifyHub().HandleReport))
+		routes.owner(verify.ReportPathPrefix, spydermcp.VerifyReportRoute, handler.VerifyHub().HandleReport)
 	}
 	// 🎯T101/🎯T106 browser player: the wasm-compiled spyder player, served
 	// at /player/?name=<server>. Attaches to the relay via /ws/wire like
 	// the native player.
 	pw := playerweb.NewHandler()
-	mux.Handle(playerweb.Path, http.RedirectHandler(playerweb.Path+"/",
+	routes.open(playerweb.Path, "redirect to the player page", http.RedirectHandler(playerweb.Path+"/",
 		http.StatusMovedPermanently))
-	mux.Handle(playerweb.Path+"/", pw)
+	routes.open(playerweb.Path+"/", "the player's static page and wasm carry no data", pw)
 	// 🎯T91.4/T92.2 dev H.264 stream relay — between a ge server
 	// and the dashboard browser player. Speaks ge's brokered wire.
 	relay := streamrelay.New()
-	mux.HandleFunc("/ws/server", relay.HandleServerSideband)
-	mux.HandleFunc("/ws/server/wire/", relay.HandleServerWire)
-	mux.HandleFunc("/stream/player/", relay.HandlePlayerConnect)
-	mux.HandleFunc("/ws/wire", relay.HandlePlayerWire) // ge's native player (PlayerWireBridge)
-	mux.HandleFunc("/stream/servers", relay.HandleServerList)
-	mux.HandleFunc("/stream/sessions", relay.HandleSessionList) // 🎯T96 hop telemetry
-	mux.HandleFunc("/stream/stats", relay.HandleStats)          // 🎯T283 bandwidth
+	const relayReason = "stream data plane: a ge server, a LAN player or a browser player dials it without the owner's credential"
+	routes.openFunc("/ws/server", relayReason, relay.HandleServerSideband)
+	routes.openFunc("/ws/server/wire/", relayReason, relay.HandleServerWire)
+	routes.openFunc("/stream/player/", relayReason, relay.HandlePlayerConnect)
+	routes.openFunc("/ws/wire", relayReason, relay.HandlePlayerWire) // ge's native player (PlayerWireBridge)
+	routes.openFunc("/stream/servers", "the browser player's catalogue: server names and watcher counts", relay.HandleServerList)
+	routes.owner("/stream/sessions", spydermcp.StreamSessionsRoute, relay.HandleSessionList) // 🎯T96 hop telemetry
+	routes.owner("/stream/stats", spydermcp.StreamStatsRoute, relay.HandleStats)             // 🎯T283 bandwidth
 	// 🎯T100.3: launch_player needs the catalogue + listen port for STREAM_ADDR.
 	if handler != nil {
 		handler.SetStreamRelay(relay, spydermcpParseListenPort(cfg.Addr))
@@ -728,16 +722,18 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 	}
 	spydermcp.WarnIfOwnerGateOff()
 	guard := hostguard.New(hostguard.ConfigFromEnv(cfg.Addr))
-	guarded := guard.Wrap(localauth.Middleware(cred, mux))
+	guarded := guard.Wrap(localauth.Middleware(cred, routes.mux))
+	all := routes.routes
 	// The device relay: the one route a stream player on a device needs,
 	// on its own listener. launch_player maps that port into the device,
 	// never this one, so an app on the device reaches no REST or MCP verb.
 	if handler != nil {
-		deviceMux := http.NewServeMux()
-		deviceMux.HandleFunc("/ws/wire", relay.HandlePlayerWire)
-		handler.SetDeviceRelayHandler(guard.Wrap(deviceMux))
+		deviceRoutes := newRouteTable("device")
+		deviceRoutes.openFunc("/ws/wire", "the only route a stream player on a device reaches: the stream data plane, on a listener of its own", relay.HandlePlayerWire)
+		handler.SetDeviceRelayHandler(guard.Wrap(deviceRoutes.mux))
+		all = append(all, deviceRoutes.routes...)
 	}
-	return guarded, resvStore, handler, logCapMgr, appChanMgr
+	return routedHandler{Handler: guarded, routes: all}, resvStore, handler, logCapMgr, appChanMgr
 }
 
 // buildPigeon creates the pigeon backend (🎯T93.2), or returns why it cannot
@@ -1062,15 +1058,46 @@ func startTelemetryRecorders(ctx context.Context, r telemetryRecorder, guest boo
 	go r.StartLinkHistory(ctx)
 }
 
-// listenIPv6Twin listens on [::1] at addr's port when addr is 127.0.0.1
-// with a fixed port. It returns nil, nil for any other addr: a wildcard
-// bind already covers ::1, and a system-chosen port has no twin to hold.
+// listenIPv6Twin listens on [::1] at addr's port when addr is an IPv4-only
+// address (127.0.0.1 or 0.0.0.0) with a fixed port: neither covers ::1, so
+// another process could bind it. It returns nil, nil for any other addr: a
+// bare ":port" or "[::]:port" bind is dual-stack and already holds ::1, and
+// a system-chosen port has no twin to hold.
 func listenIPv6Twin(addr string) (net.Listener, error) {
 	host, port, err := net.SplitHostPort(addr)
-	if err != nil || host != "127.0.0.1" || port == "" || port == "0" {
+	if err != nil || (host != "127.0.0.1" && host != "0.0.0.0") || port == "" || port == "0" {
 		return nil, nil
 	}
 	return net.Listen("tcp6", net.JoinHostPort("::1", port))
+}
+
+// startIPv6Twin serves srv on [::1] beside an IPv4 addr, and records in
+// health when it cannot (so status and doctor show it, not only the log).
+func startIPv6Twin(addr string, srv *http.Server) {
+	ln6, err := listenIPv6Twin(addr)
+	if err != nil {
+		slog.Error("the daemon does not hold [::1] on its port; a client that dials localhost may reach whatever does, and send it the owner's credential. Point clients at 127.0.0.1 (`spyder local-auth` shows the setup)",
+			"addr", addr, "error", err)
+		spydermcp.SetListenIssue("ipv6-twin", ipv6TwinIssue(err))
+		return
+	}
+	if ln6 == nil {
+		return
+	}
+	slog.Info("spyder also listening", "addr", ln6.Addr().String())
+	go func() {
+		if err := srv.Serve(ln6); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("the [::1] listener stopped", "error", err)
+			spydermcp.SetListenIssue("ipv6-twin", ipv6TwinIssue(err))
+		}
+	}()
+}
+
+// ipv6TwinIssue is what health, status and doctor say when the daemon does
+// not hold [::1] beside 127.0.0.1.
+func ipv6TwinIssue(err error) string {
+	return "the daemon does not hold [::1] on its port (" + err.Error() +
+		"): a client that dials localhost may reach another process there and send it the owner's credential. Point clients at 127.0.0.1 (`spyder local-auth` shows the setup)"
 }
 
 // reportSudoGrants records which sudo grants are in place and logs what

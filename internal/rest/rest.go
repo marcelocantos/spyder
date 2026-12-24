@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/appchannel"
+	"github.com/marcelocantos/spyder/internal/localauth"
 	spydermcp "github.com/marcelocantos/spyder/internal/mcp"
 	"github.com/marcelocantos/spyder/internal/requester"
 )
@@ -186,6 +187,11 @@ func (rh *restHandler) serveHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rep := rh.h.HealthReport()
+	// Anyone who can reach the port may ask whether the daemon is well;
+	// the details (sudo grant paths, calls in flight) are the owner's.
+	if !localauth.Trusted(r.Context()) && !spydermcp.OwnerGateOff() {
+		rep = rep.Redacted()
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(rep)
 }

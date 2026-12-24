@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The launch page carries the credential only in the fragment, cannot be
@@ -46,5 +47,28 @@ func TestLoopbackIP(t *testing.T) {
 		if got := loopbackIP(in); got != want {
 			t.Errorf("loopbackIP(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// The launch file holds the credential, so it does not outlive the browser's
+// read of it.
+func TestDashboardLaunchFileGoesAway(t *testing.T) {
+	old := dashboardLaunchFileLife
+	dashboardLaunchFileLife = time.Second
+	defer func() { dashboardLaunchFileLife = old }()
+	path := filepath.Join(t.TempDir(), "dashboard-open.html")
+	if err := writePrivateFile(path, []byte("credential")); err != nil {
+		t.Fatal(err)
+	}
+	removeLaunchFileLater(path)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the launch file is still there")
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }

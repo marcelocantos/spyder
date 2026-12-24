@@ -20,7 +20,7 @@ import (
 func TestDashboard_BatteryTabMarkup(t *testing.T) {
 	srv := httptest.NewServer(dashboard.NewHandler())
 	t.Cleanup(srv.Close)
-	body := httpGet(t, srv.URL+"/")
+	body := pageAndScript(t, srv.URL)
 	for _, want := range []string{
 		`data-tab="battery"`,
 		`id="tab-battery"`,

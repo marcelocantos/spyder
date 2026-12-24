@@ -4,6 +4,8 @@
 package mcp
 
 import (
+	"sort"
+	"sync"
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/goios"
@@ -26,6 +28,56 @@ type HealthReport struct {
 	// SudoGrants is what the daemon found at start about its passwordless
 	// sudo grants (nil until it has looked).
 	SudoGrants *wedge.SudoGrants `json:"sudo_grants,omitempty"`
+	// ListenIssues are faults in how the daemon holds its listening
+	// addresses, such as a failed bind of [::1] beside 127.0.0.1.
+	ListenIssues []string `json:"listen_issues,omitempty"`
+}
+
+var (
+	listenIssuesMu sync.Mutex
+	listenIssues   = map[string]string{}
+)
+
+// SetListenIssue records a fault in how the daemon holds a listening
+// address, under key; an empty msg clears it. Health, status and doctor
+// show what is recorded.
+func SetListenIssue(key, msg string) {
+	listenIssuesMu.Lock()
+	defer listenIssuesMu.Unlock()
+	if msg == "" {
+		delete(listenIssues, key)
+		return
+	}
+	listenIssues[key] = msg
+}
+
+func currentListenIssues() []string {
+	listenIssuesMu.Lock()
+	defer listenIssuesMu.Unlock()
+	out := make([]string, 0, len(listenIssues))
+	for _, msg := range listenIssues {
+		out = append(out, msg)
+	}
+	sort.Strings(out)
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// Redacted is the view a caller without the owner's credential gets: the
+// model's entities, whether the gate is on, and the listen faults. What
+// the daemon found about sudo grants (file paths), the doctor finding's
+// detail and the calls in flight (verbs and devices) are the owner's.
+func (r HealthReport) Redacted() HealthReport {
+	return HealthReport{
+		At:            r.At,
+		Entities:      r.Entities,
+		DoctorFinding: wedge.DoctorFinding{Wedged: r.DoctorFinding.Wedged, UpdatedAt: r.DoctorFinding.UpdatedAt},
+		InFlight:      []InFlightOp{},
+		OwnerGate:     r.OwnerGate,
+		ListenIssues:  r.ListenIssues,
+	}
 }
 
 // HealthReport builds the unified health surface for REST, status, and health().
@@ -50,6 +102,7 @@ func (h *Handler) HealthReport() HealthReport {
 		InFlight:         ops,
 		OwnerGate:        ownerGateState(),
 		SudoGrants:       wedge.LastSudoGrants(),
+		ListenIssues:     currentListenIssues(),
 	}
 }
 

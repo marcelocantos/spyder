@@ -21,19 +21,51 @@ const Path = "/dashboard"
 //go:embed index.html
 var indexHTML []byte
 
+//go:embed app.js
+var appJS []byte
+
+// ScriptPath is where the page's script is served. The page has no inline
+// script, so its Content-Security-Policy can refuse all of it that does not
+// come from here.
+const ScriptPath = Path + "/app.js"
+
+// ContentSecurityPolicy is sent with every dashboard response. The page
+// shows text that apps, devices and verify runs wrote, and holds the owner's
+// credential, so script may come only from the daemon's own file (no inline
+// script, no eval), nothing may frame the page, and the page may talk only
+// to the daemon it came from.
+const ContentSecurityPolicy = "default-src 'none'; " +
+	"script-src 'self'; " +
+	"style-src 'self' 'unsafe-inline'; " +
+	"img-src 'self' data:; " +
+	"connect-src 'self'; " +
+	"base-uri 'none'; " +
+	"form-action 'none'; " +
+	"frame-ancestors 'none'"
+
 // NewHandler returns an http.Handler serving the dashboard SPA. It handles
-// the Path prefix; any sub-path returns the same single page (the app is
-// client-routed). The page talks to REST and, for Verify, GET /ws/verify
+// the Path prefix; ScriptPath returns the page's script and any other
+// sub-path returns the same single page (the app is client-routed). The page talks to REST and, for Verify, GET /ws/verify
 // on the same origin.
 func NewHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", ContentSecurityPolicy)
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Cache-Control", "no-cache")
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.Header().Set("Allow", "GET")
+			h.Set("Allow", "GET")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache")
+		if r.URL.Path == ScriptPath {
+			h.Set("Content-Type", "text/javascript; charset=utf-8")
+			_, _ = w.Write(appJS)
+			return
+		}
+		h.Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(indexHTML)
 	})
 }

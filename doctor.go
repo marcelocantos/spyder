@@ -81,6 +81,7 @@ xcrun devicectl's view and go-ios's usbmux view.
 	}
 
 	report := probeDevices()
+	report.ListenIssues = daemonListenIssues()
 	g := sudoGrantProbe()
 	report.SudoGrants = &g
 	report.OwnerGateOff = report.OwnerGateOff || spydermcp.OwnerGateOff()
@@ -145,7 +146,7 @@ xcrun devicectl's view and go-ios's usbmux view.
 // unfixed reports findings --fix does not cure: iOS setup pressure and a
 // current adb Local Network fault (🎯T196.1).
 func (r doctorReport) unfixed() bool {
-	return len(r.IOSSetupPressure) > 0 || r.adbLocalNetDenied() || r.OwnerGateOff ||
+	return len(r.IOSSetupPressure) > 0 || r.adbLocalNetDenied() || r.OwnerGateOff || len(r.ListenIssues) > 0 ||
 		(r.SudoGrants != nil && r.SudoGrants.LegacyHelper == wedge.GrantPresent)
 }
 
@@ -176,6 +177,9 @@ type doctorReport struct {
 	// OwnerGateOff: the running daemon (or this shell, for a `spyder
 	// serve` started from it) has SPYDER_OWNER_GATE=off.
 	OwnerGateOff bool `json:"owner_gate_off,omitempty"`
+	// ListenIssues: faults the running daemon reports in how it holds its
+	// listening addresses (a failed [::1] bind).
+	ListenIssues []string `json:"listen_issues,omitempty"`
 }
 
 // adbLocalNetStale bounds how old a recorded Local Network fault may be
@@ -310,6 +314,24 @@ func daemonHealthFindings() ([]goios.SetupPressure, bool) {
 	return report.IOSSetupPressure, report.OwnerGate == "off"
 }
 
+// daemonListenIssues reads the running daemon's listen faults, such as a
+// failed [::1] bind. Empty when no daemon answers.
+func daemonListenIssues() []string {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	raw, err := getHealth(ctx)
+	if err != nil {
+		return nil
+	}
+	var report struct {
+		ListenIssues []string `json:"listen_issues"`
+	}
+	if json.Unmarshal(raw, &report) != nil {
+		return nil
+	}
+	return report.ListenIssues
+}
+
 // sudoGrantProbe asks which passwordless sudo grants are in place. It
 // reads the sudoers file or lists with `sudo -n -l`, and runs nothing.
 var sudoGrantProbe = func() wedge.SudoGrants {
@@ -319,6 +341,9 @@ var sudoGrantProbe = func() wedge.SudoGrants {
 }
 
 func printDoctorReport(r doctorReport) {
+	for _, issue := range r.ListenIssues {
+		fmt.Println("⚠ listen: " + issue)
+	}
 	if r.OwnerGateOff {
 		fmt.Println("⚠ owner gate: OFF (" + spydermcp.OwnerGateEnv + "=off). Any process, emulator guest or app that reaches the daemon's port can act as this Mac's owner. Unset it and restart the daemon.")
 	}

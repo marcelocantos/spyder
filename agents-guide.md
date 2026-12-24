@@ -98,7 +98,7 @@ For agents that configure MCP servers via a JSON file rather than
 }
 ```
 
-Without the header such a client reaches only the dashboard's reads:
+Without the header such a client reaches only the dashboard's reads (see below):
 `app_exec`, the one MCP tool, needs the credential. Keep a file holding
 the credential at mode 0600.
 
@@ -116,15 +116,27 @@ as the owner can read, except these, which the dashboard calls without it:
 | `devices` | the dashboard's device and network tabs |
 | `battery_history` | the battery tab |
 | `app_channel_list` | the app list |
-| `app_state`, `app_state_slices`, `app_tweak_list`, `app_log_get` | the app panel's reads |
-| `app_screenshot` (inline) | the app panel's screen; with `path` it needs the credential |
+| `app_state`, `app_state_slices`, `app_tweak_list` | the app panel's reads |
+| `app_screenshot` (`inline=true`) | the app panel's screen; without `inline` it saves a file, so it needs the credential |
 
-Every other verb, `app_exec` (the one MCP tool) included, needs it, and so
-does any call carrying `env`, `webhook_url` or `t3_thread`. The REST log
-stream (`/api/v1/log_stream`) and the verify report
-(`/verify/runs/<id>/report.json`) need it too. One table in
-`internal/mcp/owner_gate.go` (`verbRules`) classifies every verb; a new
-verb fails the build's tests until it is classified.
+An open verb is a read with no side effect: it drains nothing, writes
+nothing, probes nothing and runs no program. So `app_log_get` (it drains
+the app's buffer), `battery_history` with `sample` (it probes the devices)
+and any call carrying `path`, `select`, `env`, `webhook_url` or `t3_thread`
+need the credential. Every other verb, `app_exec` (the one MCP tool)
+included, needs it. The same holds for the HTTP routes that are not verbs:
+the REST log stream (`/api/v1/log_stream`), the verify report
+(`/verify/runs/<id>/report.json`), the verify live feed (`/ws/verify`) and
+the stream telemetry (`/stream/stats`, `/stream/sessions`). `GET
+/api/v1/health` is open but shows an anonymous caller only the model's
+entities and the gate state; sudo grant paths, the doctor detail and the
+calls in flight need the credential.
+
+Two tables keep this closed. `internal/mcp/owner_gate.go` (`verbRules`)
+classifies every verb and gated route, and `internal/daemon/routes.go`
+registers every HTTP route with its class (owner, self-gated or open with a
+reason); there is no other way to add a route. A new verb or route fails
+the build's tests until it is classified.
 
 The rule holds for REST, for MCP, and for every verb a script calls: a
 script reaches exactly the verbs its caller could call. A refused call
@@ -135,9 +147,12 @@ returns `owner_credential_required: …` and says how to get through.
 - **The dashboard**: open it with `spyder dashboard`. That puts the
   credential in the URL fragment, which the browser does not send to the
   daemon; the page keeps it for later visits and strips it from the
-  address bar. Opened any other way, the dashboard's reads work and its
-  owner actions (tweaks, Verify answers and re-runs, run details, Wi-Fi,
-  idle halt) show a banner naming the command.
+  address bar (the launch file is deleted after 20 seconds). Opened any
+  other way, the dashboard's reads work and its owner actions (tweaks,
+  the app log, Verify, stream bandwidth, Wi-Fi, idle halt) show a banner
+  naming the command. The page runs one script file with no inline script
+  and a Content-Security-Policy that refuses anything else; it shows app
+  text as text.
 - **Name the daemon as `127.0.0.1`**, never `localhost`: a client that
   resolves localhost tries `::1` first. The daemon also holds `[::1]` on
   its port when it binds 127.0.0.1, so no other process can answer there.
@@ -793,7 +808,7 @@ Arguments below are shown in keyword-call form. A `?` suffix means optional.
 Android installs refuse a lower APK versionCode and report the APK and installed versions. For a deliberate downgrade, pass `allow_downgrade=True` in a script or `--allow-downgrade` to the CLI. The Android package manager must still permit it. Standing orders and pending actions always use the version check. If a queued APK or its expansion files are rebuilt at the same path, Spyder reports that the pending action was superseded. Queue the intended artifact again to install it.
 | `launch_player(device, server?, path?, owner?, variant?, touch_probe?, parity_seq?)` | Deploy/launch the spyder stream glass with `STREAM_ADDR` and server name injected (🎯T100.3). Returns `{device, platform, server, stream_addr, bundle_id, pid?, path?, variant?, touch_probe?, parity_seq?, parity_container_path?}`. | Picks the sole registered stream server when `server` is omitted; errors if zero or multiple. Optional `path` overrides the platform player artifact. `variant` (`portrait` / `landscape` / `any`) picks the iOS player variant; the default is the orientation the server advertised in its sideband hello (`{"type":"hello","orientation":"landscape"}`), else `any`. On an iPad in a windowing mode the `any` player cannot rotate itself, so a landscape-locked game needs `landscape` there. `touch_probe=true` makes the player log each finger-down it sends (`TOUCHPROBE down n= finger= event_us= sent_us=`, epoch µs, `event_us` from SDL's event timestamp) and every frame presented in the 600 ms after it (`AVSYNC present seq= server_us= present_us= rung=cmd|h264`), for touch-to-glass latency (ge 🎯T128.11). `parity_seq=N` makes the player save command-stream frame N as a PNG in its own container; fetch it with `pull_parity_frame` (ge 🎯T204.8). Both reach the player as `SPYDER_*` env: Android intent extras, `Documents/spyder_env` on a physical iPhone. Reservation-gated. CLI: `spyder launch-player`. |
 | `pull_parity_frame(device, seq, out?, bundle_id?)` | Copy the parity PNG a player launched with `parity_seq=seq` saved out of its container to the host. Returns `{device, platform, seq, from, path, bytes}`; default path `~/.spyder/parity/<device>/player_<seq>.png`. | Android reads `files/parity/` with `run-as` (needs the debug player APK spyder ships), a physical iPhone `Documents/parity/` over house_arrest, a simulator its data container, desktop the SDL pref path (`~/Library/Application Support/squz/spyder-player/parity`). Errors until the player has drawn that frame. |
-| `stream_stats(server?, device?, samples?)` | What bandwidth a streamed app needs (🎯T283). The relay records every second what it piped for each session; returns live sessions and the last 64 that ended, newest first, each with `relay.mbps_s2p` (server to player) and `mbps_p2s` as p10/p50/p90/max/avg over the session's seconds, `fps_sent`, `bytes_per_frame`, `max_frame_bytes` and totals. With `device`, the newest session gets `player`: the player's own view from that device's `PlayerFPS` log lines over the session's span (presented, arrived and shed fps, transit p50/p90, the server's fps and longest frame gap, seconds per perf label, and `hitch_seconds` / `stall_seconds`: seconds with a present gap ≥ 50 ms and those a server stall explains, whatever the label), or `player_note` saying why there is none. | Read-only. `samples=True` adds the per-second history. Also `GET /stream/stats[?server=][&samples=1]`, the dashboard's Stream tab, and `spyder stream stats [SERVER] [--device D]`. A stalled second counts as 0 Mbit/s. |
+| `stream_stats(server?, device?, samples?)` | What bandwidth a streamed app needs (🎯T283). The relay records every second what it piped for each session; returns live sessions and the last 64 that ended, newest first, each with `relay.mbps_s2p` (server to player) and `mbps_p2s` as p10/p50/p90/max/avg over the session's seconds, `fps_sent`, `bytes_per_frame`, `max_frame_bytes` and totals. With `device`, the newest session gets `player`: the player's own view from that device's `PlayerFPS` log lines over the session's span (presented, arrived and shed fps, transit p50/p90, the server's fps and longest frame gap, seconds per perf label, and `hitch_seconds` / `stall_seconds`: seconds with a present gap ≥ 50 ms and those a server stall explains, whatever the label), or `player_note` saying why there is none. | Read-only. `samples=True` adds the per-second history. Also `GET /stream/stats[?server=][&samples=1]` (needs the credential, like the verb), the dashboard's Stream tab, and `spyder stream stats [SERVER] [--device D]`. A stalled second counts as 0 Mbit/s. |
 | `ensure_session(device, bundle_id?, path?, owner?, env?, timeout_ms?)` | One verb from device+bundle to a **ready app-channel session** (🎯T118): installs `path` if the bundle isn't on the device, launches with `SPYDER_APP_CHANNEL` wired, waits for the app's `hello`, and returns `{session_id, channel_port, pid, deployed, launched}`. Idempotent — a healthy existing session is returned untouched (`deployed=false, launched=false`) with no reservation needed. | Replaces the manual `deploy_app` → `launch_app` → `sleep` → `app_channel_list` dance. `bundle_id` optional when `path` is given (derived). Default handshake wait 15 s (`timeout_ms`, max 90 000). |
 | `reserve(device?, selector?, owner, ttl_seconds?, note?, force?)` | Acquire an exclusive device hold. | Supply `device` (literal pin) **or** `selector` (fuzzy JSON predicate) — not both. `owner` is always required. Default TTL 3600 s, max 86400 s. Same-owner re-acquires renew in place. Refuses locked, drained or unpowered-and-low devices with `needs_setup:` unless `force=true` (see "Lab power policy"). See "Fuzzy reservation" section for selector schema and worked examples. |
 | `release(device, owner)` | Free a reservation. | Non-owner releases conflict. Also stops any active recording owned by the releaser. Any applied network profile is cleared automatically. |

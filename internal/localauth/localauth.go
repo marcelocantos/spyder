@@ -31,6 +31,12 @@ import (
 // Header carries the credential on a request.
 const Header = "X-Spyder-Local-Auth"
 
+// SubprotocolPrefix lets a browser page show the credential on a WebSocket,
+// which cannot carry a custom header: the page offers the subprotocol
+// SubprotocolPrefix+credential beside the real one, and Middleware takes
+// it out of the request before the handler negotiates a subprotocol.
+const SubprotocolPrefix = "spyder-auth."
+
 // credentialBytes is the credential's entropy; the file holds it as hex.
 const credentialBytes = 32
 
@@ -114,17 +120,52 @@ func Trusted(ctx context.Context) bool {
 }
 
 // Middleware marks a request's context trusted when it carries cred in
-// Header. An empty cred (the daemon could not create one) trusts nobody.
-// The header is removed before next sees the request either way.
+// Header, or in a WebSocket subprotocol token (SubprotocolPrefix). An empty
+// cred (the daemon could not create one) trusts nobody. The credential is
+// removed from the request before next sees it either way.
 func Middleware(cred string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got := r.Header.Get(Header)
 		if got != "" {
 			r.Header.Del(Header)
-			if cred != "" && subtle.ConstantTimeCompare([]byte(got), []byte(cred)) == 1 {
-				r = r.WithContext(WithTrusted(r.Context()))
-			}
+		}
+		if sub := takeSubprotocolCredential(r); got == "" {
+			got = sub
+		}
+		if got != "" && cred != "" && subtle.ConstantTimeCompare([]byte(got), []byte(cred)) == 1 {
+			r = r.WithContext(WithTrusted(r.Context()))
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// takeSubprotocolCredential removes every SubprotocolPrefix token from the
+// request's Sec-WebSocket-Protocol header and returns the first one's
+// credential.
+func takeSubprotocolCredential(r *http.Request) string {
+	values := r.Header.Values("Sec-WebSocket-Protocol")
+	if len(values) == 0 {
+		return ""
+	}
+	var found string
+	var kept []string
+	for _, v := range values {
+		for _, tok := range strings.Split(v, ",") {
+			tok = strings.TrimSpace(tok)
+			switch {
+			case tok == "":
+			case strings.HasPrefix(tok, SubprotocolPrefix):
+				if found == "" {
+					found = strings.TrimPrefix(tok, SubprotocolPrefix)
+				}
+			default:
+				kept = append(kept, tok)
+			}
+		}
+	}
+	r.Header.Del("Sec-WebSocket-Protocol")
+	if len(kept) > 0 {
+		r.Header.Set("Sec-WebSocket-Protocol", strings.Join(kept, ", "))
+	}
+	return found
 }

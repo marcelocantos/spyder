@@ -30,7 +30,7 @@ import (
 func TestDashboard_VerifyTabMarkup(t *testing.T) {
 	srv := httptest.NewServer(dashboard.NewHandler())
 	t.Cleanup(srv.Close)
-	body := httpGet(t, srv.URL+"/")
+	body := pageAndScript(t, srv.URL)
 	if !bytes.Contains(body, []byte("spyder dashboard")) {
 		t.Fatal("dashboard page missing")
 	}

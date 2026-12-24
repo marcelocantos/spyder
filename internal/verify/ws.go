@@ -18,11 +18,16 @@ const WSPath = "/ws/verify"
 
 const snapshotWriteTimeout = 5 * time.Second
 
+// WSProtocol is the subprotocol the feed speaks. A browser also offers the
+// owner's credential as a second subprotocol (localauth.SubprotocolPrefix),
+// which the daemon takes out before this handler runs.
+const WSProtocol = "spyder.verify.v1"
+
 // HandleWS upgrades to a WebSocket and pushes Snapshot JSON on connect
 // and whenever a run changes. Clients do not poll; this is the Verify
 // tab's live path.
 func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
-	c, err := websocket.Accept(w, r, nil)
+	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{WSProtocol}})
 	if err != nil {
 		return
 	}

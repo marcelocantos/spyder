@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
+	"time"
 
 	"github.com/marcelocantos/spyder/internal/cliexit"
 	"github.com/marcelocantos/spyder/internal/dashboard"
@@ -30,10 +32,31 @@ takes it out of the address bar at once.
 // the browser on to the dashboard with the credential. Going through a
 // file keeps the credential out of the argument list of the process that
 // opens the browser, which every account on this Mac can read. The file
-// sits beside the credential, with the same mode, and is replaced by the
-// next run.
+// sits beside the credential, with the same mode, and goes away
+// dashboardLaunchFileLife after it is written (or is replaced by the next
+// run, whichever is first).
 func dashboardLaunchFile() string {
 	return filepath.Join(paths.Base(), "dashboard-open.html")
+}
+
+// dashboardLaunchFileLife is how long the launch file stays: the browser
+// reads it within a second or two of `open`, and the file holds the
+// credential for as long as it exists.
+var dashboardLaunchFileLife = 20 * time.Second
+
+// removeLaunchFileLater deletes path after dashboardLaunchFileLife, from a
+// process of its own so the command can return at once.
+func removeLaunchFileLater(path string) {
+	cmd := exec.Command("/bin/sh", "-c", `sleep "$1"; rm -f -- "$2"`, "sh",
+		fmt.Sprint(int(dashboardLaunchFileLife.Seconds())), path)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		// Better to delete it now than to leave the credential in a page.
+		time.Sleep(3 * time.Second)
+		_ = os.Remove(path)
+		return
+	}
+	_ = cmd.Process.Release()
 }
 
 // runDashboard is `spyder dashboard`.
@@ -63,8 +86,10 @@ func runDashboard(args []string) {
 		cliexit.Errorf(cliexit.ExitGeneric, "spyder dashboard: %v", err)
 	}
 	if err := exec.Command("open", path).Run(); err != nil {
+		_ = os.Remove(path)
 		cliexit.Errorf(cliexit.ExitGeneric, "spyder dashboard: open the browser: %v", err)
 	}
+	removeLaunchFileLater(path)
 	fmt.Printf("opened %s as this Mac's owner\n", target)
 }
 
