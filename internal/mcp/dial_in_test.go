@@ -18,8 +18,8 @@ import (
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/marcelocantos/spyder/internal/appchannel"
-	"github.com/marcelocantos/spyder/internal/paths"
 	"github.com/marcelocantos/spyder/internal/tailnet"
+	"github.com/marcelocantos/spyder/internal/testhome"
 	"github.com/marcelocantos/spyder/internal/verify"
 )
 
@@ -161,7 +161,7 @@ func TestLaunchedSessionOutputNotFramed(t *testing.T) {
 // the file always lands inside the screenshots directory.
 func TestAppScreenshotFormatConfined(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv(paths.DataDirEnv, home)
+	testhome.Data(t, home)
 	h := startAppChannelHandler(t)
 	_, port := openListener(t, h)
 	app := dialSmoke(t, port, []string{appchannel.MethodScreenshotApp})
@@ -188,7 +188,7 @@ func TestAppScreenshotFormatConfined(t *testing.T) {
 }
 
 func TestDefaultScreenshotPathStaysInBase(t *testing.T) {
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	for _, c := range [][2]string{{"../../x", "png"}, {"a/b", "../../../etc/passwd"}, {"..", ""}} {
 		p := defaultScreenshotPath(c[0], c[1])
 		dir := filepath.Dir(p)

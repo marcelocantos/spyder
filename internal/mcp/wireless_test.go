@@ -17,11 +17,12 @@ import (
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/inventory"
 	"github.com/marcelocantos/spyder/internal/standing"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 func TestWirelessAliasAndSubmission(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("SPYDER_DATA_DIR", dir)
+	testhome.Data(t, dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	write := func(name, body string) {
 		t.Helper()

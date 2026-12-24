@@ -46,6 +46,7 @@ import (
 	spydermcp "github.com/marcelocantos/spyder/internal/mcp"
 	"github.com/marcelocantos/spyder/internal/memguard"
 	"github.com/marcelocantos/spyder/internal/notify"
+	"github.com/marcelocantos/spyder/internal/passkey"
 	"github.com/marcelocantos/spyder/internal/paths"
 	"github.com/marcelocantos/spyder/internal/pending"
 	"github.com/marcelocantos/spyder/internal/pigeonback"
@@ -391,6 +392,15 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("http listen %s: %w", cfg.Addr, err)
 	}
+	// Clients that dial "localhost" try ::1 first. On 127.0.0.1 alone, any
+	// local process could bind [::1] on this port and collect the requests
+	// those clients send, what unlocks the dashboard included. So the daemon
+	// holds that address too, before it answers anything, or does not start.
+	ln6, err := listenIPv6Twin(cfg.Addr)
+	if err != nil {
+		_ = ln.Close()
+		return fmt.Errorf("http listen on [::1] beside %s (clients that dial localhost would reach whatever holds it): %w", cfg.Addr, err)
+	}
 	if !cfg.ExplicitAddr {
 		if perr := listenaddr.Save(paths.ListenAddrPath(), cfg.Addr); perr != nil {
 			slog.Warn("listen-addr persist failed", "path", paths.ListenAddrPath(), "error", perr)
@@ -401,13 +411,17 @@ func Run(ctx context.Context, cfg Config) error {
 		"addr", cfg.Addr, "mcp", "/mcp", "rest", rest.Prefix)
 
 	srv := &http.Server{Handler: httpHandler}
-	errCh := make(chan error, 1)
-	go func() { errCh <- srv.Serve(ln) }()
-	// Clients that dial "localhost" try ::1 first. On 127.0.0.1 alone, any
-	// local process could bind [::1] on this port and collect the requests
-	// those clients send, the owner's credential included. So the daemon
-	// holds that address too.
-	startIPv6Twin(cfg.Addr, srv)
+	keys := httpHandler.(routedHandler).Passkeys()
+	if port, off := passkeyPort(cfg.Addr, ln6 != nil); off == "" {
+		keys.Enable(port)
+	} else {
+		slog.Info("dashboard passkeys are off: "+off, "addr", cfg.Addr)
+		keys.Disable(off)
+	}
+	errCh := serve(srv, ln, ln6)
+	if ln6 != nil {
+		slog.Info("spyder also listening", "addr", ln6.Addr().String())
+	}
 	stopDeviceRelay := startDeviceRelay(cfg.Addr, mcpHandler)
 	defer stopDeviceRelay()
 	if cfg.ProbeSudoGrants != nil {
@@ -442,6 +456,7 @@ func Run(ctx context.Context, cfg Config) error {
 	case err := <-errCh:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("daemon: http server errored", "error", err)
+			_ = srv.Close() // the other listener answers nothing more
 			return fmt.Errorf("http server: %w", err)
 		}
 		return nil
@@ -674,10 +689,6 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 		rest.NewHandlerWithCommentary(handler, appChanMgr))
 	// 🎯T91.5 the single-page dashboard over the app-channel surface.
 	// REST for mutations; 🎯T139 Verify live feed at /ws/verify.
-	dash := dashboard.NewHandler()
-	const dashReason = "the page and its script carry no data; every call they make is gated like any other caller's"
-	routes.open(dashboard.Path, dashReason, dash)
-	routes.open(dashboard.Path+"/", dashReason, dash)
 	if handler != nil {
 		routes.owner(verify.WSPath, spydermcp.VerifyFeedRoute, handler.VerifyHub().HandleWS)
 		// The report carries what verify_report does, and is gated the same.
@@ -721,8 +732,31 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 			"path", localauth.Path(), "error", err)
 	}
 	spydermcp.WarnIfOwnerGateOff()
+	// A dashboard page holds a session, never the credential. Passkeys are
+	// off until Run holds localhost.
+	sessions := localauth.NewSessions(localauth.SessionsPath(), cred)
+	keys := passkey.New(&passkey.Args{
+		Path:       filepath.Join(paths.Base(), "passkeys.json"),
+		EnrolPath:  localauth.EnrolPath(),
+		Credential: cred,
+		Sessions:   sessions,
+	})
+	dash := dashboard.AtLocalhost(keys.Port, dashboard.NewHandler())
+	const dashReason = "the page and its script carry no data; every call they make is gated like any other caller's"
+	routes.open(dashboard.Path, dashReason, dash)
+	routes.open(dashboard.Path+"/", dashReason, dash)
+	routes.openFunc("/auth/status", "says only whether a passkey can be used here, and the ids of registered keys, which unlock nothing by themselves", keys.Status)
+	routes.openFunc("/auth/unlock/challenge", "a random challenge, useless without a registered key", keys.Challenge)
+	routes.openFunc("/auth/unlock", "opens a session only for an assertion signed, with the user verified, by a key the owner registered", keys.Unlock)
+	routes.openFunc("/auth/lock", "ends only the session the caller itself shows", keys.Lock)
+	routes.openFunc("/auth/redeem", "opens a session only for a one-time code the owner's `spyder dashboard` was given within the last minute", keys.Redeem)
+	routes.owner("/auth/ticket", spydermcp.DashboardTicketRoute, keys.Ticket)
+	routes.owner("/auth/register/challenge", spydermcp.PasskeyRegisterRoute, keys.RegisterChallenge)
+	routes.owner("/auth/register", spydermcp.PasskeyRegisterRoute, keys.Register)
+	routes.owner("/auth/keys", spydermcp.PasskeyKeysRoute, keys.Keys)
+	routes.owner("/auth/keys/remove", spydermcp.PasskeyKeysRoute, keys.Remove)
 	guard := hostguard.New(hostguard.ConfigFromEnv(cfg.Addr))
-	guarded := guard.Wrap(localauth.Middleware(cred, routes.mux))
+	guarded := guard.Wrap(localauth.Middleware(cred, sessions, routes.mux))
 	all := routes.routes
 	// The device relay: the one route a stream player on a device needs,
 	// on its own listener. launch_player maps that port into the device,
@@ -733,7 +767,7 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 		handler.SetDeviceRelayHandler(guard.Wrap(deviceRoutes.mux))
 		all = append(all, deviceRoutes.routes...)
 	}
-	return routedHandler{Handler: guarded, routes: all}, resvStore, handler, logCapMgr, appChanMgr
+	return routedHandler{Handler: guarded, routes: all, passkeys: keys}, resvStore, handler, logCapMgr, appChanMgr
 }
 
 // buildPigeon creates the pigeon backend (🎯T93.2), or returns why it cannot
@@ -1059,45 +1093,58 @@ func startTelemetryRecorders(ctx context.Context, r telemetryRecorder, guest boo
 }
 
 // listenIPv6Twin listens on [::1] at addr's port when addr is an IPv4-only
-// address (127.0.0.1 or 0.0.0.0) with a fixed port: neither covers ::1, so
-// another process could bind it. It returns nil, nil for any other addr: a
-// bare ":port" or "[::]:port" bind is dual-stack and already holds ::1, and
-// a system-chosen port has no twin to hold.
+// address (127.0.0.1, localhost or 0.0.0.0) with a fixed port: none covers
+// ::1, so another process could bind it. It returns nil, nil for any other
+// addr: a bare ":port" or "[::]:port" bind is dual-stack, and a
+// system-chosen port has no twin to hold. A Mac with no ::1 at all has none
+// either, and nobody else can hold it.
 func listenIPv6Twin(addr string) (net.Listener, error) {
 	host, port, err := net.SplitHostPort(addr)
-	if err != nil || (host != "127.0.0.1" && host != "0.0.0.0") || port == "" || port == "0" {
+	if err != nil || (host != "127.0.0.1" && host != "localhost" && host != "0.0.0.0") || port == "" || port == "0" {
 		return nil, nil
 	}
-	return net.Listen("tcp6", net.JoinHostPort("::1", port))
+	ln, err := net.Listen("tcp6", net.JoinHostPort("::1", port))
+	if errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.EAFNOSUPPORT) {
+		return nil, nil
+	}
+	return ln, err
 }
 
-// startIPv6Twin serves srv on [::1] beside an IPv4 addr, and records in
-// health when it cannot (so status and doctor show it, not only the log).
-func startIPv6Twin(addr string, srv *http.Server) {
-	ln6, err := listenIPv6Twin(addr)
-	if err != nil {
-		slog.Error("the daemon does not hold [::1] on its port; a client that dials localhost may reach whatever does, and send it the owner's credential. Point clients at 127.0.0.1 (`spyder local-auth` shows the setup)",
-			"addr", addr, "error", err)
-		spydermcp.SetListenIssue("ipv6-twin", ipv6TwinIssue(err))
-		return
+// passkeyPort is the port at which a page at http://localhost is certainly
+// this daemon's, or why there is none. twin says the daemon holds [::1].
+// Only an address bound by name is held: beside a wildcard bind another
+// process can still bind 127.0.0.1 or ::1 on the same port, and it answers
+// first.
+func passkeyPort(addr string, twin bool) (port, off string) {
+	host, port, err := net.SplitHostPort(addr)
+	switch {
+	case err != nil || port == "" || port == "0":
+		return "", "the daemon's port is not a fixed one"
+	case host == "" || host == "::" || host == "0.0.0.0":
+		return "", "the daemon listens on every network address (" + addr + "), which lets another program on this Mac answer at localhost instead of it. Start it on 127.0.0.1:" + port + " to use passkeys"
+	case host != "127.0.0.1" && host != "localhost":
+		return "", "the daemon does not listen on 127.0.0.1 (" + addr + "). Start it on 127.0.0.1:" + port + " to use passkeys"
+	case !twin:
+		return "", "this Mac has no IPv6 loopback address for the daemon to hold"
 	}
-	if ln6 == nil {
-		return
-	}
-	slog.Info("spyder also listening", "addr", ln6.Addr().String())
-	go func() {
-		if err := srv.Serve(ln6); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			slog.Error("the [::1] listener stopped", "error", err)
-			spydermcp.SetListenIssue("ipv6-twin", ipv6TwinIssue(err))
-		}
-	}()
+	return port, ""
 }
 
-// ipv6TwinIssue is what health, status and doctor say when the daemon does
-// not hold [::1] beside 127.0.0.1.
-func ipv6TwinIssue(err error) string {
-	return "the daemon does not hold [::1] on its port (" + err.Error() +
-		"): a client that dials localhost may reach another process there and send it the owner's credential. Point clients at 127.0.0.1 (`spyder local-auth` shows the setup)"
+// serve runs srv on ln and, beside it, on ln6 when there is one, and sends
+// why the first of them stopped. Without [::1] a page at localhost may no
+// longer be the daemon's, and a client that dials localhost may reach another
+// process: so the daemon ends then, as it does not start without it.
+func serve(srv *http.Server, ln, ln6 net.Listener) <-chan error {
+	errCh := make(chan error, 2)
+	go func() { errCh <- srv.Serve(ln) }()
+	if ln6 != nil {
+		go func() {
+			if err := srv.Serve(ln6); !errors.Is(err, http.ErrServerClosed) {
+				errCh <- fmt.Errorf("the [::1] listener stopped: %w", err)
+			}
+		}()
+	}
+	return errCh
 }
 
 // reportSudoGrants records which sudo grants are in place and logs what

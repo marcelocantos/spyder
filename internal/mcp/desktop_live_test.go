@@ -16,6 +16,7 @@ import (
 
 	"github.com/marcelocantos/spyder/internal/appchannel"
 	"github.com/marcelocantos/spyder/internal/inventory"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // TestDesktopLaunch_Tiltbuggy_Live proves the full 🎯T85 loop through the mcp
@@ -35,7 +36,7 @@ func TestDesktopLaunch_Tiltbuggy_Live(t *testing.T) {
 
 	// Hermetic ~/.spyder with a single desktop entry for tiltbuggy.
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testhome.Set(t, home)
 	spyderDir := filepath.Join(home, ".spyder")
 	if err := os.MkdirAll(spyderDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -98,7 +99,7 @@ func TestDesktopLaunch_Tiltbuggy_Live(t *testing.T) {
 // acceptance clause 2). Headless — no process launched.
 func TestDesktopDevicesList(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testhome.Set(t, home)
 	spyderDir := filepath.Join(home, ".spyder")
 	if err := os.MkdirAll(spyderDir, 0o755); err != nil {
 		t.Fatal(err)

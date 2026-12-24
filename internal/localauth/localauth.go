@@ -14,7 +14,6 @@ package localauth
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
@@ -55,31 +54,11 @@ func Ensure(path string) (string, error) {
 	if cred, err := Read(path); err == nil {
 		return cred, nil
 	}
-	buf := make([]byte, credentialBytes)
-	if _, err := rand.Read(buf); err != nil {
-		return "", fmt.Errorf("local auth credential: %w", err)
-	}
-	cred := hex.EncodeToString(buf)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return "", fmt.Errorf("local auth credential: %w", err)
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".local-auth-*")
+	cred, err := NewSecret()
 	if err != nil {
 		return "", fmt.Errorf("local auth credential: %w", err)
 	}
-	defer os.Remove(tmp.Name()) // no-op once renamed
-	if err := tmp.Chmod(fileMode); err != nil {
-		_ = tmp.Close()
-		return "", fmt.Errorf("local auth credential: %w", err)
-	}
-	if _, err := tmp.WriteString(cred + "\n"); err != nil {
-		_ = tmp.Close()
-		return "", fmt.Errorf("local auth credential: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return "", fmt.Errorf("local auth credential: %w", err)
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := WritePrivate(path, []byte(cred+"\n")); err != nil {
 		return "", fmt.Errorf("local auth credential: %w", err)
 	}
 	return cred, nil
@@ -119,11 +98,13 @@ func Trusted(ctx context.Context) bool {
 	return v
 }
 
-// Middleware marks a request's context trusted when it carries cred in
-// Header, or in a WebSocket subprotocol token (SubprotocolPrefix). An empty
-// cred (the daemon could not create one) trusts nobody. The credential is
-// removed from the request before next sees it either way.
-func Middleware(cred string, next http.Handler) http.Handler {
+// Middleware marks a request's context trusted when it carries cred, or a
+// live session's token, in Header or in a WebSocket subprotocol token
+// (SubprotocolPrefix). An empty cred (the daemon could not create one)
+// trusts nobody. sessions may be nil. What the request carried is removed
+// before next sees it either way. A stream a session opened ends with it
+// (stream.go).
+func Middleware(cred string, sessions *Sessions, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got := r.Header.Get(Header)
 		if got != "" {
@@ -132,8 +113,15 @@ func Middleware(cred string, next http.Handler) http.Handler {
 		if sub := takeSubprotocolCredential(r); got == "" {
 			got = sub
 		}
-		if got != "" && cred != "" && subtle.ConstantTimeCompare([]byte(got), []byte(cred)) == 1 {
-			r = r.WithContext(WithTrusted(r.Context()))
+		if got != "" && cred != "" {
+			if subtle.ConstantTimeCompare([]byte(got), []byte(cred)) == 1 {
+				r = r.WithContext(WithTrusted(r.Context()))
+			} else if sessions != nil {
+				if id := sessions.check(got); id != "" {
+					serveSession(w, r, sessions, id, next)
+					return
+				}
+			}
 		}
 		next.ServeHTTP(w, r)
 	})

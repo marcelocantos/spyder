@@ -7259,6 +7259,43 @@ targets:
     - flaky-test
     origin: v0.145.0 release worker
     discovered: 2026-12-25
+  T365:
+    name: Dashboard actions and saves that outlive a redraw or an outage still show their true state
+    status: identified
+    value: 0.0
+    cost: 0.0
+    acceptance:
+    - While a Wi-Fi Reconnect is outstanding, a network-tab redraw keeps that device's button disabled and labelled Reconnecting, so a second click cannot toggle Wi-Fi again
+    - 'A #verify/<run_id> link whose report read failed for want of a connection is tried again, not remembered as missing until unlock'
+    - A review draft the daemon refused is shown as not saved when its pane is reopened, not as Saving
+    - Probe now keeps saying probing until its own probe returns, whatever the 15 s poll does
+    - Each has a browser test that fails before the change
+    context: 'Left over from the late-answer audit of `internal/dashboard/app.js` on branch `dashboard-banner` (commit bae1d656). Sites: `netReconnect` and `renderNetwork` (button state lives on a row the poll replaces); `maybeOpenHashRun` (`verifyLinkedMisses.add` on a thrown fetch); `renderVerifyReview` (status says Saving for any draft, with nothing in flight); `netProbeNow` and `loadNetwork` (share `#net-stat`).'
+    origin: Astra review round 2 of dashboard-banner
+    discovered: 2026-12-25
+  T367:
+    name: Dashboard unlocking survives the minor faults left after the passkey review
+    status: identified
+    value: 0.0
+    cost: 0.0
+    acceptance:
+    - Asking for many unlock challenges does not push out the owner's pending one (`internal/passkey/ticket.go`, `pool.issue`).
+    - A failure to save the key file during registration does not spend the grant or delete the enrolment file, so the same page can retry (`Service.Register`).
+    - Two daemons sharing `~/.spyder` cannot lose a new session or restore an ended one by rewriting the session file at once (`internal/localauth/sessions.go`).
+    - A table that showed `Locked` while the tab was locked does not still show it after unlocking when its reload fails (seen on the Idle halt tab).
+    - 'The `listen_issues` health field either has a producer or is removed: since the daemon exits without `[::1]`, `mcp.SetListenIssue` has no caller.'
+    context: 'Nits 3 to 5 from the Mythos round 2 review of the `passkey-unlock` branch, plus two leftovers found while fixing that review. None weakens the owner gate: the first is availability only, the others are recovery and display faults.'
+    origin: manual
+    discovered: 2026-12-25
+  T369:
+    name: Replaced and migrated dashboard sessions are revoked reliably
+    status: identified
+    value: 0.0
+    cost: 0.0
+    acceptance:
+    - Redeem ends the session presented in the same request that issues its replacement (internal/passkey/ticket.go:82), replacing silent best-effort cleanup in internal/dashboard/app.js:68. On 127.0.0.1 move.js:8 posts /auth/lock before discarding the session. Failures are visible and old tokens cease to authorize requests.
+    origin: manual
+    discovered: 2026-12-25
   T37:
     name: 'CLI overhaul: spyder''s command-line surface is fit for Make-driven test infrastructure'
     status: achieved
@@ -7388,6 +7425,15 @@ targets:
     origin: manual
     discovered: 2026-04-26
     achieved: 2026-04-26
+  T370:
+    name: CLI listener ownership is checked or its credential exposure documented
+    status: identified
+    value: 0.0
+    cost: 0.0
+    acceptance:
+    - Verify listener ownership before sending the owner credential including dashboard tickets (cli_pigeon.go:173–177 and cli_dashboard.go:128), or document in agents-guide.md that another local account listening while the daemon is down can receive it.
+    origin: manual
+    discovered: 2026-12-25
   T38:
     name: 'Spyder CLI fills the rough edges surfaced by ge''s first integration: is_running primitive, archived-log query on iOS, selector-aware resolve'
     status: achieved

@@ -22,6 +22,7 @@ import (
 	spydermcp "github.com/marcelocantos/spyder/internal/mcp"
 	"github.com/marcelocantos/spyder/internal/paths"
 	"github.com/marcelocantos/spyder/internal/rest"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 type restProcessRead struct {
@@ -43,7 +44,7 @@ type noRestProcesses struct{}
 func (noRestProcesses) ListProcesses() ([]appservice.Process, error) { return nil, nil }
 
 func TestRESTIOSProcessCancellation_AfterSocketWrite(t *testing.T) {
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	if err := os.WriteFile(paths.InventoryPath(), []byte(`[{"alias":"fixture","platform":"ios","ios_uuid":"fixture-udid"}]`), 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -17,11 +17,12 @@ import (
 
 	"github.com/marcelocantos/spyder/internal/inventory"
 	"github.com/marcelocantos/spyder/internal/notice"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 func wirelessFixture(t *testing.T) func(string, string) {
 	dir := t.TempDir()
-	t.Setenv("SPYDER_DATA_DIR", dir)
+	testhome.Data(t, dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	// The adb here is a shell script; a parallel run of the suite can starve
 	// it of more than the 3 s a real adb gets.

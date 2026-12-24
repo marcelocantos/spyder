@@ -23,6 +23,7 @@ import (
 	spydermcp "github.com/marcelocantos/spyder/internal/mcp"
 	"github.com/marcelocantos/spyder/internal/network"
 	"github.com/marcelocantos/spyder/internal/rest"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // stubStreamAdapter satisfies device.Adapter. LogStream sends a fixed
@@ -163,7 +164,7 @@ func TestLogStream_WrongMethod_Returns405(t *testing.T) {
 // fake logcat stays open so a response buffered until EOF fails the test.
 func TestWirelessLogStreams(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("SPYDER_DATA_DIR", dir)
+	testhome.Data(t, dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	const inv = `[{"alias":"Phone","platform":"android","android_serial":"SERIAL"}]`
 	const adb = `#!/bin/sh

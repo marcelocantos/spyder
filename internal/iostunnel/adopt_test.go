@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/marcelocantos/spyder/internal/paths"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // recordFor writes s's ownership record as daemonPID would have.
@@ -64,7 +64,7 @@ const deadDaemonPID = 4242
 
 func installFakeProcs(t *testing.T, f *fakeProcs) {
 	t.Helper()
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	oldList, oldAlive, oldSignal, oldGrace, oldListener, oldSelf := listProcs, pidAlive, signalPID, stopGrace, portListener, selfPID
 	selfPID = func() int { return testDaemonPID }
 	portListener = func(int) (int, error) {

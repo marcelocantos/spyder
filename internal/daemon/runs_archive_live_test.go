@@ -20,6 +20,7 @@ import (
 
 	"github.com/marcelocantos/spyder/internal/paths"
 	"github.com/marcelocantos/spyder/internal/runs"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // TestRunsArchive_Live is the 🎯T166 end-to-end check. It is skipped
@@ -47,7 +48,7 @@ func TestRunsArchive_Live(t *testing.T) {
 			t.Fatalf("live archive backend unavailable: %s: %v", tool, err)
 		}
 	}
-	t.Setenv(paths.DataDirEnv, dir)
+	testhome.Data(t, dir)
 	t.Setenv("SPYDER_RUNS_MAX_AGE_DAYS", "0")
 	t.Setenv("SPYDER_RUNS_MAX_SIZE_GB", "0")
 	devRef := envOr("SPYDER_LIVE_RUNS_ARCHIVE_DEVICE", "e2e-sim")

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 func writeExe(t *testing.T, path string) {
@@ -25,7 +27,7 @@ func writeExe(t *testing.T, path string) {
 func TestSDKToolOutsidePATH(t *testing.T) {
 	sdk := t.TempDir()
 	t.Setenv("PATH", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	t.Setenv("ANDROID_SDK_ROOT", "")
 	t.Setenv("ANDROID_HOME", sdk)
 
@@ -48,7 +50,7 @@ func TestSDKToolOutsidePATH(t *testing.T) {
 	// The default SDK location, with no variables set.
 	t.Setenv("ANDROID_HOME", "")
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testhome.Set(t, home)
 	writeExe(t, filepath.Join(home, "Library", "Android", "sdk", "emulator", "emulator"))
 	if p, err := sdkTool("emulator"); err != nil || !strings.HasPrefix(p, home) {
 		t.Fatalf("default SDK: %q %v", p, err)

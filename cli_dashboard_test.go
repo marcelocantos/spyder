@@ -4,14 +4,20 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/marcelocantos/spyder/internal/localauth"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
-// The launch page carries the credential only in the fragment, cannot be
+// The launch page carries the one-time code only in the fragment, cannot be
 // broken out of by the URL, and is written 0600.
 func TestDashboardLaunchPage(t *testing.T) {
 	const cred = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -22,11 +28,11 @@ func TestDashboardLaunchPage(t *testing.T) {
 	if strings.Count(string(page), "</script>") != 1 {
 		t.Fatalf("the URL ended the script: %s", page)
 	}
-	if !strings.Contains(string(page), `#auth=`+cred+`"`) || strings.Contains(string(page), "?auth=") {
-		t.Fatalf("the credential is not (only) in the fragment: %s", page)
+	if !strings.Contains(string(page), `#ticket=`+cred+`"`) || strings.Contains(string(page), "?ticket=") {
+		t.Fatalf("the code is not (only) in the fragment: %s", page)
 	}
 	path := filepath.Join(t.TempDir(), "sub", "dashboard-open.html")
-	if err := writePrivateFile(path, page); err != nil {
+	if err := localauth.WritePrivate(path, page); err != nil {
 		t.Fatal(err)
 	}
 	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
@@ -50,14 +56,14 @@ func TestLoopbackIP(t *testing.T) {
 	}
 }
 
-// The launch file holds the credential, so it does not outlive the browser's
+// The launch file holds the code, so it does not outlive the browser's
 // read of it.
 func TestDashboardLaunchFileGoesAway(t *testing.T) {
 	old := dashboardLaunchFileLife
 	dashboardLaunchFileLife = time.Second
 	defer func() { dashboardLaunchFileLife = old }()
 	path := filepath.Join(t.TempDir(), "dashboard-open.html")
-	if err := writePrivateFile(path, []byte("credential")); err != nil {
+	if err := localauth.WritePrivate(path, []byte("credential")); err != nil {
 		t.Fatal(err)
 	}
 	removeLaunchFileLater(path)
@@ -70,5 +76,29 @@ func TestDashboardLaunchFileGoesAway(t *testing.T) {
 			t.Fatal("the launch file is still there")
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// `spyder dashboard` shows the daemon the credential and the nonce it just
+// wrote, and says why when it is refused.
+func TestDashboardTicket(t *testing.T) {
+	testhome.Data(t, t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Enrol string }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		nonce, err := localauth.ReadFresh(localauth.EnrolPath(), time.Minute)
+		if err != nil || nonce != in.Enrol || r.Header.Get(localauth.Header) != "cred" || r.URL.Path != "/auth/ticket" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ticket": "code"})
+	}))
+	defer srv.Close()
+	t.Setenv(daemonURLEnv, srv.URL)
+	if ticket, err := dashboardTicket(http.Header{localauth.Header: []string{"cred"}}); err != nil || ticket != "code" {
+		t.Errorf("got %q %v", ticket, err)
+	}
+	if _, err := dashboardTicket(http.Header{}); err == nil || !strings.Contains(err.Error(), "did not accept") {
+		t.Errorf("a refusal says %v", err)
 	}
 }

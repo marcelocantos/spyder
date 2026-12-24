@@ -13,6 +13,7 @@ import (
 
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/paths"
+	"github.com/marcelocantos/spyder/internal/testhome"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -33,7 +34,7 @@ func TestIsRunning_StalledProviderDoesNotHoldGlobalLockOrDelayTimeout(t *testing
 	saved := DeadlineFastRead
 	DeadlineFastRead = 80 * time.Millisecond
 	t.Cleanup(func() { DeadlineFastRead = saved })
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	if err := os.WriteFile(paths.InventoryPath(), []byte(testInventory), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +110,7 @@ func TestDispatch_ActualInvalidationWaitsForHandlerLockOutsideResponse(t *testin
 	saved := DeadlineFastRead
 	DeadlineFastRead = 40 * time.Millisecond
 	t.Cleanup(func() { DeadlineFastRead = saved })
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	if err := os.WriteFile(filepath.Join(paths.Base(), "inventory.json"), []byte(testInventory), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +170,7 @@ func TestLifecycle_SlowProviderLeavesOtherDeviceReadsResponsive(t *testing.T) {
 			saved := DeadlineFastRead
 			DeadlineFastRead = 40 * time.Millisecond
 			t.Cleanup(func() { DeadlineFastRead = saved })
-			t.Setenv(paths.DataDirEnv, t.TempDir())
+			testhome.Data(t, t.TempDir())
 			if err := os.WriteFile(paths.InventoryPath(), []byte(testInventory), 0o600); err != nil {
 				t.Fatal(err)
 			}

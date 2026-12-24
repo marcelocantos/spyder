@@ -10,10 +10,11 @@ import (
 	"testing"
 
 	"github.com/marcelocantos/spyder/internal/paths"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 func TestRecordAppends(t *testing.T) {
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	Record(1, "self-restart: dispatch stuck\nafter deadline")
 	Record(1, "serve: http listen")
 	b, err := os.ReadFile(Path())
@@ -27,7 +28,7 @@ func TestRecordAppends(t *testing.T) {
 }
 
 func TestTrimKeepsNewestLines(t *testing.T) {
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	if err := os.MkdirAll(paths.Base(), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -52,11 +53,11 @@ func TestCrashOutputCapturesPanic(t *testing.T) {
 	}
 	dir := t.TempDir()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestCrashOutputCapturesPanic$")
-	cmd.Env = append(os.Environ(), "EXITLOG_CRASH_CHILD=1", paths.DataDirEnv+"="+dir)
+	cmd.Env = append(os.Environ(), "EXITLOG_CRASH_CHILD=1", "HOME="+dir, paths.DataDirEnv+"="+dir)
 	if err := cmd.Run(); err == nil {
 		t.Fatal("child did not crash")
 	}
-	t.Setenv(paths.DataDirEnv, dir)
+	testhome.Data(t, dir)
 	b, err := os.ReadFile(Path())
 	if err != nil {
 		t.Fatal(err)

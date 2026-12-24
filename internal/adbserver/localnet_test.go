@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // fakeHost stubs the server pid, its attribution and Spyder's own dial.
@@ -27,7 +29,7 @@ type dialResult struct{ err error }
 
 func setupLocalNet(t *testing.T) *fakeHost {
 	t.Helper()
-	t.Setenv("SPYDER_DATA_DIR", t.TempDir())
+	testhome.Data(t, t.TempDir())
 	resetLocalNetMemory()
 	h := &fakeHost{}
 	h.pid.Store(100)

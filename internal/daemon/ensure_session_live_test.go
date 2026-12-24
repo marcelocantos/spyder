@@ -80,7 +80,7 @@ func main(){if p:=os.Getenv("SPYDER_FIXTURE_PID_FILE");p!=""{if err:=os.WriteFil
 	}
 	defer log.Close()
 	cmd := exec.Command(binary, "serve", "--addr", address)
-	cmd.Env = append(os.Environ(), paths.DataDirEnv+"="+dataDir, "SPYDER_IOS_TUNNEL_BINARY="+filepath.Join(root, "no-tunnel"))
+	cmd.Env = append(os.Environ(), "HOME="+dataDir, paths.DataDirEnv+"="+dataDir, "SPYDER_IOS_TUNNEL_BINARY="+filepath.Join(root, "no-tunnel"))
 	cmd.Stdout = log
 	cmd.Stderr = log
 	if err := cmd.Start(); err != nil {

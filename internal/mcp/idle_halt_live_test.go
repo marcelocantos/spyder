@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/marcelocantos/spyder/internal/paths"
 	"github.com/marcelocantos/spyder/internal/simlease"
+	"github.com/marcelocantos/spyder/internal/testhome"
 	"github.com/marcelocantos/spyder/internal/vdevidle"
 )
 
@@ -47,7 +47,7 @@ func TestIdleHalt_Live(t *testing.T) {
 		}
 	}
 	dir := t.TempDir()
-	t.Setenv(paths.DataDirEnv, dir)
+	testhome.Data(t, dir)
 	ctx := context.Background()
 
 	leases, err := simlease.New(&simlease.Args{Simctl: simlease.XcrunSimctl{}, Path: filepath.Join(dir, "leases.json")})

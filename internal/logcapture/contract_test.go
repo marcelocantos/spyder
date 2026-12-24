@@ -18,6 +18,7 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+	os.Setenv("HOME", dir)
 	os.Setenv(paths.DataDirEnv, dir)
 	code := m.Run()
 	os.RemoveAll(dir)

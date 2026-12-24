@@ -24,7 +24,7 @@ import (
 func TestOwnerGate_RESTRoutes(t *testing.T) {
 	t.Setenv(spydermcp.OwnerGateEnv, "")
 	const cred = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	srv := httptest.NewServer(localauth.Middleware(cred, rest.NewHandler(spydermcp.NewHandler())))
+	srv := httptest.NewServer(localauth.Middleware(cred, nil, rest.NewHandler(spydermcp.NewHandler())))
 	defer srv.Close()
 	post := func(path string, owner bool, body string) (int, string) {
 		req, _ := http.NewRequest(http.MethodPost, srv.URL+path, bytes.NewReader([]byte(body)))

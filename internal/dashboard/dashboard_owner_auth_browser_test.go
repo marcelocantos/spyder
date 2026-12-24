@@ -17,21 +17,21 @@ import (
 	"github.com/marcelocantos/spyder/internal/dashboard"
 	"github.com/marcelocantos/spyder/internal/localauth"
 	spydermcp "github.com/marcelocantos/spyder/internal/mcp"
-	"github.com/marcelocantos/spyder/internal/paths"
 	"github.com/marcelocantos/spyder/internal/rest"
+	"github.com/marcelocantos/spyder/internal/testhome"
 	"github.com/marcelocantos/spyder/internal/vdevidle"
 )
 
 // TestDashboard_OwnerCredentialFromFragment is the real-browser oracle for
 // the dashboard's credential: with the gate on, the idle tab (an owner
 // verb) is refused and the page says how to get through; opened as
-// `spyder dashboard` opens it, with the credential in the URL fragment,
-// the tab works, the credential leaves the address bar at once, and a
+// `spyder dashboard` opens it, with a one-time code in the URL fragment,
+// the tab works, the code leaves the address bar at once, and a
 // later visit without the fragment still works.
 func TestDashboard_OwnerCredentialFromFragment(t *testing.T) {
 	chromePath := findChrome(t)
 	t.Setenv(spydermcp.OwnerGateEnv, "")
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	const cred = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 	h := spydermcp.NewHandlerWithAdapters(listOnlyAdapter{}, listOnlyAdapter{})
@@ -49,6 +49,7 @@ func TestDashboard_OwnerCredentialFromFragment(t *testing.T) {
 	w.Tick(context.Background())
 
 	mux := http.NewServeMux()
+	redeemAs(mux)
 	mux.Handle(rest.Prefix, rest.NewHandler(h))
 	dash := dashboard.NewHandler()
 	mux.Handle(dashboard.Path, dash)
@@ -58,7 +59,7 @@ func TestDashboard_OwnerCredentialFromFragment(t *testing.T) {
 		if strings.Contains(r.URL.String(), cred) {
 			sawCredInURL = true
 		}
-		localauth.Middleware(cred, mux).ServeHTTP(rw, r)
+		localauth.Middleware(cred, nil, mux).ServeHTTP(rw, r)
 	}))
 	t.Cleanup(srv.Close)
 
@@ -85,14 +86,14 @@ func TestDashboard_OwnerCredentialFromFragment(t *testing.T) {
 		t.Fatalf("idle tab without the credential: %v", err)
 	}
 	stat, _ := chromedp.Run(ctx, chromedp.Evaluate[string](`document.querySelector('#idle-stat').innerText`))
-	if !strings.Contains(stat, "owner_credential_required") {
+	if stat != "Locked. See the bar at the top." {
 		t.Errorf("idle tab without the credential says %q", stat)
 	}
 
 	// As `spyder dashboard` opens it: a fresh page load.
 	if err := chromedp.Do(ctx,
 		chromedp.Navigate("about:blank"),
-		chromedp.Navigate(srv.URL+dashboard.Path+"#idle&auth="+cred),
+		chromedp.Navigate(srv.URL+dashboard.Path+"#idle&ticket="+cred),
 		chromedp.WaitVisible(`#idle-body .idle-keep`),
 	); err != nil {
 		t.Fatalf("idle tab with the credential in the fragment: %v", err)

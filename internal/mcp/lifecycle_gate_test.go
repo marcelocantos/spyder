@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/paths"
+	"github.com/marcelocantos/spyder/internal/testhome"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -27,7 +28,7 @@ type countInvalidationAdapter struct {
 func (a *countInvalidationAdapter) InvalidateDevice(_ string) { a.invalidations.Add(1) }
 
 func TestLifecycle_CanonicalDevicePipelineAtomicAndCancelledWaiterNeverExecutes(t *testing.T) {
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	if err := os.WriteFile(paths.InventoryPath(), []byte(testInventory), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +166,7 @@ func TestLifecycle_CanonicalDevicePipelineAtomicAndCancelledWaiterNeverExecutes(
 // Real desktop backend fixture: public Dispatch drives an owned child process,
 // never an installed/user application. Keep this in the regular test gate.
 func TestLifecycle_DesktopFixtureProcessThroughDispatch(t *testing.T) {
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	executable := filepath.Join(t.TempDir(), "fixture-game.sh")
 	if err := os.WriteFile(executable, []byte("#!/bin/sh\nprintf 'ready\\n'\nexec sleep 30\n"), 0o700); err != nil {
 		t.Fatal(err)

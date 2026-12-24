@@ -98,8 +98,20 @@
   .toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--panel2);
            border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; max-width: 360px; }
   .toast.err { border-color: var(--err); color: var(--err); }
-  .authbar { position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 50; padding: 6px 12px; background: var(--panel2); border: 1px solid var(--err); border-top: none; border-radius: 0 0 6px 6px; color: var(--err); font-size: 12px; }
+  .authbar { padding: 8px 14px; background: var(--panel2); border-bottom: 2px solid var(--err); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 13px; }
+  .authbar.hidden, .authbar .hidden { display: none; }
+  .authbar.setup { border-bottom: 1px solid var(--line); }
+  #keys-list { flex: 1 0 100%; }
+  .keyrow { padding: 3px 0; }
+  .ownerbtns { display: flex; gap: 8px; padding: 0 14px; }
+  .ownerbtns button { margin: 8px 0; }
+  .ownerbtns button.hidden { display: none; }
+  .authrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+  .authcmd { display: flex; align-items: center; gap: 8px; }
+  .authcmd code { background: #000; border: 1px solid var(--line); border-radius: 4px; padding: 4px 10px; font-family: var(--mono); user-select: all; }
+  .tab.na { opacity: .45; }
   .muted { color: var(--dim); }
+  .gone { color: var(--warn); border: 1px solid var(--warn); border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; }
   label.tog { display: inline-flex; align-items: center; gap: 4px; color: var(--dim); font-size: 12px; }
   .batt-wrap { width: 100%; overflow: hidden; }
   .net-wrap { width: 100%; overflow-x: auto; }
@@ -247,13 +259,36 @@
 </style>
 </head>
 <body>
-  <div id="authbar" class="authbar hidden">Owner actions here (tweaks, the app log, Verify, stream bandwidth, Wi-Fi, idle halt, run details) need this Mac's owner credential. Open the dashboard with <code>spyder dashboard</code>.</div>
   <div class="sidebar">
     <div class="brand">spyder <small id="conn">connecting…</small></div>
     <div class="apps" id="apps"><div class="empty">Loading apps…</div></div>
+    <div class="ownerbtns">
+      <button type="button" class="sm hidden" id="keys-open">Passkeys</button>
+      <button type="button" class="sm hidden" id="lock" title="Lock this browser again">Lock</button>
+    </div>
   </div>
 
   <div class="main">
+    <div id="authbar" class="authbar hidden" role="alert">
+      <div id="auth-passkey" class="authrow hidden">
+        <button type="button" id="auth-unlock">Unlock with passkey</button>
+        <span class="muted">Asks for your fingerprint, password or PIN.</span>
+      </div>
+      <span id="auth-msg" class="hidden"></span>
+      <div id="auth-terminal" class="authrow">
+        <span id="auth-how">This tab is locked. To unlock it, run this in Terminal:</span>
+        <span class="authcmd"><code id="auth-cmd">spyder dashboard</code><button type="button" class="sm" id="auth-copy">Copy</button></span>
+      </div>
+      <span id="auth-off" class="muted hidden"></span>
+    </div>
+    <div id="setupbar" class="authbar setup hidden">
+      <button type="button" id="auth-setup">Set up a passkey</button>
+      <span id="setup-msg">Next time, unlock this browser with your fingerprint, password or PIN, without Terminal.</span>
+    </div>
+    <div id="keysbar" class="authbar setup hidden">
+      <div id="keys-list">Loading…</div>
+      <span id="keys-note" class="muted"></span>
+    </div>
     <div class="tabs" id="tabs">
       <div class="tab sel" data-tab="tweaks">Tweaks</div>
       <div class="tab" data-tab="logs">Logs</div>
@@ -266,6 +301,7 @@
     </div>
     <div class="content">
       <div id="none" class="empty">Select a connected app on the left.</div>
+      <div id="gone" class="gone hidden" role="status">This app session has disconnected. What is shown is from that session; if the app has come back, pick it again in the list.</div>
 
       <div id="tab-tweaks" class="tabpane hidden">
         <div class="row">
@@ -275,7 +311,7 @@
         </div>
         <table id="tw-table"><thead><tr><th>Name</th><th>Value</th><th>Default</th><th></th></tr></thead>
           <tbody id="tw-body"></tbody></table>
-        <div id="tw-empty" class="muted hidden">This app registers no tweaks.</div>
+        <div id="tw-empty" class="muted hidden"></div>
       </div>
 
       <div id="tab-logs" class="tabpane hidden">
@@ -312,7 +348,7 @@
           <table id="bw-table">
             <thead><tr><th>Session</th><th>Server</th><th>State</th><th>Length</th><th>Mbit/s p50</th><th>p90</th>
               <th>max</th><th>Frames/s</th><th>KB/frame</th><th>Peak frame</th><th>Total</th><th>Path</th></tr></thead>
-            <tbody id="bw-body"><tr><td colspan="12" class="muted">Loading…</td></tr></tbody>
+            <tbody id="bw-body"><tr><td colspan="12" class="muted loading">Loading…</td></tr></tbody>
           </table>
         </div>
       </div>
@@ -347,7 +383,7 @@
           <table id="net-table">
             <thead><tr><th>Device</th><th>State</th><th>Mac → device</th><th>Device → Mac</th><th>Wi-Fi</th>
               <th>BSSID</th><th>Player sessions</th><th>Since</th><th></th></tr></thead>
-            <tbody id="net-body"><tr><td colspan="9" class="muted">Loading…</td></tr></tbody>
+            <tbody id="net-body"><tr><td colspan="9" class="muted loading">Loading…</td></tr></tbody>
           </table>
         </div>
       </div>
@@ -364,7 +400,7 @@
           <table id="idle-table">
             <thead><tr><th>Device</th><th>Kind</th><th>Verdict</th><th>Cores</th><th>Memory</th><th>Idle</th>
               <th>Last use</th><th>Halts in</th><th></th></tr></thead>
-            <tbody id="idle-body"><tr><td colspan="9" class="muted">Loading…</td></tr></tbody>
+            <tbody id="idle-body"><tr><td colspan="9" class="muted loading">Loading…</td></tr></tbody>
           </table>
         </div>
         <h2 style="margin:18px 0 4px">Keep-alives</h2>

@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/marcelocantos/spyder/internal/localauth"
+	"github.com/marcelocantos/spyder/internal/testhome"
 	"github.com/marcelocantos/spyder/internal/wedge"
 )
 
@@ -123,7 +124,7 @@ func TestBuildKeepsHostCommandsForTheOwner(t *testing.T) {
 // The listener a device is given serves the player's relay route and
 // nothing else: no REST verb, no MCP, no dashboard.
 func TestBuildDeviceRelayServesOnlyThePlayerRoute(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	var background sync.WaitGroup
 	_, _, handler, logCapMgr, appChanMgr := Build(Config{Version: "test", Background: &background})
 	t.Cleanup(func() {

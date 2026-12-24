@@ -5,6 +5,8 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -15,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -22,6 +25,7 @@ import (
 
 	"github.com/marcelocantos/spyder/internal/localauth"
 	spydermcp "github.com/marcelocantos/spyder/internal/mcp"
+	"github.com/marcelocantos/spyder/internal/testhome"
 	"github.com/marcelocantos/spyder/internal/verify"
 	"github.com/marcelocantos/spyder/internal/wedge"
 )
@@ -36,6 +40,16 @@ var wantRoutes = []string{
 	"main /api/v1/ self-gated",
 	"main /dashboard open",
 	"main /dashboard/ open",
+	"main /auth/status open",
+	"main /auth/unlock/challenge open",
+	"main /auth/unlock open",
+	"main /auth/register/challenge owner passkey_register_http",
+	"main /auth/register owner passkey_register_http",
+	"main /auth/keys owner passkey_keys_http",
+	"main /auth/keys/remove owner passkey_keys_http",
+	"main /auth/ticket owner dashboard_ticket_http",
+	"main /auth/redeem open",
+	"main /auth/lock open",
 	"main /ws/verify owner verify_feed_ws",
 	"main /verify/runs/ owner verify_report_http",
 	"main /player open",
@@ -52,7 +66,7 @@ var wantRoutes = []string{
 
 func buildRoutes(t *testing.T) (routedHandler, string) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	var background sync.WaitGroup
 	handler, _, _, logCapMgr, appChanMgr := Build(Config{Version: "test", Background: &background})
 	t.Cleanup(func() {
@@ -207,24 +221,158 @@ func TestHealthDetailIsOwnersOnly(t *testing.T) {
 	}
 }
 
-// A [::1] twin that cannot be bound is a finding for the owner: health, and
-// so status and doctor, show it.
-func TestFailedIPv6TwinShowsInHealth(t *testing.T) {
+// A daemon whose [::1] twin is taken does not start: the page at localhost
+// would be the other process's (B2).
+func TestRunFailsWhenIPv6LoopbackIsTaken(t *testing.T) {
 	squatter, err := net.Listen("tcp6", "[::1]:0")
 	if err != nil {
 		t.Skipf("no IPv6 loopback here: %v", err)
 	}
 	defer squatter.Close()
 	port := strconv.Itoa(squatter.Addr().(*net.TCPAddr).Port)
-	defer spydermcp.SetListenIssue("ipv6-twin", "")
-
-	startIPv6Twin(net.JoinHostPort("127.0.0.1", port), &http.Server{})
-	issues := spydermcp.NewHandler().HealthReport().ListenIssues
-	if len(issues) != 1 || !strings.Contains(issues[0], "[::1]") {
-		t.Fatalf("health listen_issues = %v", issues)
+	for _, host := range []string{"127.0.0.1", "localhost", "0.0.0.0"} {
+		t.Run(host, func(t *testing.T) {
+			testhome.Data(t, t.TempDir())
+			t.Setenv(DialInEnv, "off")
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var background sync.WaitGroup
+			defer background.Wait()
+			err := Run(ctx, Config{Addr: net.JoinHostPort(host, port), ExplicitAddr: true, Version: "test", Guest: true, Background: &background})
+			if !errors.Is(err, syscall.EADDRINUSE) || !strings.Contains(err.Error(), "[::1]") {
+				t.Fatalf("Run = %v, want an address-in-use failure for [::1]", err)
+			}
+			// It let go of the IPv4 side.
+			ln, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", port))
+			if err != nil {
+				t.Fatalf("127.0.0.1 still held after Run failed: %v", err)
+			}
+			ln.Close()
+		})
 	}
-	if red := spydermcp.NewHandler().HealthReport().Redacted().ListenIssues; len(red) != 1 {
-		t.Fatalf("the redacted health view hides the listen issue: %v", red)
+}
+
+// Should the [::1] listener stop, the daemon hears of it, and ends; shutting
+// it down is not such a stop.
+func TestIPv6TwinStoppingEndsTheDaemon(t *testing.T) {
+	ln4, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln6, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("no IPv6 loopback here: %v", err)
+	}
+	srv := &http.Server{Handler: http.NotFoundHandler()}
+	defer srv.Close()
+	errCh := serve(srv, ln4, ln6)
+	_ = ln6.Close()
+	select {
+	case err := <-errCh:
+		if err == nil || !strings.Contains(err.Error(), "[::1]") {
+			t.Fatalf("got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("nothing said that [::1] stopped")
+	}
+	_ = srv.Close()
+	if err := <-errCh; !errors.Is(err, http.ErrServerClosed) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// Passkeys are on only where nobody else can answer at localhost, and
+// anywhere else the daemon says why not.
+func TestPasskeyPort(t *testing.T) {
+	for _, tc := range []struct {
+		addr string
+		twin bool
+		port string
+		why  string
+	}{
+		{"127.0.0.1:3030", true, "3030", ""},
+		{"localhost:3030", true, "3030", ""},
+		{"127.0.0.1:3030", false, "", "no IPv6 loopback"},
+		{"0.0.0.0:3030", true, "", "every network address (0.0.0.0:3030)"},
+		{":3030", false, "", "every network address (:3030)"},
+		{"[::]:3030", false, "", "every network address"},
+		{"[::1]:3030", false, "", "does not listen on 127.0.0.1"},
+		{"192.168.1.5:3030", false, "", "does not listen on 127.0.0.1"},
+		{"127.0.0.1:0", false, "", "not a fixed one"},
+	} {
+		port, why := passkeyPort(tc.addr, tc.twin)
+		if port != tc.port || (why == "") != (tc.why == "") || !strings.Contains(why, tc.why) {
+			t.Errorf("passkeyPort(%q, %v) = %q, %q", tc.addr, tc.twin, port, why)
+		}
+	}
+}
+
+// Through the daemon's own handler: a session does the owner's work, but
+// makes no session and no key, and the routes that do ask for the owner
+// even with the gate off.
+func TestDashboardSessionReach(t *testing.T) {
+	for _, gate := range []string{"", "off"} {
+		t.Run("gate="+gate, func(t *testing.T) {
+			t.Setenv(spydermcp.OwnerGateEnv, gate)
+			rh, cred := buildRoutes(t)
+			srv := httptest.NewServer(rh)
+			defer srv.Close()
+			_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+			rh.passkeys.Enable(port)
+			call := func(path, auth, body string) (int, string) {
+				t.Helper()
+				req, _ := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(body))
+				if auth != "" {
+					req.Header.Set(localauth.Header, auth)
+				}
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				out, _ := io.ReadAll(resp.Body)
+				return resp.StatusCode, string(out)
+			}
+			field := func(body, name string) string {
+				var m map[string]any
+				_ = json.Unmarshal([]byte(body), &m)
+				v, _ := m[name].(string)
+				return v
+			}
+
+			for _, path := range []string{"/auth/ticket", "/auth/register/challenge", "/auth/register", "/auth/keys", "/auth/keys/remove"} {
+				if code, out := call(path, "", `{}`); code != http.StatusForbidden || !strings.Contains(out, "owner_credential_required") {
+					t.Errorf("%s without the credential: %d %s", path, code, out)
+				}
+			}
+			code, out := call("/auth/ticket", cred, `{}`)
+			ticket := field(out, "ticket")
+			if code != http.StatusOK || ticket == "" {
+				t.Fatalf("ticket: %d", code)
+			}
+			_, out = call("/auth/redeem", "", `{"ticket":"`+ticket+`"}`)
+			session := field(out, "session")
+			if session == "" || session == cred {
+				t.Fatal("no session of its own for the code")
+			}
+			if code, _ := call("/auth/redeem", "", `{"ticket":"`+ticket+`"}`); code != http.StatusForbidden {
+				t.Errorf("the code worked twice: %d", code)
+			}
+
+			if code, _ := call("/stream/stats", session, ""); code != http.StatusOK {
+				t.Errorf("an owner route refused the session: %d", code)
+			}
+			if code, _ := call("/auth/ticket", session, `{}`); code != http.StatusForbidden {
+				t.Errorf("a session made a code: %d", code)
+			}
+			// No enrolment file was shown: neither the session nor the
+			// credential registers a key.
+			for _, auth := range []string{session, cred} {
+				if code, _ := call("/auth/register/challenge", auth, ""); code != http.StatusForbidden {
+					t.Errorf("a registration began with no proof from the owner's files: %d", code)
+				}
+			}
+		})
 	}
 }
 

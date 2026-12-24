@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	spydermcp "github.com/marcelocantos/spyder/internal/mcp"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // TestMain turns the owner gate off: the tests in this package are about
@@ -15,5 +16,5 @@ import (
 // credential. TestOwnerGate_RESTRoutes turns it back on.
 func TestMain(m *testing.M) {
 	os.Setenv(spydermcp.OwnerGateEnv, "off")
-	os.Exit(m.Run())
+	os.Exit(testhome.Run(m.Run))
 }

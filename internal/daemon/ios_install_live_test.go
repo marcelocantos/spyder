@@ -24,6 +24,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/pending"
 	"github.com/marcelocantos/spyder/internal/requester"
 	"github.com/marcelocantos/spyder/internal/standing"
+	"github.com/marcelocantos/spyder/internal/testhome"
 	"howett.net/plist"
 )
 
@@ -78,7 +79,7 @@ func TestIOSInstallBeforeLaunch_Live(t *testing.T) {
 		}
 	}()
 	state := t.TempDir()
-	t.Setenv(paths.DataDirEnv, state)
+	testhome.Data(t, state)
 	t.Setenv(requester.ThreadEnv, "")
 	raw, err := json.Marshal([]inventory.Entry{lab})
 	if err != nil {
@@ -207,7 +208,7 @@ func TestT327InstallOnlyOrderOffline(t *testing.T) {
 	if _, err := os.Stat("../../bin/spyder"); err != nil {
 		t.Skip("needs bin/spyder (make build)")
 	}
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	t.Setenv(requester.ThreadEnv, "")
 	raw, err := json.Marshal([]inventory.Entry{{Alias: alias, Platform: "ios", IOSUUID: "OFFLINE-T327-NO-DEVICE"}})
 	if err != nil {

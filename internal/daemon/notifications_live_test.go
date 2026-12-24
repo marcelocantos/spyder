@@ -62,7 +62,7 @@ func TestDeviceNotification_Live(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "serve", "--addr", addr)
-	cmd.Env = append(os.Environ(), paths.DataDirEnv+"="+root, "SPYDER_IOS_TUNNEL_BINARY="+filepath.Join(root, "no-tunnel"))
+	cmd.Env = append(os.Environ(), "HOME="+root, paths.DataDirEnv+"="+root, "SPYDER_IOS_TUNNEL_BINARY="+filepath.Join(root, "no-tunnel"))
 	cmd.Dir = root
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile

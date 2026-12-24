@@ -14,6 +14,7 @@ import (
 
 	"github.com/marcelocantos/spyder/internal/appchannel"
 	"github.com/marcelocantos/spyder/internal/inventory"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // TestServerFactory_Tiltbuggy_Live closes the 🎯T92 server-spawned medium with
@@ -31,7 +32,7 @@ func TestServerFactory_Tiltbuggy_Live(t *testing.T) {
 	}
 
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testhome.Set(t, home)
 	spyderDir := filepath.Join(home, ".spyder")
 	if err := os.MkdirAll(spyderDir, 0o755); err != nil {
 		t.Fatal(err)

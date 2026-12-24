@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/marcelocantos/spyder/internal/adbstub"
+	"github.com/marcelocantos/spyder/internal/testhome"
 	"github.com/marcelocantos/spyder/internal/usbmuxstub"
 )
 
@@ -15,5 +16,9 @@ import (
 // usbmuxd unless a live tier is enabled (see packages adbstub and
 // usbmuxstub).
 func TestMain(m *testing.M) {
-	os.Exit(adbstub.RunTests(func() int { return usbmuxstub.RunTests(m.Run) }))
+	run := m.Run
+	if !adbstub.LiveRequested() {
+		run = func() int { return testhome.Run(m.Run) }
+	}
+	os.Exit(adbstub.RunTests(func() int { return usbmuxstub.RunTests(run) }))
 }

@@ -87,6 +87,24 @@ const (
 // /verify/runs/<id>/report.json) in verbRules, gated like verify_report.
 const VerifyReportRoute = "verify_report_http"
 
+// The dashboard's own routes for getting unlocked: PasskeyRegisterRoute adds
+// a passkey (POST /auth/register and its challenge), PasskeyKeysRoute lists
+// and removes them, and DashboardTicketRoute gives `spyder dashboard` the
+// one-time code its page swaps for a session.
+const (
+	PasskeyRegisterRoute = "passkey_register_http"
+	PasskeyKeysRoute     = "passkey_keys_http"
+	DashboardTicketRoute = "dashboard_ticket_http"
+)
+
+// gateAlways are the routes that need the owner even with the gate off:
+// what they hand out would outlive the switch.
+var gateAlways = map[string]bool{
+	PasskeyRegisterRoute: true,
+	PasskeyKeysRoute:     true,
+	DashboardTicketRoute: true,
+}
+
 // verbRules is every verb and gated route. A name not here is refused to
 // a caller without the credential.
 var verbRules = map[string]verbRule{
@@ -262,11 +280,14 @@ var verbRules = map[string]verbRule{
 	"wifi_resume":             ownerVerb(ownDrives),
 
 	// --- routes that are not verbs ---
-	LogStreamVerb:       ownerVerb("streams a device's log"),
-	VerifyReportRoute:   ownerVerb(ownVerify),
-	VerifyFeedRoute:     ownerVerb(ownVerify),
-	StreamStatsRoute:    ownerVerb(ownReads),
-	StreamSessionsRoute: ownerVerb("lists the network addresses of stream peers"),
+	LogStreamVerb:        ownerVerb("streams a device's log"),
+	VerifyReportRoute:    ownerVerb(ownVerify),
+	VerifyFeedRoute:      ownerVerb(ownVerify),
+	StreamStatsRoute:     ownerVerb(ownReads),
+	StreamSessionsRoute:  ownerVerb("lists the network addresses of stream peers"),
+	PasskeyRegisterRoute: ownerVerb("registers a key that unlocks every owner action"),
+	PasskeyKeysRoute:     ownerVerb("lists or removes the keys that unlock every owner action"),
+	DashboardTicketRoute: ownerVerb("opens a dashboard session that can take every owner action"),
 }
 
 // openVerbArgs are arguments that make an open verb need the credential.
@@ -372,7 +393,7 @@ func WarnIfOwnerGateOff() {
 // are not verbs use it directly.
 func OwnerRefusal(ctx context.Context, name string, args map[string]any) string {
 	why := ownerOnly(name, args)
-	if why == "" || localauth.Trusted(ctx) || OwnerGateOff() {
+	if why == "" || localauth.Trusted(ctx) || (OwnerGateOff() && !gateAlways[name]) {
 		return ""
 	}
 	slog.Warn("owner gate: refused a call without the local credential", "tool", name, "reason", why)
@@ -381,7 +402,7 @@ func OwnerRefusal(ctx context.Context, name string, args map[string]any) string 
 	// Mac's accounts.
 	return fmt.Sprintf("owner_credential_required: %s, so it is only for this Mac's owner. "+
 		"The spyder CLI sends the credential by itself (`spyder %s ...`, `spyder exec`), "+
-		"and `spyder dashboard` opens the dashboard with it. "+
+		"and `spyder dashboard` opens an unlocked dashboard. "+
 		"An MCP or REST client must send the header %s with the contents of spyder's local-auth file: "+
 		"`spyder local-auth` prints how to set that up for each client.",
 		why, strings.ReplaceAll(name, "_", "-"), localauth.Header)

@@ -17,8 +17,8 @@ import (
 
 	"github.com/marcelocantos/spyder/internal/dashboard"
 	spydermcp "github.com/marcelocantos/spyder/internal/mcp"
-	"github.com/marcelocantos/spyder/internal/paths"
 	"github.com/marcelocantos/spyder/internal/rest"
+	"github.com/marcelocantos/spyder/internal/testhome"
 	"github.com/marcelocantos/spyder/internal/vdevidle"
 )
 
@@ -30,7 +30,7 @@ const idleSimUDID = "0A1B2C3D-0000-1111-2222-333344445555"
 // tab then lists, and the tab fits a phone without horizontal scroll.
 func TestDashboard_IdleTabInRealBrowser(t *testing.T) {
 	chromePath := findChrome(t)
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 
 	h := spydermcp.NewHandlerWithAdapters(listOnlyAdapter{}, listOnlyAdapter{})
 	ps := "1 0 0:01.00 1000 /sbin/launchd\n" +

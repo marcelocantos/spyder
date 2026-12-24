@@ -66,7 +66,7 @@ func TestMiddlewareTrustsOnlyTheCredential(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var trusted bool
 			var leaked string
-			h := Middleware(tc.daemonCred, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h := Middleware(tc.daemonCred, nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				trusted = Trusted(r.Context())
 				leaked = r.Header.Get(Header)
 			}))
@@ -100,7 +100,7 @@ func TestMiddlewareTrustsTheCredentialInAWebSocketSubprotocol(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var trusted bool
 			var proto string
-			h := Middleware(cred, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h := Middleware(cred, nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				trusted = Trusted(r.Context())
 				proto = r.Header.Get("Sec-WebSocket-Protocol")
 			}))

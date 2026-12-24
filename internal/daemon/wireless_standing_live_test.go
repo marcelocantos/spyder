@@ -26,6 +26,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/inventory"
 	"github.com/marcelocantos/spyder/internal/pending"
 	"github.com/marcelocantos/spyder/internal/requester"
+	"github.com/marcelocantos/spyder/internal/testhome"
 	"github.com/marcelocantos/spyder/internal/usbmuxstub"
 )
 
@@ -178,7 +179,7 @@ func TestWirelessStandingOrder_Live(t *testing.T) {
 	}
 	addr := "127.0.0.1:" + spyderPort
 	t.Setenv("SPYDER_DAEMON_URL", "http://"+addr)
-	t.Setenv("SPYDER_DATA_DIR", dir)
+	testhome.Data(t, dir)
 	t.Setenv("SPYDER_IDLE_HALT", "off")
 	t.Setenv("SPYDER_APP_CHANNEL_ANDROID_LAN_SERIALS", "")
 	t.Setenv("SPYDER_IOS_TUNNEL_BINARY", filepath.Join(dir, "no-ios"))

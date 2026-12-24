@@ -6,15 +6,15 @@ package mcp
 import (
 	"context"
 	"fmt"
-	"github.com/marcelocantos/spyder/internal/appchannel"
-	"github.com/marcelocantos/spyder/internal/paths"
 	"net"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/marcelocantos/spyder/internal/appchannel"
 	"github.com/marcelocantos/spyder/internal/devpolicy"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 func TestDevPolicyRESTSurfaceSetGetClear(t *testing.T) {
@@ -136,7 +136,7 @@ func TestDevPolicyRealChannelRequiresExplicitApplicationAck(t *testing.T) {
 
 func TestDevPolicyUsesIsolatedDataDirectory(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv(paths.DataDirEnv, root)
+	testhome.Data(t, root)
 	h := NewHandler()
 	controller := h.developmentPolicy()
 	if got, want := controller.Store.Path, filepath.Join(root, "dev-policy.json"); got != want {

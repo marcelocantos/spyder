@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/marcelocantos/spyder/internal/adbstub"
+	"github.com/marcelocantos/spyder/internal/testhome"
 	"github.com/marcelocantos/spyder/internal/usbmuxstub"
 )
 
@@ -19,5 +20,9 @@ func TestMain(m *testing.M) {
 	// call them, and they call Dispatch with no credential. The owner-gate
 	// tests turn the gate back on (gateOn).
 	os.Setenv(OwnerGateEnv, "off")
-	os.Exit(adbstub.RunTests(func() int { return usbmuxstub.RunTests(m.Run) }))
+	run := m.Run
+	if !adbstub.LiveRequested() {
+		run = func() int { return testhome.Run(m.Run) }
+	}
+	os.Exit(adbstub.RunTests(func() int { return usbmuxstub.RunTests(run) }))
 }

@@ -144,18 +144,59 @@ returns `owner_credential_required: …` and says how to get through.
 
 - **The `spyder` CLI sends the credential by itself.** `spyder install
   …`, `spyder verify …`, `spyder exec FILE.star` need no setup.
-- **The dashboard**: open it with `spyder dashboard`. That puts the
-  credential in the URL fragment, which the browser does not send to the
-  daemon; the page keeps it for later visits and strips it from the
-  address bar (the launch file is deleted after 20 seconds). Opened any
-  other way, the dashboard's reads work and its owner actions (tweaks,
-  the app log, Verify, stream bandwidth, Wi-Fi, idle halt) show a banner
-  naming the command. The page runs one script file with no inline script
-  and a Content-Security-Policy that refuses anything else; it shows app
-  text as text.
-- **Name the daemon as `127.0.0.1`**, never `localhost`: a client that
-  resolves localhost tries `::1` first. The daemon also holds `[::1]` on
-  its port when it binds 127.0.0.1, so no other process can answer there.
+- **The dashboard**: open it with `spyder dashboard`. The command shows the
+  daemon the credential and gets a code that works once, for a minute. The
+  page swaps the code for a session: a token of its own, kept in the
+  browser. The page is never given the credential. The session takes every
+  owner action, `verify` included, which runs programs as you: treat a
+  leaked session like a leaked credential (below). A session ends after 30
+  days without use. *Lock* ends this browser's session at once, and running
+  the command again ends the session it replaces. Feeds a
+  session opened (the Verify feed, log and event streams) end with it; a
+  single call already under way finishes. Opened any other way, the
+  dashboard's reads work and its owner actions (tweaks, the app log,
+  Verify, stream bandwidth, Wi-Fi, idle halt) are locked: a bar at the top
+  gives the command to run, with a Copy button. The page runs its own
+  script files with no inline script, under a Content-Security-Policy that
+  refuses anything else; it shows app text as text.
+- **Passkeys**: for ten minutes the page that `spyder dashboard` opened
+  offers *Set up a passkey*. From then on *Unlock with passkey* unlocks that
+  browser with a fingerprint, password or PIN; the Terminal command stays
+  beside it. Each browser or profile has a key of its own. The *Passkeys*
+  button lists them, and *Remove* also ends the sessions that key opened.
+  To add a key the daemon also wants the one-time file the command leaves in
+  `~/.spyder`, and deletes it when the key is registered. That stops a stray
+  request, not somebody who holds the credential or a session: they can run
+  programs as you, which can write that file and the key file.
+- **Replacing the credential**: delete `~/.spyder/local-auth` and restart
+  the daemon, which makes a new one. Every passkey and session ends with
+  the old one, and so does every copy of it in a client's config.
+- **After a suspected leak** (of the credential or of a session), replace
+  the credential as above. Deleting the dashboard's two files is not enough:
+  whoever held either could run programs as you, and so copy the credential.
+  Replacing it shuts that door; it does not undo what a program already did.
+  To only lock the dashboard everywhere, delete
+  `~/.spyder/dashboard-sessions.json` (sessions) and
+  `~/.spyder/passkeys.json` (keys); no restart is needed.
+- **A tab sends its session to whatever answers at its address.** While the
+  daemon is down or restarting, another program on this Mac that takes the
+  port receives the session from an open tab that is still asking. The same
+  holds on a daemon that listens on every address, where another program can
+  take `127.0.0.1` on the port while the daemon runs. Close dashboard tabs
+  when you stop the daemon, or *Lock* them.
+- **Name the daemon as `127.0.0.1`** in every client that sends the
+  credential, never `localhost`: a client that resolves localhost tries
+  `::1` first. The dashboard page is the one exception. A passkey can belong
+  to `localhost` but not to an IP address, so the page moves from
+  `http://127.0.0.1:PORT/dashboard` to `http://localhost:PORT/dashboard`,
+  taking the one-time code and never the credential. `spyder dashboard`
+  opens the first of these, which deletes the credential that older versions
+  kept in that address's storage. Using localhost is safe because a daemon on
+  127.0.0.1 also holds `[::1]` on its port: it does not start when another
+  process has it, and exits if it loses it. A daemon on every address (`:PORT`, `0.0.0.0:PORT`)
+  cannot be sure of localhost, since another program may bind 127.0.0.1
+  beside it. There passkeys are off, the page stays at its address and says
+  why, and `spyder dashboard` still unlocks it.
 - **Claude Code**: register with a header helper, as in step 3 above
   (`"headersHelper": "spyder local-auth headers"`). No secret is stored
   in the config.

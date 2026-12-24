@@ -15,6 +15,7 @@ import (
 
 	"github.com/marcelocantos/spyder/internal/adbserver"
 	"github.com/marcelocantos/spyder/internal/inventory"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // wirelessLab is a stub adb that runs each device's shell commands for
@@ -30,7 +31,7 @@ type wirelessLab struct {
 func newWirelessLab(t *testing.T) *wirelessLab {
 	dir := t.TempDir()
 	t.Setenv("ADB_SERVER_SOCKET", "tcp:127.0.0.1:1")
-	t.Setenv("SPYDER_DATA_DIR", dir)
+	testhome.Data(t, dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	l := &wirelessLab{t: t, dir: dir}
 	// The phone is a shell script, and every command is a few forks. A

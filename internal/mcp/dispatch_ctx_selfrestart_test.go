@@ -16,6 +16,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/health"
 	"github.com/marcelocantos/spyder/internal/paths"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // The supervised daemon exited with status 1 overnight (2026-11-11 and
@@ -28,7 +29,7 @@ import (
 // selfHealHandler returns a handler with self-heal on and a counting exit.
 func selfHealHandler(t *testing.T, ios device.Adapter) (*Handler, *atomic.Int32) {
 	t.Helper()
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	if err := os.WriteFile(paths.InventoryPath(), []byte(testInventory), 0o600); err != nil {
 		t.Fatal(err)
 	}

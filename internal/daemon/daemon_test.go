@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/marcelocantos/spyder/internal/localauth"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,9 +18,11 @@ import (
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/listenaddr"
+	"github.com/marcelocantos/spyder/internal/localauth"
 	"github.com/marcelocantos/spyder/internal/paths"
 	"github.com/marcelocantos/spyder/internal/pigeonback"
 	"github.com/marcelocantos/spyder/internal/runs"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // mcpTestServer wraps daemon.Build's mux in an httptest.Server; the
@@ -30,7 +31,7 @@ import (
 // doesn't touch the user's real ~/.spyder.
 func mcpTestServer(t *testing.T) (base string, teardown func()) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	var background sync.WaitGroup
 	handler, _, _, logCapMgr, appChanMgr := Build(Config{
 		Version:    "test",
@@ -86,7 +87,7 @@ func postJSON(t *testing.T, url, session string, body any) (map[string]any, stri
 }
 
 func TestBuild_DoesNotAttachAgentSupervisor(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	var background sync.WaitGroup
 	_, _, h, _, _ := Build(Config{Version: "test", Background: &background})
 	t.Cleanup(background.Wait)
@@ -96,7 +97,7 @@ func TestBuild_DoesNotAttachAgentSupervisor(t *testing.T) {
 }
 
 func TestRun_PersistsListenAddr(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	// Unit tests never bind the real dial-in port or ask Tailscale.
 	t.Setenv(DialInEnv, "off")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -127,7 +128,7 @@ func TestRun_PersistsListenAddr(t *testing.T) {
 // Wait returns only once they have finished, so a test can remove HOME
 // without racing them (🎯T261).
 func TestBuild_BackgroundWaitCoversTheRunsRetentionPass(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	started := make(chan struct{})
 	release := make(chan struct{})
 	old := retentionPass
@@ -360,7 +361,7 @@ func TestRun_ShutsDownOnContextCancel(t *testing.T) {
 	// Verifies Run returns promptly after context cancellation
 	// (the happy-path for signal-driven shutdown). Uses ":0" so the
 	// kernel picks a free port.
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	// Unit tests never bind the real dial-in port or ask Tailscale.
 	t.Setenv(DialInEnv, "off")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -392,7 +393,7 @@ func TestRun_ShutsDownOnContextCancel(t *testing.T) {
 // A damaged bindings.json must surface through the pigeon verbs, not as
 // "pigeon is disabled (no relay configured)" (🎯T287).
 func TestBuild_DamagedPigeonBindingsAreReported(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	stateDir := t.TempDir()
 	if err := os.WriteFile(pigeonback.BindingsPath(stateDir), []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
@@ -437,7 +438,7 @@ func TestBuild_UnloadablePigeonRelayCAIsReported(t *testing.T) {
 		"not PEM":      notPEM,
 	} {
 		t.Run(name, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
+			testhome.Set(t, t.TempDir())
 			_, _, handler, logCapMgr, appChanMgr := Build(Config{
 				Version: "test", PigeonRelay: "https://relay.invalid", PigeonRelayCA: ca,
 				PigeonStateDir: t.TempDir(),

@@ -35,35 +35,66 @@ function setHTML(el, h) {
 const IMG_URI = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+\/=]*$/;
 function safeImg(u) { return typeof u === "string" && IMG_URI.test(u) ? u : ""; }
 
-// The owner's credential. `spyder dashboard` opens this page with it in the
-// URL fragment (#auth=...), which the browser never sends to the server, so
-// it reaches no log. It is kept in this origin's localStorage, where only
-// the daemon's own pages can read it, and taken out of the address bar at
-// once. Owner verbs need it; without it the dashboard's reads still work.
-const AUTH_KEY = "spyder-local-auth";
+// What unlocks the owner's actions is a session: a token of this page's own,
+// kept in this origin's localStorage, where only the daemon's own pages can
+// read it. The page never holds the owner's credential. It gets a session
+// for a passkey, or for the code `spyder dashboard` opens it with
+// (#ticket=...). The code works once, for a minute, so it does not matter
+// that the browser's history keeps the address. Without a session the
+// dashboard's reads still work.
+const AUTH_KEY = "spyder-session";
+const PASSKEY_KEY = "spyder-passkey"; // the id of the passkey this browser has
+const LOCK_KEY = "spyder-locked"; // written by Lock, so that other tabs lock too
 const AUTH_HEADER = "X-Spyder-Local-Auth";
-function takeAuthFromFragment() {
-  const m = /(^#|&)auth=([0-9a-f]{64})(?=&|$)/.exec(location.hash);
-  if (!m) return false;
-  try { localStorage.setItem(AUTH_KEY, m[2]); } catch (e) {}
-  let rest = location.hash.replace(/(^#|&)auth=[0-9a-f]{64}/, "$1").replace(/^#&/, "#").replace(/&$/, "");
-  if (rest === "#") rest = "";
-  history.replaceState(null, "", location.pathname + location.search + rest);
-  const bar = document.getElementById("authbar");
-  if (bar) bar.classList.add("hidden");
-  return true;
+// Older versions kept the credential itself here.
+try { localStorage.removeItem("spyder-local-auth"); } catch (e) {}
+// Owner calls wait for a code that is being swapped for a session.
+let redeeming = null;
+function takeTicketFromFragment() {
+  const parts = location.hash.slice(1).split("&");
+  const rest = parts.filter(p => !/^(auth|ticket)=/.test(p));
+  if (rest.length === parts.length) return;
+  history.replaceState(null, "", location.pathname + location.search + (rest.length ? "#" + rest.join("&") : ""));
+  const ticket = parts.find(p => /^ticket=[0-9a-f]{64}$/.test(p));
+  if (ticket) redeeming = redeem(ticket.slice("ticket=".length));
 }
-takeAuthFromFragment();
+async function redeem(ticket) {
+  try {
+    const {session} = await authPost("/auth/redeem", {ticket});
+    const old = storedAuth();
+    localStorage.setItem(AUTH_KEY, session);
+    // The session this one replaces is nobody's now: end it, rather than
+    // leave it good for a month.
+    if (old) fetch("/auth/lock", {method: "POST", keepalive: true, headers: ownerHeaders({}, old)}).catch(() => {});
+  } catch (e) {
+    // A tab that was unlocked before stays so.
+    if (!storedAuth()) {
+      $("authbar").classList.remove("hidden");
+      authFailed("Not unlocked: " + sentence(e.message));
+      loadPasskeys();
+      restartVerifyWS();
+      return;
+    }
+  } finally { redeeming = null; }
+  unlocked();
+}
+takeTicketFromFragment();
+// A session arrived after the page was built: what was refused without
+// it can be asked for again.
+function onUnlock() {
+  $("authbar").classList.add("hidden");
+  verifyLinkedMisses.clear();
+  restartVerifyWS();
+}
 // Registered before the tab router's own hashchange listener, so a
 // fragment that arrives in an open page is taken before the router reads it.
-window.addEventListener("hashchange", () => { if (takeAuthFromFragment()) restartVerifyWS(); });
+window.addEventListener("hashchange", takeTicketFromFragment);
 function storedAuth() {
   let cred = null;
   try { cred = localStorage.getItem(AUTH_KEY); } catch (e) {}
   return /^[0-9a-f]{64}$/.test(cred || "") ? cred : null;
 }
-function ownerHeaders(h) {
-  const cred = storedAuth();
+function ownerHeaders(h, cred = storedAuth()) {
   if (cred) h[AUTH_HEADER] = cred;
   return h;
 }
@@ -76,25 +107,237 @@ async function isOwnerRefusal(res) {
   if (res.status !== 403) return false;
   try { return (await res.clone().json()).error === "owner_credential_required"; } catch (e) { return false; }
 }
-// A refusal for want of the credential shows the banner; a stored credential
-// the daemon refused is stale (the daemon made a new one) and is dropped.
-function noteOwnerRefusal() {
-  try { localStorage.removeItem(AUTH_KEY); } catch (e) {}
-  $("authbar").classList.remove("hidden");
+// Every owner request goes through ownerFetch, which holds a refusal against
+// the credential that request carried. If another has been stored since (a
+// second tab unlocked while this one waited), the refusal is out of date:
+// ask once more with the new one. A refused call ran nothing, so asking again
+// is safe. Once only: tabs holding different credentials can swap the stored
+// one back and forth for as long as they are open.
+async function ownerFetch(url, opts = {}) {
+  const send = (cred) => fetch(url, {...opts, headers: ownerHeaders({...opts.headers}, cred)});
+  await redeeming;
+  let cred = storedAuth();
+  let res = await send(cred);
+  if (!(await isOwnerRefusal(res))) return res;
+  const now = storedAuth();
+  if (now && now !== cred) {
+    cred = now;
+    res = await send(cred);
+    if (!(await isOwnerRefusal(res))) return res;
+  }
+  noteOwnerRefusal(cred);
+  return res;
 }
+// A refusal for want of the credential shows the banner. The stored
+// credential is dropped only if it is the one the daemon refused (the daemon
+// made a new one); one stored since has not been tried.
+function noteOwnerRefusal(refused) {
+  try { if (storedAuth() === refused) localStorage.removeItem(AUTH_KEY); } catch (e) {}
+  if ($("authbar").classList.contains("hidden")) loadPasskeys();
+  $("authbar").classList.remove("hidden");
+  // A table still waiting for its first answer will not get one.
+  for (const td of document.querySelectorAll("td.loading")) { td.textContent = LOCKED; td.classList.remove("loading"); }
+  renderAuth();
+}
+// What an owner control says in place while the tab is locked; the bar at
+// the top carries the one thing to do.
+const LOCKED = "Locked. See the bar at the top.";
+$("auth-copy").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($("auth-cmd").textContent);
+    $("auth-copy").textContent = "Copied";
+  } catch (e) {
+    getSelection().selectAllChildren($("auth-cmd"));
+    $("auth-copy").textContent = "Press \u2318C";
+  }
+};
+// Another tab of this dashboard was unlocked: this one can use what it
+// stored, so it unlocks too without a reload.
+// A tab that was locked starts again, so that nothing of the owner's stays
+// on screen.
+window.addEventListener("storage", (ev) => {
+  if (ev.key === LOCK_KEY) location.reload();
+  else if (ev.key === AUTH_KEY && storedAuth()) unlocked();
+});
+// Lock ends this browser's session, at the daemon and here. Review notes not
+// yet sent go first, while there is still a session to send them with.
+$("lock").onclick = async () => {
+  $("lock").disabled = true;
+  await sendPendingReviews();
+  const cred = storedAuth();
+  let failed = "";
+  try {
+    await authPost("/auth/lock", null, (url, opts) => fetch(url, {...opts, headers: ownerHeaders({}, cred)}));
+  } catch (e) { failed = e.message; }
+  try {
+    localStorage.removeItem(AUTH_KEY);
+    localStorage.setItem(LOCK_KEY, String(Date.now()));
+  } catch (e) {}
+  if (!failed) return location.reload();
+  // With no daemon a reload would only show the browser's error page.
+  $("lock").disabled = false;
+  noteOwnerRefusal(cred);
+  authFailed("Locked in this browser, but spyder did not confirm that it ended the session: " + sentence(failed));
+};
+function unlocked() {
+  $("auth-msg").classList.add("hidden");
+  onUnlock();
+  loadPasskeys();
+  showTab(curTab, true);
+}
+
+// ---- passkeys -------------------------------------------------------------
+// A passkey of this browser's own unlocks a locked tab in one step. The page
+// that `spyder dashboard` opens may add one, for ten minutes.
+let passkeys = {available: false, reason: "", ids: [], canRegister: false};
+const toB64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const fromB64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+async function loadPasskeys() {
+  await redeeming;
+  const cred = storedAuth();
+  let next = {available: false, reason: "", ids: [], canRegister: false};
+  try {
+    const st = await (await fetch("/auth/status", {cache: "no-store", headers: ownerHeaders({}, cred)})).json();
+    const here = !!window.PublicKeyCredential && location.hostname === "localhost";
+    next = {available: here && !!st.available, ids: st.ids || [], canRegister: !!st.can_register,
+      reason: st.reason || (here ? "" : "this browser cannot use one here")};
+  } catch (e) {}
+  if (cred !== storedAuth()) return; // the call made for the new session answers
+  passkeys = next;
+  renderAuth();
+}
+// The id of the key this browser registered, while the daemon still has it.
+function myPasskey() {
+  let id = null;
+  try { id = localStorage.getItem(PASSKEY_KEY); } catch (e) {}
+  return passkeys.available && passkeys.ids.includes(id) ? id : null;
+}
+// Locked: the passkey button when this browser has a key, and the Terminal
+// command always. Unlocked in a browser with no key: the offer to add one.
+function renderAuth() {
+  const mine = !!myPasskey();
+  $("auth-passkey").classList.toggle("hidden", !mine);
+  $("auth-how").textContent = mine ? "Or run this in Terminal:" : "This tab is locked. To unlock it, run this in Terminal:";
+  $("auth-off").classList.toggle("hidden", !passkeys.reason);
+  $("auth-off").textContent = passkeys.reason && "Passkeys are off: " + passkeys.reason + ".";
+  const open = !!storedAuth();
+  $("setupbar").classList.toggle("hidden", !(open && passkeys.available && passkeys.canRegister && !mine));
+  $("keys-open").classList.toggle("hidden", !open);
+  $("lock").classList.toggle("hidden", !open);
+  if (!open) $("keysbar").classList.add("hidden");
+}
+function sentence(s) { return s.replace(/\.?$/, "."); }
+function authFailed(what) {
+  $("auth-msg").textContent = what;
+  $("auth-msg").classList.remove("hidden");
+}
+async function authPost(path, body, post = fetch) {
+  const res = await post(path, {method: "POST", cache: "no-store", body: body && JSON.stringify(body)});
+  let out = {};
+  try { out = await res.json(); } catch (e) {}
+  if (res.status === 403 && out.error === "owner_credential_required") throw new Error(LOCKED);
+  if (!res.ok) throw new Error(out.error || ("HTTP " + res.status));
+  return out;
+}
+$("auth-unlock").onclick = async () => {
+  $("auth-msg").classList.add("hidden");
+  try {
+    const {challenge} = await authPost("/auth/unlock/challenge");
+    const got = await navigator.credentials.get({publicKey: {
+      challenge: fromB64(challenge), rpId: "localhost", userVerification: "required",
+      allowCredentials: [{type: "public-key", id: fromB64(myPasskey())}],
+    }});
+    const {session} = await authPost("/auth/unlock", {
+      id: toB64(got.rawId), client_data: toB64(got.response.clientDataJSON),
+      auth_data: toB64(got.response.authenticatorData), signature: toB64(got.response.signature),
+    });
+    localStorage.setItem(AUTH_KEY, session);
+    unlocked();
+  } catch (e) {
+    // The browser does not say which of the three it was.
+    authFailed(e.name === "NotAllowedError"
+      ? "Not unlocked: it was cancelled, it timed out, or this browser no longer has the passkey."
+      : "Not unlocked: " + sentence(e.message));
+  }
+};
+function browserName() {
+  const m = /(Edg|Firefox|Chrome|Safari)\//.exec(navigator.userAgent.replace(/Chrome(?=.*Edg\/)/, ""));
+  return m ? m[1].replace("Edg", "Edge") : "Browser";
+}
+$("auth-setup").onclick = async () => {
+  try {
+    const {challenge} = await authPost("/auth/register/challenge", null, ownerFetch);
+    // A user id of its own for each key: a password manager that several
+    // browsers share would replace a key that has the same one.
+    const made = await navigator.credentials.create({publicKey: {
+      challenge: fromB64(challenge), rp: {id: "localhost", name: "spyder"},
+      user: {id: crypto.getRandomValues(new Uint8Array(16)), name: "spyder dashboard", displayName: "spyder dashboard"},
+      pubKeyCredParams: [{type: "public-key", alg: -7}], attestation: "none",
+      authenticatorSelection: {authenticatorAttachment: "platform", userVerification: "required", residentKey: "preferred"},
+    }});
+    const id = toB64(made.rawId);
+    await authPost("/auth/register", {
+      id, name: browserName(), client_data: toB64(made.response.clientDataJSON),
+      auth_data: toB64(made.response.getAuthenticatorData()), public_key: toB64(made.response.getPublicKey()),
+    }, ownerFetch);
+    localStorage.setItem(PASSKEY_KEY, id);
+    await loadPasskeys();
+    if (!$("keysbar").classList.contains("hidden")) loadKeys();
+    toast("Passkey set up. It unlocks this browser from now on.");
+  } catch (e) {
+    $("setup-msg").textContent = e.name === "NotAllowedError"
+      ? "Not set up: it was cancelled, or it timed out." : "Not set up: " + sentence(e.message);
+  }
+};
+// The registered keys, each with a way to remove it.
+async function loadKeys() {
+  const list = $("keys-list");
+  try {
+    const res = await ownerFetch("/auth/keys", {cache: "no-store"});
+    const out = await res.json();
+    if (!res.ok) throw new Error(out.message || out.error);
+    list.replaceChildren();
+    if (!out.keys.length) list.textContent = "No passkeys.";
+    for (const k of out.keys) {
+      const row = document.createElement("div");
+      row.className = "authrow keyrow";
+      const day = new Date(k.added).toLocaleString([], {dateStyle: "medium", timeStyle: "short"});
+      setHTML(row, html`<span>${k.name || "Browser"}, added ${day}${k.id === myPasskey() ? " (this browser)" : ""}</span><button type="button" class="sm">Remove</button>`);
+      row.querySelector("button").onclick = async () => {
+        try {
+          await authPost("/auth/keys/remove", {id: k.id}, ownerFetch);
+          await loadPasskeys();
+          await loadKeys();
+          toast("Passkey removed. It no longer unlocks spyder.");
+        } catch (e) {
+          toast("Not removed: " + e.message, true);
+          await loadPasskeys();
+          await loadKeys(); // it may have been removed elsewhere
+        }
+      };
+      list.appendChild(row);
+    }
+  } catch (e) { list.textContent = "Passkeys not loaded: " + e.message; }
+  $("keys-note").textContent = passkeys.reason ? "Passkeys are off: " + passkeys.reason + "."
+    : "To add one for a browser, run spyder dashboard in Terminal and set it up in the page that opens.";
+}
+$("keys-open").onclick = () => {
+  if (!$("keysbar").classList.toggle("hidden")) loadKeys();
+};
 // One authenticated read of an owner route: "refused" (the daemon said 403
 // owner_credential_required), "up" (it answered anything else) or "down"
 // (no answer at all: the daemon is restarting or the network is out).
 async function probeOwner() {
   try {
-    const res = await fetch("/stream/stats", {headers: ownerHeaders({}), cache: "no-store"});
+    const res = await ownerFetch("/stream/stats", {cache: "no-store"});
     return (await isOwnerRefusal(res)) ? "refused" : "up";
   } catch (e) { return "down"; }
 }
 let sel = null;         // selected session_id
 let curTab = "tweaks";
-let logTimer = null, logDropped = 0;
-let shotTimer = null, shotBusy = false;
+let logTimer = null;
+let shotTimer = null;
+const shotBusy = new Set(); // session_ids with an auto screenshot outstanding
 let battTimer = null, battWin = "1h";
 let battFocus = null;
 const shots = {};       // session_id -> {url, w, h, at} last screenshot (shared by thumb + panel)
@@ -108,19 +351,73 @@ function toast(msg, isErr) {
   t._h = setTimeout(() => t.classList.add("hidden"), isErr ? 6000 : 2500);
 }
 
+// ---- late answers ---------------------------------------------------------
+// An answer can arrive long after its question: the owner has picked another
+// app, slice or window, or a later request has already painted. context()
+// names what the question is about; if it has changed by the time the answer
+// (or the error) is in, or a request made after this one has painted the same
+// slot, whenCurrent drops the answer and returns false. A slow poll still
+// paints: only a later answer beats it.
+//
+// The rule: dropping is safe only for a read that changes nothing and whose
+// newer answer shows everything the older one would have, to the same single
+// consumer. Otherwise the answer must not go through whenCurrent as it is:
+//  - a read that consumes (log lines leave the app when read) is never
+//    dropped: one outstanding read per source, stored under that source
+//    whatever is on screen (readLog);
+//  - consumers that share a result (thumbnail and screen panel) share the
+//    cache, not a slot: each answers its own request from the newest entry
+//    (grabScreenshot);
+//  - a request with a side effect the newer one may not include (a battery
+//    sample) asks again if it was dropped (loadBattery);
+//  - a repaint or follow-up applies only to what was acted on, and never
+//    overwrites what the owner has typed since (loadTweaks).
+//
+// What a late answer is compared against has to move whenever what it was
+// read from changes, not only when the owner looks elsewhere. So a write the
+// app accepts advances the session's revision, which is part of the context of
+// the reads it makes stale (they ask again), and each edit of a field advances
+// that field's generation: equal text is not the same edit. A new session of
+// an app is a new id, and one that has left the app list is marked as gone
+// (reconcileSessions).
+const revisions = new Map(); // session_id -> writes it has accepted
+const revision = (id) => revisions.get(id) || 0;
+const wrote = (id) => revisions.set(id, revision(id) + 1);
+const fieldKey = (id, name) => id + "\n" + name;
+const edits = new Map(); // fieldKey -> edit generation
+const editGen = (id, name) => edits.get(fieldKey(id, name)) || 0;
+let writeSeq = 0;              // orders writes by when they were sent
+const resetDone = new Map();   // session_id -> writeSeq of its last Reset all that succeeded
+let asked = 0;
+const painted = new Map(); // slot -> number of the request now showing
+async function whenCurrent(slot, context, request, use, fail) {
+  const n = ++asked, was = context();
+  let value, err, failed = false;
+  try { value = await request(); } catch (e) { err = e; failed = true; }
+  if (context() !== was || n < (painted.get(slot) || 0)) return false;
+  painted.set(slot, n);
+  if (!failed) {
+    try { use(value); return true; } catch (e) { err = e; }
+  }
+  fail(err);
+  return true;
+}
+const selectedApp = () => sel;
+const anyContext = () => "";
+const selectedRevision = () => sel + "\n" + revision(sel);
+
 // callTool POSTs to the spyder REST surface and returns the tool's result. If
 // any content block is an image (e.g. app_screenshot returns a text summary
 // AND an image block), it's returned as {image}. Otherwise the first text
 // block is parsed as JSON. Throws on tool/transport error.
 async function callTool(tool, args) {
-  const res = await fetch("/api/v1/" + tool, {
-    method: "POST", headers: ownerHeaders({"Content-Type": "application/json"}),
+  const res = await ownerFetch("/api/v1/" + tool, {
+    method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify(args || {}),
   });
   if (!res.ok) {
     if (await isOwnerRefusal(res)) {
-      noteOwnerRefusal();
-      const err = new Error(tool + ": " + ((await res.json()).message || "owner_credential_required"));
+      const err = new Error(LOCKED);
       err.ownerRefused = true;
       throw err;
     }
@@ -129,7 +426,14 @@ async function callTool(tool, args) {
   const body = await res.json();
   const blocks = body.content || [];
   if (body.isError) {
-    throw new Error(tool + ": " + ((blocks[0] || {}).text || "error"));
+    const text = (blocks[0] || {}).text || "error";
+    // An app that lacks a method is a fact about that build, not a fault.
+    if (/rpc error -32001: app does not support /.test(text)) {
+      const err = new Error("This build of " + appName(args && args.session_id) + " can't do that.");
+      err.unsupported = true;
+      throw err;
+    }
+    throw new Error(tool + ": " + text);
   }
   const img = blocks.find(b => b.type === "image");
   if (img) return {image: img, text: (blocks.find(b => b.type === "text") || {}).text};
@@ -137,14 +441,37 @@ async function callTool(tool, args) {
   try { return JSON.parse(txt); } catch { return txt; }
 }
 
+// ---- what each app can do --------------------------------------------------
+// An app names the methods it serves when it connects. A panel that needs a
+// method the app lacks says so in one line and does not call it.
+const appInfo = new Map(); // session_id -> session from app_channel_list
+function appName(id) { const s = appInfo.get(id || sel); return (s && s.app_name) || "this app"; }
+function lacks(method, id) {
+  const s = appInfo.get(id || sel);
+  return !!s && !(s.methods || []).includes(method);
+}
+function markUnsupportedTabs() {
+  const na = {tweaks: "tweak_list", state: "state_query"};
+  for (const t of document.querySelectorAll(".tab")) {
+    const m = na[t.dataset.tab];
+    if (m) t.classList.toggle("na", !!sel && lacks(m));
+  }
+}
+
 // ---- app list -------------------------------------------------------------
-async function refreshApps() {
-  let sessions = [];
-  try {
-    const r = await callTool("app_channel_list", {});
+function refreshApps() {
+  return whenCurrent("apps", anyContext, () => callTool("app_channel_list", {}), (r) => {
+    const sessions = [];
     for (const l of (r.listeners || [])) for (const s of (l.sessions || [])) sessions.push(s);
     $("conn").textContent = sessions.length + " app" + (sessions.length === 1 ? "" : "s");
-  } catch (e) { $("conn").textContent = "offline"; }
+    showApps(sessions);
+    reconcileSessions();
+  }, () => { $("conn").textContent = "offline"; showApps([]); });
+}
+function showApps(sessions) {
+  appInfo.clear();
+  for (const s of sessions) appInfo.set(s.session_id, s);
+  markUnsupportedTabs();
   const box = $("apps");
   if (!sessions.length) { setHTML(box, html`<div class="empty">No apps connected.<br>Launch a ge app with SPYDER_APP_CHANNEL set.</div>`); return; }
   box.replaceChildren();
@@ -166,8 +493,39 @@ async function refreshApps() {
   }
 }
 
+// A session that a successful list no longer names has gone: an app that
+// restarts comes back as a new one. What is kept of it is marked as such, and
+// only the newest of the gone sessions' logs are held on to.
+const GONE_LOGS_KEEP = 8;
+const gone = new Set(); // session_ids no longer listed, oldest first
+let logsDiscarded = 0;  // gone sessions whose kept lines were let go
+function reconcileSessions() {
+  for (const id of appInfo.keys()) gone.delete(id);
+  for (const id of [sel, ...logs.keys(), ...Object.keys(shots)]) if (id && !appInfo.has(id)) gone.add(id);
+  let held = 0;
+  for (const id of [...gone].reverse()) {
+    if (id === sel) continue; // still on screen
+    delete shots[id];
+    const l = logs.get(id);
+    if (l && l.busy) continue; // its read has lines to put somewhere
+    if (l && l.lines.length) {
+      if (++held <= GONE_LOGS_KEEP) continue;
+      logsDiscarded++;
+    }
+    logs.delete(id);
+    gone.delete(id);
+  }
+  paintGone();
+}
+function paintGone() {
+  const perSession = curTab === "tweaks" || curTab === "logs" || curTab === "state";
+  $("gone").classList.toggle("hidden", !(perSession && gone.has(sel)));
+  if (logs.has(logShown)) showLogStat(logs.get(logShown));
+}
+
 function selectApp(id) {
   sel = id;
+  markUnsupportedTabs();
   refreshApps();
   $("none").classList.add("hidden");
   showTab(curTab, true);
@@ -189,6 +547,7 @@ window.addEventListener("resize", keepTabInView);
 function showTab(tab, force) {
   if (tab !== "stream" && tab !== "battery" && tab !== "network" && tab !== "idle" && tab !== "verify" && !sel) return;
   curTab = tab;
+  paintGone();
   for (const t of document.querySelectorAll(".tab")) t.classList.toggle("sel", t.dataset.tab === tab);
   keepTabInView();
   for (const p of document.querySelectorAll(".tabpane")) p.classList.add("hidden");
@@ -221,60 +580,129 @@ function showTab(tab, force) {
 for (const t of document.querySelectorAll(".tab")) t.onclick = () => showTab(t.dataset.tab);
 
 // ---- tweaks ---------------------------------------------------------------
-async function loadTweaks() {
-  const body = $("tw-body"); body.replaceChildren();
-  let list;
-  try { list = await callTool("app_tweak_list", {session_id: sel}); }
-  catch (e) { toast(e.message, true); return; }
-  $("tw-empty").classList.toggle("hidden", list.length > 0);
-  for (const tw of list) {
-    const tr = document.createElement("tr");
-    setHTML(tr, html`<td class="name">${tw.name}</td><td></td>
-      <td class="def">${fmt(tw.default)}</td><td></td>`);
-    const inp = document.createElement("input");
-    inp.className = "tw"; inp.value = fmt(tw.value);
-    inp.oninput = () => inp.classList.add("dirty");
-    inp.onkeydown = (e) => { if (e.key === "Enter") setTweak(tw.name, inp); };
-    tr.children[1].appendChild(inp);
-    const b = document.createElement("button");
-    b.className = "sm"; b.textContent = "Set"; b.onclick = () => setTweak(tw.name, inp);
-    tr.children[3].appendChild(b);
-    body.appendChild(tr);
-  }
+// loadTweaks paints the selected app's tweaks. A repaint keeps what the owner
+// has typed since this load was asked for. A first load clears the table, so
+// anything in it by then was typed since; a reload after Reset all (over:
+// the edit generation of each unsent field at the click, which the reset
+// discards) keeps the table up and carries over only what was edited after.
+// A write accepted while the list was being read makes it stale: read again,
+// keeping the table.
+async function loadTweaks(over) {
+  const body = $("tw-body");
+  if (!over) body.replaceChildren();
+  const none = (absent) => {
+    $("tw-empty").textContent = "This build of " + appName() + " has no tweaks.";
+    $("tw-empty").classList.toggle("hidden", !absent);
+    for (const id of ["tw-table", "tw-refresh", "tw-reset-all"]) $(id).classList.toggle("hidden", absent);
+  };
+  if (lacks("tweak_list")) { none(true); return; }
+  none(false);
+  const id = sel, was = revision(id);
+  const current = await whenCurrent("tweaks", selectedRevision, () => callTool("app_tweak_list", {session_id: id}), (list) => {
+    none(!list.length);
+    const typed = new Map();
+    for (const [name, value] of unsentTweaks()) if (!over || over.get(name) !== editGen(id, name)) typed.set(name, value);
+    body.replaceChildren();
+    for (const tw of list) {
+      const tr = document.createElement("tr");
+      setHTML(tr, html`<td class="name">${tw.name}</td><td></td>
+        <td class="def">${fmt(tw.default)}</td><td></td>`);
+      const inp = document.createElement("input");
+      inp.className = "tw"; inp.dataset.name = tw.name;
+      inp.value = typed.has(tw.name) ? typed.get(tw.name) : fmt(tw.value);
+      if (typed.has(tw.name)) inp.classList.add("dirty");
+      inp.oninput = () => { edits.set(fieldKey(id, tw.name), editGen(id, tw.name) + 1); inp.classList.add("dirty"); };
+      inp.onkeydown = (e) => { if (e.key === "Enter") setTweak(tw.name, inp); };
+      tr.children[1].appendChild(inp);
+      const b = document.createElement("button");
+      b.className = "sm"; b.textContent = "Set"; b.onclick = () => setTweak(tw.name, inp);
+      tr.children[3].appendChild(b);
+      body.appendChild(tr);
+    }
+  }, (e) => { if (e.unsupported) none(true); else toast(e.message, true); });
+  if (!current && sel === id && revision(id) !== was) await loadTweaks(over || new Map());
+}
+function unsentTweaks() {
+  return new Map([...$("tw-body").querySelectorAll("input.dirty")].map(i => [i.dataset.name, i.value]));
 }
 async function setTweak(name, inp) {
-  let value = inp.value.trim();
+  const id = sel, sent = inp.value, gen = editGen(id, name), at = ++writeSeq;
+  let value = sent.trim();
   try { value = JSON.parse(value); } catch { /* keep as string */ }
   try {
-    await callTool("app_tweak_set", {session_id: sel, name, value});
-    inp.classList.remove("dirty"); inp.classList.add("ok");
-    setTimeout(() => inp.classList.remove("ok"), 900);
+    await callTool("app_tweak_set", {session_id: id, name, value});
+    wrote(id);
     toast("set " + name);
+    // The table may have been redrawn since, or be another app's by now; and
+    // a Reset all sent later has replaced what this set.
+    if (sel !== id || resetDone.get(id) > at) return;
+    const now = [...$("tw-body").querySelectorAll("input.tw")].find(i => i.dataset.name === name);
+    if (!now) return;
+    if (editGen(id, name) === gen) now.value = sent;
+    if (now.value === sent) now.classList.remove("dirty");
+    now.classList.add("ok");
+    setTimeout(() => now.classList.remove("ok"), 900);
   } catch (e) { toast(e.message, true); }
 }
-$("tw-refresh").onclick = loadTweaks;
+$("tw-refresh").onclick = () => loadTweaks();
 $("tw-reset-all").onclick = async () => {
-  try { await callTool("app_tweak_reset", {session_id: sel, all: true}); toast("reset all"); loadTweaks(); }
-  catch (e) { toast(e.message, true); }
+  const id = sel, at = ++writeSeq;
+  const over = new Map([...unsentTweaks().keys()].map((name) => [name, editGen(id, name)]));
+  try {
+    await callTool("app_tweak_reset", {session_id: id, all: true});
+    wrote(id);
+    resetDone.set(id, Math.max(at, resetDone.get(id) || 0));
+    toast("reset all");
+    // The owner may have moved to another app, whose table this is not about.
+    if (sel === id) loadTweaks(over);
+  } catch (e) { toast(e.message, true); }
 };
 
 // ---- logs -----------------------------------------------------------------
+// Reading a line takes it from the app, so what is read is kept, per app, and
+// the tab shows the kept lines. One read per app is outstanding at a time,
+// whatever the tab does meanwhile, so lines stay in order.
+const LOG_KEEP = 5000;
+const logs = new Map(); // session_id -> {lines, dropped, trimmed, locked, busy}
+let logShown = null;    // session_id whose lines are in #log-body
+function logFor(id) {
+  if (!logs.has(id)) logs.set(id, {lines: [], dropped: 0, trimmed: false, locked: false, busy: false});
+  return logs.get(id);
+}
+function showLogStat(l) {
+  const notes = [];
+  if (gone.has(logShown)) notes.push("lines kept from a disconnected session");
+  if (l.dropped) notes.push("(" + l.dropped + " dropped)");
+  if (l.trimmed) notes.push("(older lines trimmed)");
+  if (logsDiscarded) notes.push("(logs of " + logsDiscarded + " disconnected session" + (logsDiscarded === 1 ? "" : "s") + " discarded)");
+  $("log-stat").textContent = l.locked ? LOCKED : notes.join(" ");
+}
+async function readLog(id) {
+  const l = logFor(id);
+  if (l.busy) return;
+  l.busy = true;
+  try {
+    const r = await callTool("app_log_get", {session_id: id});
+    const got = r.lines || [];
+    l.locked = false;
+    l.dropped += (r.dropped_lines || 0);
+    if (l.lines.length + got.length > LOG_KEEP) l.trimmed = true;
+    l.lines = l.lines.concat(got).slice(-LOG_KEEP);
+    if (id === logShown) for (const ln of got) appendLog(ln);
+  } catch (e) {
+    // The log is the app's to give once: reading it takes the lines, so
+    // it is the owner's. Anything else is transient.
+    if (e.ownerRefused) l.locked = true;
+  } finally { l.busy = false; }
+  if (id === logShown) showLogStat(l);
+}
 function startLogPoll() {
-  $("log-body").replaceChildren(); logDropped = 0;
-  const tick = async () => {
-    try {
-      const r = await callTool("app_log_get", {session_id: sel});
-      logDropped += (r.dropped_lines || 0);
-      for (const ln of (r.lines || [])) appendLog(ln);
-      $("log-stat").textContent = logDropped ? ("(" + logDropped + " dropped)") : "";
-    } catch (e) {
-      // The log is the app's to give once: reading it takes the lines, so
-      // it is the owner's. Anything else is transient.
-      if (e.ownerRefused) {
-        $("log-stat").textContent = "the log needs the owner credential: open the dashboard with `spyder dashboard`";
-      }
-    }
-  };
+  const id = sel;
+  logShown = id;
+  $("log-body").replaceChildren();
+  for (const ln of logFor(id).lines) appendLog(ln);
+  showLogStat(logFor(id));
+  const tick = () => readLog(id);
   tick();
   logTimer = setInterval(tick, 1500);
 }
@@ -291,6 +719,7 @@ function appendLog(ln) {
   setHTML(div, html`<span class="ts">${ts}</span> ${sub}${renderFmt(ln)}`);
   const box = $("log-body");
   box.appendChild(div);
+  while (box.childElementCount > LOG_KEEP) box.firstElementChild.remove();
   if ($("log-follow").checked) box.scrollTop = box.scrollHeight;
 }
 function renderFmt(ln) {
@@ -298,33 +727,60 @@ function renderFmt(ln) {
   if (ln.args && ln.args.length) s += "  " + ln.args.map(fmt).join(" ");
   return s;
 }
-$("log-clear").onclick = () => { $("log-body").replaceChildren(); };
+$("log-clear").onclick = () => {
+  if (logShown) {
+    const l = logFor(logShown);
+    l.lines = [];
+    l.trimmed = false;
+    showLogStat(l);
+  }
+  $("log-body").replaceChildren();
+};
 
 // ---- state ----------------------------------------------------------------
+let stateApp = null, curSlice = null; // whose state the tab shows, and which slice
 async function loadSlices() {
   const box = $("state-slices"); box.replaceChildren();
-  let slices = [];
-  try { const r = await callTool("app_state_slices", {session_id: sel}); slices = r.slices || []; }
-  catch (e) { toast(e.message, true); }
-  if (!slices.length) { setHTML(box, html`<span class="muted">App advertises no state slices.</span>`); $("state-body").textContent = ""; return; }
-  for (const sl of slices) {
-    const name = typeof sl === "string" ? sl : sl.name;
-    const el = document.createElement("div");
-    el.className = "slice"; el.textContent = name;
-    el.onclick = () => { for (const x of box.children) x.classList.remove("sel"); el.classList.add("sel"); loadState(name); };
-    box.appendChild(el);
-  }
+  const body = $("state-body");
+  if (stateApp !== sel) { stateApp = sel; curSlice = null; body.textContent = "Pick a slice."; }
+  const id = sel;
+  const show = (slices) => {
+    $("state-refresh").classList.toggle("hidden", !slices.length);
+    body.classList.toggle("hidden", !slices.length);
+    if (!slices.length) { setHTML(box, html`<span class="muted">This build of ${appName()} has no state to show.</span>`); return; }
+    box.replaceChildren();
+    for (const sl of slices) {
+      const name = typeof sl === "string" ? sl : sl.name;
+      const el = document.createElement("div");
+      el.className = "slice" + (name === curSlice ? " sel" : ""); el.textContent = name;
+      el.onclick = () => { for (const x of box.children) x.classList.remove("sel"); el.classList.add("sel"); loadState(name); };
+      box.appendChild(el);
+    }
+  };
+  await whenCurrent("slices", selectedApp,
+    async () => lacks("state_query") ? [] : (await callTool("app_state_slices", {session_id: id})).slices || [],
+    show, (e) => {
+      if (e.unsupported) { show([]); return; }
+      toast(e.message, true);
+      body.classList.remove("hidden");
+      body.textContent = e.message;
+    });
 }
-async function loadState(slice) {
-  $("state-body").textContent = "…";
-  try { const r = await callTool("app_state", {session_id: sel, slice}); $("state-body").textContent = JSON.stringify(r, null, 2); }
-  catch (e) { $("state-body").textContent = e.message; }
+function loadState(slice) {
+  curSlice = slice;
+  const body = $("state-body");
+  body.textContent = "…";
+  return whenCurrent("state", () => sel + "\n" + curSlice, () => callTool("app_state", {session_id: sel, slice}),
+    (r) => { body.textContent = JSON.stringify(r, null, 2); }, (e) => { body.textContent = e.message; });
 }
 $("state-refresh").onclick = loadSlices;
 
 // ---- screenshots (thumbnail + right panel) --------------------------------
 // grabScreenshot fetches one frame for a session and caches it. isThumb=true
-// only updates the sidebar thumbnail; the selected app also fills the panel.
+// only updates the sidebar thumbnail; otherwise it also fills the panel. Both
+// share one cache of the newest frame per app: a panel request is answered by
+// its own frame or a newer one a thumbnail brought in meanwhile, and a
+// thumbnail never moves the panel (Auto may be off).
 function shouldThumb(id) {
   const c = shots[id];
   return !c || (Date.now() - c.at) > 8000; // refresh sidebar thumbs at most ~8s
@@ -332,11 +788,15 @@ function shouldThumb(id) {
 async function grabScreenshot(id, isThumb) {
   // Verify's owner gates use workflow-captured physical screenshots. An app
   // screenshot here can disturb the game while the owner is inspecting it.
-  if (curTab === "verify") return;
+  if (curTab === "verify" || lacks("screenshot_app", id)) return;
+  // inline: the dashboard renders the frame as a data: URL, so it
+  // needs the image bytes, not the daemon-side saved-file path that
+  // app_screenshot returns by default (T114). A frame is cached under its
+  // own app; only the panel and its errors belong to the selected one.
+  const n = ++asked;
+  const newer = () => !!shots[id] && shots[id].n > n;
+  const panel = () => { if (!isThumb && id === sel) paintPanel(id); };
   try {
-    // inline: the dashboard renders the frame as a data: URL, so it
-    // needs the image bytes, not the daemon-side saved-file path that
-    // app_screenshot returns by default (T114).
     const r = await callTool("app_screenshot", {session_id: id, inline: true});
     if (!r.image) return;
     const url = safeImg("data:" + r.image.mimeType + ";base64," + r.image.data);
@@ -344,19 +804,28 @@ async function grabScreenshot(id, isThumb) {
     let w = 0, h = 0;
     const m = /(\d+)x(\d+)/.exec(r.text || "");
     if (m) { w = +m[1]; h = +m[2]; }
-    shots[id] = {url, w, h, at: Date.now()};
-    // update the sidebar thumbnail in place (no full re-render / flicker)
-    for (const el of document.querySelectorAll(".app")) {
-      if (el.querySelector(".meta") && el.querySelector(".meta").textContent === id.slice(0,12)) {
-        const t = el.querySelector(".thumb");
-        if (t) { const img = document.createElement("img"); img.className = "thumb"; img.src = safeImg(url); t.replaceWith(img); }
+    if (!newer()) {
+      shots[id] = {url, w, h, at: Date.now(), n};
+      // update the sidebar thumbnail in place (no full re-render / flicker)
+      for (const el of document.querySelectorAll(".app")) {
+        if (el.querySelector(".meta") && el.querySelector(".meta").textContent === id.slice(0,12)) {
+          const t = el.querySelector(".thumb");
+          if (t) { const img = document.createElement("img"); img.className = "thumb"; img.src = safeImg(url); t.replaceWith(img); }
+        }
       }
     }
-    if (id === sel && !isThumb) paintPanel(id);
-  } catch (e) { if (!isThumb) toast(e.message, true); }
+    panel();
+  } catch (e) {
+    if (newer()) panel();
+    else if (!isThumb && id === sel) toast(e.message, true);
+  }
 }
 function paintPanel(id) {
   const c = shots[id];
+  const unsupported = lacks("screenshot_app", id);
+  $("shot-auto").disabled = $("shot-take").disabled = unsupported;
+  $("shot-meta").textContent = "—";
+  if (unsupported) { setHTML($("shot-wrap"), html`<div class="muted">This build of ${appName(id)} can't send screenshots.</div>`); return; }
   if (!c) { setHTML($("shot-wrap"), html`<div class="muted">No image.</div>`); return; }
   setHTML($("shot-wrap"), html`<img src="${safeImg(c.url)}">`);
   const dims = c.w ? `${c.w}×${c.h}` : "";
@@ -367,10 +836,10 @@ function startShotPoll() {
   if (curTab === "verify") return;
   paintPanel(sel);
   const tick = async () => {
-    if (!sel || shotBusy || !$("shot-auto").checked) return;
-    shotBusy = true;
-    await grabScreenshot(sel, false);
-    shotBusy = false;
+    const id = sel; // one outstanding per app: a hung one must not stall the next
+    if (!id || shotBusy.has(id) || !$("shot-auto").checked) return;
+    shotBusy.add(id);
+    try { await grabScreenshot(id, false); } finally { shotBusy.delete(id); }
   };
   tick();
   shotTimer = setInterval(tick, 2000);
@@ -386,10 +855,9 @@ const K_VIDEO = 0x53503256;  // "SP2V" server→player H.264
 const K_SDLEVT = 0x53503249; // "SP2I" player→server SDL_Event
 let streamWS = null, streamDec = null, streamCfg = false, streamFrames = 0;
 
-async function loadStreamServers() {
+function loadStreamServers() {
   const box = $("stream-server");
-  try {
-    const r = await fetch("/stream/servers").then(x => x.json());
+  return whenCurrent("servers", anyContext, () => fetch("/stream/servers").then(x => x.json()), (r) => {
     const servers = r.servers || [];
     const prev = box.value;
     box.replaceChildren();
@@ -401,7 +869,7 @@ async function loadStreamServers() {
     if (prev) box.value = prev;
     $("stream-stat").textContent = servers.length
       ? `${servers.length} streaming server(s)` : "no streaming servers (launch a game with a stream server via spyder)";
-  } catch (e) { $("stream-stat").textContent = "offline"; }
+  }, () => { $("stream-stat").textContent = "offline"; });
 }
 
 // ---- stream bandwidth (🎯T283) ---------------------------------------------
@@ -417,20 +885,21 @@ function bwDur(ms) {
   return s < 120 ? s + " s" : Math.floor(s / 60) + " min " + (s % 60) + " s";
 }
 function bwKB(b) { return (b / 1000).toFixed(b < 10000 ? 1 : 0) + " KB"; }
-async function loadBandwidth() {
+function loadBandwidth() {
   const body = $("bw-body");
-  let r;
-  try {
-    // The bandwidth table is the owner's: it needs the credential.
-    const resp = await fetch("/stream/stats", {headers: ownerHeaders({})});
-    if (await isOwnerRefusal(resp)) {
-      noteOwnerRefusal();
-      setHTML(body, html`<tr><td colspan="12" class="muted">Needs the owner credential: open the dashboard with <code>spyder dashboard</code>.</td></tr>`);
-      return;
-    }
-    r = await resp.json();
-  } catch (e) { setHTML(body, html`<tr><td colspan="12" class="muted">offline</td></tr>`); return; }
-  const rows = r.sessions || [];
+  const note = (msg) => setHTML(body, html`<tr><td colspan="12" class="muted">${msg}</td></tr>`);
+  // The bandwidth table is the owner's: it needs the credential.
+  const read = async () => {
+    const resp = await ownerFetch("/stream/stats");
+    return (await isOwnerRefusal(resp)) ? null : resp.json();
+  };
+  return whenCurrent("bw", anyContext, read, (r) => {
+    if (!r) { note(LOCKED); return; }
+    showBandwidth(r.sessions || []);
+  }, () => note("offline"));
+}
+function showBandwidth(rows) {
+  const body = $("bw-body");
   if (!rows.length) {
     setHTML(body, html`<tr><td colspan="12" class="muted">No stream sessions yet.</td></tr>`);
     return;
@@ -459,20 +928,25 @@ function connectStream() {
   if (!("VideoDecoder" in window)) { $("stream-stat").textContent = "this browser lacks WebCodecs"; return; }
   const canvas = $("stream-canvas");
   const cctx = canvas.getContext("2d");
-  streamDec = new VideoDecoder({
+  const dec = new VideoDecoder({
     output: (frame) => {
       if (canvas.width !== frame.displayWidth) canvas.width = frame.displayWidth;
       if (canvas.height !== frame.displayHeight) canvas.height = frame.displayHeight;
       cctx.drawImage(frame, 0, 0);
       frame.close();
     },
-    error: (e) => { $("stream-stat").textContent = "decode error: " + e.message; },
+    error: (e) => { if (streamDec === dec) $("stream-stat").textContent = "decode error: " + e.message; },
   });
-  streamWS = new WebSocket(`ws://${location.host}/stream/player/${encodeURIComponent(server)}`);
+  streamDec = dec;
+  const ws = new WebSocket(`ws://${location.host}/stream/player/${encodeURIComponent(server)}`);
+  streamWS = ws;
+  // A stopped or replaced stream still reports its close; only the current
+  // one may say anything.
+  const say = (msg) => { if (streamWS === ws) $("stream-stat").textContent = msg; };
   streamWS.binaryType = "arraybuffer";
-  streamWS.onopen = () => { $("stream-stat").textContent = "watching " + server; canvas.focus(); };
-  streamWS.onclose = () => { $("stream-stat").textContent = "stream closed"; };
-  streamWS.onerror = () => { $("stream-stat").textContent = "stream error"; };
+  streamWS.onopen = () => { say("watching " + server); canvas.focus(); };
+  streamWS.onclose = () => say("stream closed");
+  streamWS.onerror = () => say("stream error");
   streamWS.onmessage = (ev) => onStreamMsg(new Uint8Array(ev.data), new DataView(ev.data));
   installStreamInput(canvas);
 }
@@ -628,15 +1102,12 @@ function renderNetwork(devs) {
   })}`);
   for (const b of document.querySelectorAll(".net-reconnect")) b.onclick = () => netReconnect(b.dataset.device, b.dataset.name, b);
 }
-async function loadNetwork() {
+function loadNetwork() {
   $("net-stat").textContent = "loading…";
-  try {
-    const body = await callTool("devices", {platform: "all"});
+  return whenCurrent("net", anyContext, () => callTool("devices", {platform: "all"}), (body) => {
     renderNetwork(Array.isArray(body) ? body : (body.devices || []));
     $("net-stat").textContent = "";
-  } catch (e) {
-    $("net-stat").textContent = e.message;
-  }
+  }, (e) => { $("net-stat").textContent = e.message; });
 }
 // ---- idle halt (🎯T308) ---------------------------------------------------
 let idleTimer = null;
@@ -673,21 +1144,20 @@ function renderIdle(st) {
   for (const b of document.querySelectorAll(".idle-keep")) b.onclick = () => idleKeep("keep", b.dataset.device);
   for (const b of document.querySelectorAll(".idle-unkeep")) b.onclick = () => idleKeep("unkeep", b.dataset.device);
 }
-async function loadIdle() {
-  try {
-    renderIdle(await callTool("idle_halt", {}));
-  } catch (e) {
-    $("idle-stat").textContent = e.message;
-  }
+function loadIdle() {
+  return whenCurrent("idle", anyContext, () => callTool("idle_halt", {}), renderIdle,
+    (e) => { $("idle-stat").textContent = e.message; });
 }
 async function idleKeep(action, device) {
   try {
     const args = {action, device};
     if (action === "keep") Object.assign(args, {for: "2h", reason: "dashboard", owner: "dashboard"});
-    renderIdle(await callTool("idle_halt", args));
+    await callTool("idle_halt", args);
   } catch (e) {
     toast(e.message, true);
+    return;
   }
+  await loadIdle();
 }
 $("idle-refresh").onclick = () => loadIdle();
 
@@ -724,26 +1194,25 @@ function startBattPoll(sampleNow) {
 async function loadBattery(sampleNow) {
   const spec = BATT_WIN[battWin] || BATT_WIN["6h"];
   $("batt-stat").textContent = sampleNow ? "sampling…" : "loading…";
-  let body;
-  try {
-    const args = { since: spec.since };
-    if (spec.bucket) args.bucket_s = spec.bucket;
-    // Sampling the devices now is an owner verb; without the credential the
-    // daemon refuses the whole call, so ask for the stored history alone.
-    if (sampleNow && storedAuth()) args.sample = true;
-    body = await callTool("battery_history", args);
-  } catch (e) {
+  const args = { since: spec.since };
+  if (spec.bucket) args.bucket_s = spec.bucket;
+  // Sampling the devices now is an owner verb; without the credential the
+  // daemon refuses the whole call, so ask for the stored history alone.
+  if (sampleNow && storedAuth()) args.sample = true;
+  const shown = await whenCurrent("battery", () => battWin, () => callTool("battery_history", args), (body) => {
+    const samples = body.samples || [];
+    const latest = body.latest || [];
+    renderBattChart(samples, spec.ms, spec.bucket || 60);
+    const nDev = latest.length;
+    $("batt-stat").textContent = nDev
+      ? (nDev + " device" + (nDev === 1 ? "" : "s") + " · " + samples.length + " samples")
+      : "No samples yet. The daemon records charge every minute while devices are connected.";
+  }, (e) => {
     $("batt-stat").textContent = e.message;
     toast(e.message, true);
-    return;
-  }
-  const samples = body.samples || [];
-  const latest = body.latest || [];
-  renderBattChart(samples, spec.ms, spec.bucket || 60);
-  const nDev = latest.length;
-  $("batt-stat").textContent = nDev
-    ? (nDev + " device" + (nDev === 1 ? "" : "s") + " · " + samples.length + " samples")
-    : "No samples yet. The daemon records charge every minute while devices are connected.";
+  });
+  // The read that overtook this one may have run before its sample was stored.
+  if (!shown && args.sample) await loadBattery(false);
 }
 function battLabel(s) { return s.alias || s.device_id || "?"; }
 function battColor(id) {
@@ -1045,8 +1514,7 @@ async function maybeOpenHashRun() {
   if (!id || verifyRuns.has(id) || verifyLinkedMisses.has(id)) return;
   let rep;
   try {
-    const resp = await fetch("/verify/runs/" + encodeURIComponent(id) + "/report.json", {headers: ownerHeaders({})});
-    if (await isOwnerRefusal(resp)) noteOwnerRefusal();
+    const resp = await ownerFetch("/verify/runs/" + encodeURIComponent(id) + "/report.json");
     if (!resp.ok) { verifyLinkedMisses.add(id); return; }
     rep = await resp.json();
   } catch (e) { verifyLinkedMisses.add(id); return; }
@@ -1220,9 +1688,9 @@ function restartVerifyWS() {
 }
 function startVerifyWS() {
   // The live feed is the owner's (it carries what verify_status does). A
-  // WebSocket cannot send a header, so the credential rides as a second
+  // WebSocket cannot send a header, so the session rides as a second
   // subprotocol, which the daemon takes out before it answers.
-  // With no credential the daemon refuses it, unless its gate is off.
+  // With no session the daemon refuses it, unless its gate is off.
   const cred = storedAuth();
   const protocols = ["spyder.verify.v1"];
   if (cred) protocols.push("spyder-auth." + cred);
@@ -1246,8 +1714,7 @@ function startVerifyWS() {
       verifyWSFails++;
       if (await probeOwner() === "refused") {
         if (verifyWS !== ws) return;
-        noteOwnerRefusal();
-        $("verify-stat").textContent = "refused: open the dashboard with `spyder dashboard`";
+        $("verify-stat").textContent = LOCKED;
         return;
       }
       if (verifyWS !== ws) return;
@@ -1362,13 +1829,12 @@ async function loadVerifyDetail(run, step, card) {
   card.dTitle.textContent = (step.number ? step.number + "  " : "") + (step.label || step.id);
   card.dMeta.textContent = "Loading…";
   card.dBody.replaceChildren();
-  let d;
-  try { d = await callTool("verify_detail", {run_id: run.run_id, step_id: step.id}); }
-  catch (e) {
-    if (verifyDetailKey === key) { card.dMeta.textContent = e.message; verifyDetailKey = ""; }
-    return;
-  }
-  if (verifyDetailKey !== key) return;
+  await whenCurrent("detail", () => verifyDetailKey,
+    () => callTool("verify_detail", {run_id: run.run_id, step_id: step.id}),
+    (d) => showVerifyDetail(run, step, card, d),
+    (e) => { card.dMeta.textContent = e.message; verifyDetailKey = ""; });
+}
+function showVerifyDetail(run, step, card, d) {
   const meta = [step.id, step.type, step.status];
   if (step.judgment && step.type === "human_gate") meta.push(step.judgment + " judgment");
   if (step.duration_ms) meta.push(step.duration_ms + "ms");
@@ -1469,7 +1935,12 @@ function renderVerifyReview(runID, step, d) {
     nowBtn.disabled = true;
     box.querySelector(".vnow-status").textContent = "Starting…";
     try { await callTool("verify_now", {run_id: runID, step_id: step.id}); }
-    catch (e) { box.querySelector(".vnow-status").textContent = "Could not start: " + e.message; nowBtn.disabled = false; }
+    catch (e) {
+      // The pane may have been redrawn for another entry meanwhile.
+      if (!box.isConnected) { toast("Verify now did not start: " + e.message, true); return; }
+      box.querySelector(".vnow-status").textContent = "Could not start: " + e.message;
+      nowBtn.disabled = false;
+    }
   };
   setTimeout(() => paintVerifyNow(verifyCard), 0);
   const findings = box.querySelector(".vreview-findings");
@@ -1603,6 +2074,20 @@ async function flushVerifyReview(key) {
   st.inflight = false;
   if (st.pending) flushVerifyReview(key); // send what accumulated in flight
 }
+// sendPendingReviews sends what is waiting for a pause in the typing, and
+// waits, briefly, for it to arrive.
+async function sendPendingReviews() {
+  for (let i = 0; i < 20; i++) {
+    const waiting = [...verifyReviewSync].filter(([, st]) => st.pending || st.inflight);
+    if (!waiting.length) return;
+    for (const [key, st] of waiting) {
+      if (st.inflight) continue;
+      clearTimeout(st.timer);
+      flushVerifyReview(key);
+    }
+    await new Promise(done => setTimeout(done, 100));
+  }
+}
 // Leaving the page sends any unsent review without waiting for a pause.
 window.addEventListener("pagehide", () => {
   for (const st of verifyReviewSync.values()) {
@@ -1674,6 +2159,7 @@ async function answerVerifyGate(gate, choice, card) {
     return;
   }
   card.error.textContent = "";
+  const key = `${gate.run_id}:${gate.step_id}`;
   try {
     await callTool("verify_answer", {
       run_id: gate.run_id, gate_id: gate.step_id, choice_id: choice.id, comment: text
@@ -1681,15 +2167,18 @@ async function answerVerifyGate(gate, choice, card) {
     verifyDrafts.delete(`${gate.run_id}:${gate.step_id}`);
     toast("answered " + choice.id);
   } catch (e) {
-    card.error.textContent = e.message;
+    // By now the card may be asking something else.
+    if (card.gateKey === key) card.error.textContent = e.message;
+    else toast("Answer not sent: " + e.message, true);
   }
 }
 
 refreshApps();
 setInterval(refreshApps, 5000);
+if (!redeeming) loadPasskeys();
 $("verify-lightbox").onclick = () => $("verify-lightbox").classList.add("hidden");
 document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") $("verify-lightbox").classList.add("hidden"); });
-startVerifyWS();
+if (!redeeming) startVerifyWS();
 if (location.hash.startsWith("#verify")) showTab("verify");
 else if (location.hash === "#battery") showTab("battery");
 else if (location.hash === "#network") showTab("network");

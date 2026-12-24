@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 const testPEM = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgAbCdEfGhIjKlMnOp\nQrStUvWxYz0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQR\n-----END PRIVATE KEY-----\n"
@@ -103,7 +105,7 @@ func TestScrubWriter(t *testing.T) {
 // A real child prints the credentials it was given; neither the terminal
 // copy nor the saved log holds them.
 func TestExecuteFastlanePlanScrubsTerminalAndLog(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	env := testEnvelope(t)
 	plan := &FastlanePlan{
 		Studio: "squz", Class: ClassRead, Action: "sync_certs",

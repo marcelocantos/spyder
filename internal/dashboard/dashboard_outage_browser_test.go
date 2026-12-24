@@ -17,8 +17,8 @@ import (
 	"github.com/marcelocantos/spyder/internal/dashboard"
 	"github.com/marcelocantos/spyder/internal/localauth"
 	spydermcp "github.com/marcelocantos/spyder/internal/mcp"
-	"github.com/marcelocantos/spyder/internal/paths"
 	"github.com/marcelocantos/spyder/internal/rest"
+	"github.com/marcelocantos/spyder/internal/testhome"
 	"github.com/marcelocantos/spyder/internal/verify"
 )
 
@@ -69,7 +69,7 @@ func (l *connTracker) closeAll() {
 func TestDashboard_OutageKeepsCredential(t *testing.T) {
 	chromePath := findChrome(t)
 	t.Setenv(spydermcp.OwnerGateEnv, "")
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	const oldCred = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	const newCred = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 
@@ -77,6 +77,7 @@ func TestDashboard_OutageKeepsCredential(t *testing.T) {
 	var feedAttempts atomic.Int64
 	build := func(cred string) http.Handler {
 		mux := http.NewServeMux()
+		redeemAs(mux)
 		mux.Handle(rest.Prefix, rest.NewHandler(h))
 		dash := dashboard.NewHandler()
 		mux.Handle(dashboard.Path, dash)
@@ -100,7 +101,7 @@ func TestDashboard_OutageKeepsCredential(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"isError":true,"content":[{"type":"text","text":"owner_credential_required: written by an app"}]}`))
 		})
-		return localauth.Middleware(cred, mux)
+		return localauth.Middleware(cred, nil, mux)
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -160,19 +161,19 @@ func TestDashboard_OutageKeepsCredential(t *testing.T) {
 			if time.Now().After(deadline) {
 				t.Fatalf("timed out after %s waiting for %s; verify-stat=%q credential=%q authbar-hidden=%s",
 					within, what, eval(`document.querySelector('#verify-stat').textContent`),
-					eval(`String(localStorage.getItem('spyder-local-auth'))`),
+					eval(`String(localStorage.getItem('spyder-session'))`),
 					eval(`String(document.querySelector('#authbar').classList.contains('hidden'))`))
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
 	stat := func() string { return eval(`document.querySelector('#verify-stat').textContent`) }
-	stored := func() string { return eval(`String(localStorage.getItem('spyder-local-auth'))`) }
+	stored := func() string { return eval(`String(localStorage.getItem('spyder-session'))`) }
 	bannerHidden := func() bool {
 		return eval(`String(document.querySelector('#authbar').classList.contains('hidden'))`) == "true"
 	}
 
-	if err := chromedp.Do(ctx, chromedp.Navigate(base+dashboard.Path+"#verify&auth="+oldCred)); err != nil {
+	if err := chromedp.Do(ctx, chromedp.Navigate(base+dashboard.Path+"#verify&ticket="+oldCred)); err != nil {
 		t.Fatalf("open the dashboard: %v", err)
 	}
 	waitFor("the Verify feed to connect", 15*time.Second, func() bool { return stat() == "no runs" })
@@ -213,7 +214,7 @@ func TestDashboard_OutageKeepsCredential(t *testing.T) {
 	start(newCred)
 	waitFor("the stale credential to be refused and dropped", 20*time.Second, func() bool { return stored() == "null" })
 	waitFor("the credential banner", 5*time.Second, func() bool { return !bannerHidden() })
-	if s := stat(); len(s) < 7 || s[:7] != "refused" {
+	if s := stat(); s != "Locked. See the bar at the top." {
 		t.Errorf("verify-stat after a refusal = %q, want a refusal", s)
 	}
 	settled := feedAttempts.Load()

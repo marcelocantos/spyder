@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	spydermcp "github.com/marcelocantos/spyder/internal/mcp"
+	"github.com/marcelocantos/spyder/internal/passkey"
 	"github.com/marcelocantos/spyder/internal/rest"
 )
 
@@ -101,7 +102,14 @@ func (t *routeTable) openFunc(pattern, reason string, h http.HandlerFunc) {
 type routedHandler struct {
 	http.Handler
 	routes []Route
+	// passkeys is turned on by Run, once the daemon holds localhost.
+	passkeys *passkey.Service
 }
+
+// Passkeys is the dashboard's unlocking service. It is off until the caller
+// that holds the listeners says which port localhost is certainly this
+// daemon's.
+func (h routedHandler) Passkeys() *passkey.Service { return h.passkeys }
 
 // Routes returns every route the daemon's listeners serve.
 func (h routedHandler) Routes() []Route { return append([]Route(nil), h.routes...) }
