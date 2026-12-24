@@ -35,6 +35,7 @@ func TestDashboard_LockedAndUnsupported(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"content": []any{map[string]any{"type": "text", "text": string(text)}}})
 	}
 	mux := http.NewServeMux()
+	redeemAs(mux)
 	dash := dashboard.NewHandler()
 	mux.Handle(dashboard.Path, dash)
 	mux.Handle(dashboard.Path+"/", dash)
@@ -145,7 +146,7 @@ func TestDashboard_LockedAndUnsupported(t *testing.T) {
 	// the log then works here.
 	other, closeOther := chromedp.NewContext(ctx)
 	defer closeOther()
-	if err := chromedp.Do(other, chromedp.Navigate(srv.URL+dashboard.Path+"#auth="+cred)); err != nil {
+	if err := chromedp.Do(other, chromedp.Navigate(srv.URL+dashboard.Path+"#ticket="+cred)); err != nil {
 		t.Fatalf("unlock in a second tab: %v", err)
 	}
 	if err := chromedp.Do(ctx,

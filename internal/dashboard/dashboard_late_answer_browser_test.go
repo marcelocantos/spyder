@@ -42,6 +42,7 @@ func dashboardTab(t *testing.T, api http.HandlerFunc) (context.Context, string) 
 	t.Helper()
 	chromePath := findChrome(t)
 	mux := http.NewServeMux()
+	redeemAs(mux)
 	dash := dashboard.NewHandler()
 	mux.Handle(dashboard.Path, dash)
 	mux.Handle(dashboard.Path+"/", dash)
@@ -167,7 +168,7 @@ func TestDashboard_LateRefusalKeepsNewCredential(t *testing.T) {
 
 	other, closeOther := chromedp.NewContext(ctx)
 	defer closeOther()
-	if err := chromedp.Do(other, chromedp.Navigate(url+"#auth="+cred)); err != nil {
+	if err := chromedp.Do(other, chromedp.Navigate(url+"#ticket="+cred)); err != nil {
 		t.Fatalf("unlock in a second tab: %v", err)
 	}
 	if err := chromedp.Do(ctx, chromedp.WaitVisible(`//td[text()="No emulators or simulators running."]`)); err != nil {
@@ -185,7 +186,7 @@ func TestDashboard_LateRefusalKeepsNewCredential(t *testing.T) {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
-	if got := eval[string](t, ctx, `localStorage.getItem('spyder-local-auth') || ''`); got != cred {
+	if got := eval[string](t, ctx, `localStorage.getItem('spyder-session') || ''`); got != cred {
 		t.Errorf("a late refusal dropped the new credential (stored: %d chars)", len(got))
 	}
 	if !eval[bool](t, ctx, `document.querySelector('#authbar').classList.contains('hidden')`) {
@@ -513,13 +514,13 @@ func TestDashboard_OwnerFetchRetriesOnce(t *testing.T) {
 	// stand-in gives in, so that an unbounded loop ends and can be counted.
 	eval[bool](t, ctx, `(() => {
 		const A = 'ab'.repeat(32), B = 'cd'.repeat(32), real = window.fetch;
-		localStorage.setItem('spyder-local-auth', A);
+		localStorage.setItem('spyder-session', A);
 		window.sent = [];
 		window.fetch = (u, o) => {
 			if (u !== '/probe') return real(u, o);
 			const cred = o.headers['X-Spyder-Local-Auth'];
 			sent.push(cred.slice(0, 2));
-			localStorage.setItem('spyder-local-auth', cred === A ? B : A);
+			localStorage.setItem('spyder-session', cred === A ? B : A);
 			return Promise.resolve(sent.length > 10 ? new Response('{}') :
 				new Response('{"error":"owner_credential_required"}', {status: 403}));
 		};
@@ -529,7 +530,7 @@ func TestDashboard_OwnerFetchRetriesOnce(t *testing.T) {
 	if got := eval[string](t, ctx, `sent.join() + ' ' + window.probed`); got != "ab,cd 403" {
 		t.Errorf("attempts and status: %q", got)
 	}
-	if got := eval[string](t, ctx, `localStorage.getItem('spyder-local-auth') || ''`); got != strings.Repeat("ab", 32) {
+	if got := eval[string](t, ctx, `localStorage.getItem('spyder-session') || ''`); got != strings.Repeat("ab", 32) {
 		t.Errorf("the untried credential was dropped (stored %d chars)", len(got))
 	}
 	if eval[bool](t, ctx, `document.querySelector('#authbar').classList.contains('hidden')`) {
@@ -590,7 +591,7 @@ func TestDashboard_RefreshSampleSurvivesPoll(t *testing.T) {
 	t.Cleanup(func() { close(sample.release) })
 	const stat = `document.querySelector('#batt-stat').textContent`
 
-	if err := chromedp.Do(ctx, chromedp.Navigate(url+"#auth="+strings.Repeat("ab", 32))); err != nil {
+	if err := chromedp.Do(ctx, chromedp.Navigate(url+"#ticket="+strings.Repeat("ab", 32))); err != nil {
 		t.Fatalf("open: %v", err)
 	}
 	clickTab(t, ctx, "battery")

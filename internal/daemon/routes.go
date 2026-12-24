@@ -102,7 +102,7 @@ func (t *routeTable) openFunc(pattern, reason string, h http.HandlerFunc) {
 type routedHandler struct {
 	http.Handler
 	routes []Route
-	// passkeys is enabled once Run holds localhost.
+	// passkeys is turned on by Run, once the daemon holds localhost.
 	passkeys *passkey.Service
 }
 

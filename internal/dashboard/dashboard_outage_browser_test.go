@@ -77,6 +77,7 @@ func TestDashboard_OutageKeepsCredential(t *testing.T) {
 	var feedAttempts atomic.Int64
 	build := func(cred string) http.Handler {
 		mux := http.NewServeMux()
+		redeemAs(mux)
 		mux.Handle(rest.Prefix, rest.NewHandler(h))
 		dash := dashboard.NewHandler()
 		mux.Handle(dashboard.Path, dash)
@@ -100,7 +101,7 @@ func TestDashboard_OutageKeepsCredential(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"isError":true,"content":[{"type":"text","text":"owner_credential_required: written by an app"}]}`))
 		})
-		return localauth.Middleware(cred, mux)
+		return localauth.Middleware(cred, nil, mux)
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -160,19 +161,19 @@ func TestDashboard_OutageKeepsCredential(t *testing.T) {
 			if time.Now().After(deadline) {
 				t.Fatalf("timed out after %s waiting for %s; verify-stat=%q credential=%q authbar-hidden=%s",
 					within, what, eval(`document.querySelector('#verify-stat').textContent`),
-					eval(`String(localStorage.getItem('spyder-local-auth'))`),
+					eval(`String(localStorage.getItem('spyder-session'))`),
 					eval(`String(document.querySelector('#authbar').classList.contains('hidden'))`))
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
 	stat := func() string { return eval(`document.querySelector('#verify-stat').textContent`) }
-	stored := func() string { return eval(`String(localStorage.getItem('spyder-local-auth'))`) }
+	stored := func() string { return eval(`String(localStorage.getItem('spyder-session'))`) }
 	bannerHidden := func() bool {
 		return eval(`String(document.querySelector('#authbar').classList.contains('hidden'))`) == "true"
 	}
 
-	if err := chromedp.Do(ctx, chromedp.Navigate(base+dashboard.Path+"#verify&auth="+oldCred)); err != nil {
+	if err := chromedp.Do(ctx, chromedp.Navigate(base+dashboard.Path+"#verify&ticket="+oldCred)); err != nil {
 		t.Fatalf("open the dashboard: %v", err)
 	}
 	waitFor("the Verify feed to connect", 15*time.Second, func() bool { return stat() == "no runs" })

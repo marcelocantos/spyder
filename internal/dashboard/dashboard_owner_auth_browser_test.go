@@ -25,8 +25,8 @@ import (
 // TestDashboard_OwnerCredentialFromFragment is the real-browser oracle for
 // the dashboard's credential: with the gate on, the idle tab (an owner
 // verb) is refused and the page says how to get through; opened as
-// `spyder dashboard` opens it, with the credential in the URL fragment,
-// the tab works, the credential leaves the address bar at once, and a
+// `spyder dashboard` opens it, with a one-time code in the URL fragment,
+// the tab works, the code leaves the address bar at once, and a
 // later visit without the fragment still works.
 func TestDashboard_OwnerCredentialFromFragment(t *testing.T) {
 	chromePath := findChrome(t)
@@ -49,6 +49,7 @@ func TestDashboard_OwnerCredentialFromFragment(t *testing.T) {
 	w.Tick(context.Background())
 
 	mux := http.NewServeMux()
+	redeemAs(mux)
 	mux.Handle(rest.Prefix, rest.NewHandler(h))
 	dash := dashboard.NewHandler()
 	mux.Handle(dashboard.Path, dash)
@@ -58,7 +59,7 @@ func TestDashboard_OwnerCredentialFromFragment(t *testing.T) {
 		if strings.Contains(r.URL.String(), cred) {
 			sawCredInURL = true
 		}
-		localauth.Middleware(cred, mux).ServeHTTP(rw, r)
+		localauth.Middleware(cred, nil, mux).ServeHTTP(rw, r)
 	}))
 	t.Cleanup(srv.Close)
 
@@ -92,7 +93,7 @@ func TestDashboard_OwnerCredentialFromFragment(t *testing.T) {
 	// As `spyder dashboard` opens it: a fresh page load.
 	if err := chromedp.Do(ctx,
 		chromedp.Navigate("about:blank"),
-		chromedp.Navigate(srv.URL+dashboard.Path+"#idle&auth="+cred),
+		chromedp.Navigate(srv.URL+dashboard.Path+"#idle&ticket="+cred),
 		chromedp.WaitVisible(`#idle-body .idle-keep`),
 	); err != nil {
 		t.Fatalf("idle tab with the credential in the fragment: %v", err)

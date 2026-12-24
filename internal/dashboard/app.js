@@ -35,26 +35,46 @@ function setHTML(el, h) {
 const IMG_URI = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+\/=]*$/;
 function safeImg(u) { return typeof u === "string" && IMG_URI.test(u) ? u : ""; }
 
-// The owner's credential. `spyder dashboard` opens this page with it in the
-// URL fragment (#auth=...), which the browser never sends to the server, so
-// it reaches no log. It is kept in this origin's localStorage, where only
-// the daemon's own pages can read it, and taken out of the address bar at
-// once. Owner verbs need it; without it the dashboard's reads still work.
-const AUTH_KEY = "spyder-local-auth";
+// What unlocks the owner's actions is a session: a token of this page's own,
+// kept in this origin's localStorage, where only the daemon's own pages can
+// read it. The page never holds the owner's credential. It gets a session
+// for a passkey, or for the code `spyder dashboard` opens it with
+// (#ticket=...). The code works once, for a minute, so it does not matter
+// that the browser's history keeps the address. Without a session the
+// dashboard's reads still work.
+const AUTH_KEY = "spyder-session";
+const PASSKEY_KEY = "spyder-passkey"; // the id of the passkey this browser has
 const AUTH_HEADER = "X-Spyder-Local-Auth";
-function takeAuthFromFragment() {
-  const m = /(^#|&)auth=([0-9a-f]{64})(?=&|$)/.exec(location.hash);
-  if (!m) return false;
-  try { localStorage.setItem(AUTH_KEY, m[2]); } catch (e) {}
-  let rest = location.hash.replace(/(^#|&)auth=[0-9a-f]{64}/, "$1").replace(/^#&/, "#").replace(/&$/, "");
-  if (rest === "#") rest = "";
-  history.replaceState(null, "", location.pathname + location.search + rest);
-  const bar = document.getElementById("authbar");
-  if (bar) bar.classList.add("hidden");
-  return true;
+// Older versions kept the credential itself here.
+try { localStorage.removeItem("spyder-local-auth"); } catch (e) {}
+// Owner calls wait for a code that is being swapped for a session.
+let redeeming = null;
+function takeTicketFromFragment() {
+  const parts = location.hash.slice(1).split("&");
+  const rest = parts.filter(p => !/^(auth|ticket)=/.test(p));
+  if (rest.length === parts.length) return;
+  history.replaceState(null, "", location.pathname + location.search + (rest.length ? "#" + rest.join("&") : ""));
+  const ticket = parts.find(p => /^ticket=[0-9a-f]{64}$/.test(p));
+  if (ticket) redeeming = redeem(ticket.slice("ticket=".length));
 }
-takeAuthFromFragment();
-// The credential arrived after the page was built: what was refused without
+async function redeem(ticket) {
+  try {
+    const {session} = await authPost("/auth/redeem", {ticket});
+    localStorage.setItem(AUTH_KEY, session);
+  } catch (e) {
+    // A tab that was unlocked before stays so.
+    if (!storedAuth()) {
+      $("authbar").classList.remove("hidden");
+      authFailed("Not unlocked: " + sentence(e.message));
+      loadPasskeys();
+      restartVerifyWS();
+      return;
+    }
+  } finally { redeeming = null; }
+  unlocked();
+}
+takeTicketFromFragment();
+// A session arrived after the page was built: what was refused without
 // it can be asked for again.
 function onUnlock() {
   $("authbar").classList.add("hidden");
@@ -63,12 +83,7 @@ function onUnlock() {
 }
 // Registered before the tab router's own hashchange listener, so a
 // fragment that arrives in an open page is taken before the router reads it.
-window.addEventListener("hashchange", () => {
-  if (!takeAuthFromFragment()) return;
-  onUnlock();
-  // A fragment that names a tab is reloaded by the router below.
-  if (!location.hash) showTab(curTab, true);
-});
+window.addEventListener("hashchange", takeTicketFromFragment);
 function storedAuth() {
   let cred = null;
   try { cred = localStorage.getItem(AUTH_KEY); } catch (e) {}
@@ -95,6 +110,7 @@ async function isOwnerRefusal(res) {
 // one back and forth for as long as they are open.
 async function ownerFetch(url, opts = {}) {
   const send = (cred) => fetch(url, {...opts, headers: ownerHeaders({...opts.headers}, cred)});
+  await redeeming;
   let cred = storedAuth();
   let res = await send(cred);
   if (!(await isOwnerRefusal(res))) return res;
@@ -112,6 +128,7 @@ async function ownerFetch(url, opts = {}) {
 // made a new one); one stored since has not been tried.
 function noteOwnerRefusal(refused) {
   try { if (storedAuth() === refused) localStorage.removeItem(AUTH_KEY); } catch (e) {}
+  if ($("authbar").classList.contains("hidden")) loadPasskeys();
   $("authbar").classList.remove("hidden");
   // A table still waiting for its first answer will not get one.
   for (const td of document.querySelectorAll("td.loading")) { td.textContent = LOCKED; td.classList.remove("loading"); }
@@ -135,85 +152,144 @@ window.addEventListener("storage", (ev) => {
   if (ev.key === AUTH_KEY && storedAuth()) unlocked();
 });
 function unlocked() {
+  $("auth-msg").classList.add("hidden");
   onUnlock();
+  loadPasskeys();
   showTab(curTab, true);
 }
 
-// ---- Touch ID -------------------------------------------------------------
-// A passkey on this Mac unlocks a plain tab. It can be added only from an
-// unlocked tab; the daemon then answers a signed assertion with the same
-// credential `spyder dashboard` hands over.
-let passkeys = {available: false, ids: []};
+// ---- passkeys -------------------------------------------------------------
+// A passkey of this browser's own unlocks a locked tab in one step. The page
+// that `spyder dashboard` opens may add one, for ten minutes.
+let passkeys = {available: false, reason: "", ids: [], canRegister: false};
 const toB64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const fromB64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
 async function loadPasskeys() {
+  await redeeming;
+  const cred = storedAuth();
+  let next = {available: false, reason: "", ids: [], canRegister: false};
   try {
-    const res = await fetch("/auth/status", {cache: "no-store"});
-    const st = await res.json();
-    const can = !!window.PublicKeyCredential && location.hostname === "localhost";
-    passkeys = {available: can && !!st.available, ids: st.ids || []};
-  } catch (e) { passkeys = {available: false, ids: []}; }
+    const st = await (await fetch("/auth/status", {cache: "no-store", headers: ownerHeaders({}, cred)})).json();
+    const here = !!window.PublicKeyCredential && location.hostname === "localhost";
+    next = {available: here && !!st.available, ids: st.ids || [], canRegister: !!st.can_register,
+      reason: st.reason || (here ? "" : "this browser cannot use one here")};
+  } catch (e) {}
+  if (cred !== storedAuth()) return; // the call made for the new session answers
+  passkeys = next;
   renderAuth();
 }
-// Locked: one Touch ID button when a key exists, else the Terminal command.
-// Unlocked with no key yet: the offer to add one.
+// The id of the key this browser registered, while the daemon still has it.
+function myPasskey() {
+  let id = null;
+  try { id = localStorage.getItem(PASSKEY_KEY); } catch (e) {}
+  return passkeys.available && passkeys.ids.includes(id) ? id : null;
+}
+// Locked: the passkey button when this browser has a key, and the Terminal
+// command always. Unlocked in a browser with no key: the offer to add one.
 function renderAuth() {
-  const touch = passkeys.available && passkeys.ids.length > 0;
-  $("auth-unlock").classList.toggle("hidden", !touch);
-  $("auth-terminal").classList.toggle("hidden", touch && $("auth-msg").classList.contains("hidden"));
-  const offer = passkeys.available && !passkeys.ids.length && !!storedAuth();
-  $("setupbar").classList.toggle("hidden", !offer);
+  const mine = !!myPasskey();
+  $("auth-passkey").classList.toggle("hidden", !mine);
+  $("auth-how").textContent = mine ? "Or run this in Terminal:" : "This tab is locked. To unlock it, run this in Terminal:";
+  $("auth-off").classList.toggle("hidden", !passkeys.reason);
+  $("auth-off").textContent = passkeys.reason && "Passkeys are off: " + passkeys.reason + ".";
+  const open = !!storedAuth();
+  $("setupbar").classList.toggle("hidden", !(open && passkeys.available && passkeys.canRegister && !mine));
+  $("keys-open").classList.toggle("hidden", !open);
+  if (!open) $("keysbar").classList.add("hidden");
 }
-function authFailed(el, what) {
-  el.textContent = what;
-  el.classList.remove("hidden");
-  renderAuth();
+function sentence(s) { return s.replace(/\.?$/, "."); }
+function authFailed(what) {
+  $("auth-msg").textContent = what;
+  $("auth-msg").classList.remove("hidden");
 }
-async function authPost(path, body, headers) {
-  const res = await fetch(path, {method: "POST", cache: "no-store", headers: headers || {}, body: body && JSON.stringify(body)});
+async function authPost(path, body, post = fetch) {
+  const res = await post(path, {method: "POST", cache: "no-store", body: body && JSON.stringify(body)});
   let out = {};
   try { out = await res.json(); } catch (e) {}
-  if (res.status === 403 && out.error === "owner_credential_required") { noteOwnerRefusal(); throw new Error(LOCKED); }
+  if (res.status === 403 && out.error === "owner_credential_required") throw new Error(LOCKED);
   if (!res.ok) throw new Error(out.error || ("HTTP " + res.status));
   return out;
 }
 $("auth-unlock").onclick = async () => {
   $("auth-msg").classList.add("hidden");
-  renderAuth();
   try {
     const {challenge} = await authPost("/auth/unlock/challenge");
     const got = await navigator.credentials.get({publicKey: {
       challenge: fromB64(challenge), rpId: "localhost", userVerification: "required",
-      allowCredentials: passkeys.ids.map(id => ({type: "public-key", id: fromB64(id)})),
+      allowCredentials: [{type: "public-key", id: fromB64(myPasskey())}],
     }});
-    const {credential} = await authPost("/auth/unlock", {
+    const {session} = await authPost("/auth/unlock", {
       id: toB64(got.rawId), client_data: toB64(got.response.clientDataJSON),
       auth_data: toB64(got.response.authenticatorData), signature: toB64(got.response.signature),
     });
-    localStorage.setItem(AUTH_KEY, credential);
+    localStorage.setItem(AUTH_KEY, session);
     unlocked();
   } catch (e) {
-    authFailed($("auth-msg"), e.name === "NotAllowedError" ? "Touch ID was cancelled." : "Touch ID did not work: " + e.message);
+    // The browser does not say which of the three it was.
+    authFailed(e.name === "NotAllowedError"
+      ? "Not unlocked: it was cancelled, it timed out, or this browser no longer has the passkey."
+      : "Not unlocked: " + sentence(e.message));
   }
 };
+function browserName() {
+  const m = /(Edg|Firefox|Chrome|Safari)\//.exec(navigator.userAgent.replace(/Chrome(?=.*Edg\/)/, ""));
+  return m ? m[1].replace("Edg", "Edge") : "Browser";
+}
 $("auth-setup").onclick = async () => {
   try {
-    const {challenge} = await authPost("/auth/register/challenge", null, ownerHeaders({}));
+    const {challenge} = await authPost("/auth/register/challenge", null, ownerFetch);
+    // A user id of its own for each key: a password manager that several
+    // browsers share would replace a key that has the same one.
     const made = await navigator.credentials.create({publicKey: {
       challenge: fromB64(challenge), rp: {id: "localhost", name: "spyder"},
-      user: {id: new TextEncoder().encode("spyder-owner"), name: "spyder owner", displayName: "spyder owner"},
+      user: {id: crypto.getRandomValues(new Uint8Array(16)), name: "spyder dashboard", displayName: "spyder dashboard"},
       pubKeyCredParams: [{type: "public-key", alg: -7}], attestation: "none",
       authenticatorSelection: {authenticatorAttachment: "platform", userVerification: "required", residentKey: "preferred"},
     }});
+    const id = toB64(made.rawId);
     await authPost("/auth/register", {
-      id: toB64(made.rawId), client_data: toB64(made.response.clientDataJSON),
+      id, name: browserName(), client_data: toB64(made.response.clientDataJSON),
       auth_data: toB64(made.response.getAuthenticatorData()), public_key: toB64(made.response.getPublicKey()),
-    }, ownerHeaders({}));
+    }, ownerFetch);
+    localStorage.setItem(PASSKEY_KEY, id);
     await loadPasskeys();
-    toast("Touch ID is set up.");
+    if (!$("keysbar").classList.contains("hidden")) loadKeys();
+    toast("Passkey set up. It unlocks this browser from now on.");
   } catch (e) {
-    $("setup-msg").textContent = e.name === "NotAllowedError" ? "Touch ID was cancelled." : "Touch ID was not set up: " + e.message;
+    $("setup-msg").textContent = e.name === "NotAllowedError"
+      ? "Not set up: it was cancelled, or it timed out." : "Not set up: " + sentence(e.message);
   }
+};
+// The registered keys, each with a way to remove it.
+async function loadKeys() {
+  const list = $("keys-list");
+  try {
+    const res = await ownerFetch("/auth/keys", {cache: "no-store"});
+    const out = await res.json();
+    if (!res.ok) throw new Error(out.message || out.error);
+    list.replaceChildren();
+    if (!out.keys.length) list.textContent = "No passkeys.";
+    for (const k of out.keys) {
+      const row = document.createElement("div");
+      row.className = "authrow keyrow";
+      const day = new Date(k.added).toLocaleString([], {dateStyle: "medium", timeStyle: "short"});
+      setHTML(row, html`<span>${k.name || "Browser"}, added ${day}${k.id === myPasskey() ? " (this browser)" : ""}</span><button type="button" class="sm">Remove</button>`);
+      row.querySelector("button").onclick = async () => {
+        try {
+          await authPost("/auth/keys/remove", {id: k.id}, ownerFetch);
+          await loadPasskeys();
+          await loadKeys();
+          toast("Passkey removed. It no longer unlocks spyder.");
+        } catch (e) { toast("Not removed: " + e.message, true); }
+      };
+      list.appendChild(row);
+    }
+  } catch (e) { list.textContent = "Passkeys not loaded: " + e.message; }
+  $("keys-note").textContent = passkeys.reason ? "Passkeys are off: " + passkeys.reason + "."
+    : "To add one for a browser, run spyder dashboard in Terminal and set it up in the page that opens.";
+}
+$("keys-open").onclick = () => {
+  if (!$("keysbar").classList.toggle("hidden")) loadKeys();
 };
 // One authenticated read of an owner route: "refused" (the daemon said 403
 // owner_credential_required), "up" (it answered anything else) or "down"
@@ -1506,9 +1582,9 @@ function restartVerifyWS() {
 }
 function startVerifyWS() {
   // The live feed is the owner's (it carries what verify_status does). A
-  // WebSocket cannot send a header, so the credential rides as a second
+  // WebSocket cannot send a header, so the session rides as a second
   // subprotocol, which the daemon takes out before it answers.
-  // With no credential the daemon refuses it, unless its gate is off.
+  // With no session the daemon refuses it, unless its gate is off.
   const cred = storedAuth();
   const protocols = ["spyder.verify.v1"];
   if (cred) protocols.push("spyder-auth." + cred);
@@ -1979,10 +2055,10 @@ async function answerVerifyGate(gate, choice, card) {
 
 refreshApps();
 setInterval(refreshApps, 5000);
-loadPasskeys();
+if (!redeeming) loadPasskeys();
 $("verify-lightbox").onclick = () => $("verify-lightbox").classList.add("hidden");
 document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") $("verify-lightbox").classList.add("hidden"); });
-startVerifyWS();
+if (!redeeming) startVerifyWS();
 if (location.hash.startsWith("#verify")) showTab("verify");
 else if (location.hash === "#battery") showTab("battery");
 else if (location.hash === "#network") showTab("network");

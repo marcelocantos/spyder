@@ -17,8 +17,8 @@ import (
 const localAuthUsage = `spyder local-auth — the credential that proves a caller is this Mac's owner
 
 Every verb except the dashboard's reads asks for it. The spyder CLI
-sends it by itself, and ` + "`spyder dashboard`" + ` opens the dashboard with it.
-An MCP or REST client sends it as the HTTP header ` + localauth.Header + `.
+sends it by itself, and ` + "`spyder dashboard`" + ` uses it to open an
+unlocked dashboard. An MCP or REST client sends it as the HTTP header ` + localauth.Header + `.
 
   spyder local-auth headers   print the header as JSON, for a client's header helper
   spyder local-auth path      print the credential file's path (mode 0600)

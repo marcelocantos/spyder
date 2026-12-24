@@ -5,7 +5,9 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -19,15 +21,18 @@ import (
 	"github.com/chromedp/chromedp"
 
 	"github.com/marcelocantos/spyder/internal/dashboard"
+	"github.com/marcelocantos/spyder/internal/localauth"
 	"github.com/marcelocantos/spyder/internal/paths"
 )
 
-// TestDashboard_PasskeyUnlock is the real-browser oracle for Touch ID
-// unlock, through the daemon's own handler with the owner gate on and
+// TestDashboard_PasskeyUnlock is the real-browser oracle for unlocking the
+// dashboard, through the daemon's own handler with the owner gate on and
 // Chrome's virtual platform authenticator standing in for the finger: a
-// locked tab gives the Terminal command; an unlocked one registers a key;
-// after the credential is gone, one button brings it back; and without
-// user verification it does not. SPYDER_SHOT_DIR receives screenshots.
+// locked tab gives the Terminal command; the page `spyder dashboard` opens
+// swaps its code for a session and sets up a key; one button then unlocks
+// the browser; without user verification it does not; and a removed key, or
+// a browser without one, gets the command. SPYDER_SHOT_DIR receives
+// screenshots.
 func TestDashboard_PasskeyUnlock(t *testing.T) {
 	chromePath := "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 	if _, err := os.Stat(chromePath); err != nil {
@@ -115,51 +120,158 @@ func TestDashboard_PasskeyUnlock(t *testing.T) {
 		}
 	}
 	base := srv.URL + dashboard.Path // http://127.0.0.1:port/dashboard
-
-	// Locked, no key yet: the command. The IP address moves to localhost.
-	open(base + "#idle")
-	wait("the locked bar", shown("auth-terminal"))
-	if href := eval(`location.href`); !strings.HasPrefix(href, "http://localhost:"+port) {
-		t.Errorf("page is at %s, want localhost", href)
+	local := "http://localhost:" + port + dashboard.Path
+	const session = `localStorage.getItem('spyder-session')`
+	const unlockedBar = `document.querySelector('#authbar').classList.contains('hidden')`
+	// ticket is what `spyder dashboard` does before it opens the browser.
+	ticket := func() string {
+		nonce, err := localauth.NewSecret()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := localauth.WritePrivate(localauth.EnrolPath(), []byte(nonce)); err != nil {
+			t.Fatal(err)
+		}
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/auth/ticket", strings.NewReader(`{"enrol":"`+nonce+`"}`))
+		req.Header.Set(localauth.Header, cred)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			Ticket    string
+			Localhost bool
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.Ticket == "" || !out.Localhost {
+			t.Fatalf("ticket: %s %v localhost=%v", resp.Status, err, out.Localhost)
+		}
+		return out.Ticket
 	}
 
-	// Unlocked as `spyder dashboard` leaves it: offers Touch ID.
+	// An old address, with the credential an older version put in it and in
+	// this origin's storage: the page moves to localhost with neither.
+	open(srv.URL + dashboard.Path + "/app.js") // this origin, without the page
+	eval(`localStorage.setItem('spyder-local-auth', 'old'), ''`)
 	open(base + "#idle&auth=" + cred)
-	wait("the set-up offer", shown("auth-setup"))
-	shot("passkey-offer")
-	eval(`document.querySelector('#auth-setup').click(), ''`)
-	wait("the key to register", `!(`+shown("auth-setup")+`)`)
+	wait("the locked bar", shown("auth-terminal"))
+	if href := eval(`location.href`); href != local+"#idle" {
+		t.Errorf("page is at %s, want %s", href, local+"#idle")
+	}
+	if eval(`String(`+session+`)`) != "null" || eval(`String(`+shown("auth-passkey")+`)`) != "false" {
+		t.Error("an old address unlocked the page, or a button shows with no key")
+	}
+	shot("locked-no-key")
+	open(srv.URL + dashboard.Path + "/app.js")
+	if got := eval(`String(localStorage.getItem('spyder-local-auth'))`); got != "null" {
+		t.Error("the old origin still holds the credential")
+	}
 
-	// The credential gone: one button, no command.
-	eval(`localStorage.clear(), ''`)
-	open("http://localhost:" + port + dashboard.Path + "#idle")
-	wait("the Touch ID button", shown("auth-unlock"))
-	if eval(`String(`+shown("auth-terminal")+`)`) != "false" {
-		t.Error("the command shows beside the Touch ID button")
+	// As `spyder dashboard` opens it.
+	code := ticket()
+	open(local + "#idle&ticket=" + code)
+	wait("the set-up offer", shown("auth-setup")+` && `+unlockedBar)
+	wait("the idle tab's answer", `!/Locked|loading/i.test(document.querySelector('#idle-stat').innerText)`)
+	if href := eval(`location.href`); href != local+"#idle" {
+		t.Errorf("page is at %s: the code stays in the address", href)
 	}
-	shot("passkey-locked")
+	first := eval(session)
+	if first == cred || first == code || len(first) != len(cred) {
+		t.Error("the page holds something other than a session of its own")
+	}
+	shot("offer")
+	eval(`document.querySelector('#auth-setup').click(), ''`)
+	wait("the key to register", `!(`+shown("auth-setup")+`) && localStorage.getItem('spyder-passkey')`)
+	eval(`document.querySelector('#keys-open').click(), ''`)
+	wait("the key in the list", `document.querySelectorAll('.keyrow').length === 1 && /this browser/.test(document.querySelector('.keyrow').innerText)`)
+	shot("keys")
+
+	// The code again, from the browser's history: nothing, and it says so.
+	eval(`localStorage.removeItem('spyder-session'), ''`)
+	open(local + "#idle&ticket=" + code)
+	wait("the used code to be refused", shown("auth-msg")+` && /used already/.test(document.querySelector('#auth-msg').innerText)`)
+
+	// Locked, with a key: one button, and the command still there.
+	open(local + "#idle")
+	wait("the unlock button", shown("auth-unlock"))
+	if eval(`String(`+shown("auth-terminal")+`)`) != "true" {
+		t.Error("the Terminal command is gone")
+	}
+	shot("locked")
 	eval(`document.querySelector('#auth-unlock').click(), ''`)
-	wait("the unlock", `localStorage.getItem('spyder-local-auth') && document.querySelector('#authbar').classList.contains('hidden')`)
-	if got := eval(`localStorage.getItem('spyder-local-auth')`); got != cred {
-		t.Error("unlock stored something other than the credential")
+	wait("the unlock", session+` && `+unlockedBar)
+	if got := eval(session); got == cred || got == first {
+		t.Error("unlock stored something other than a new session")
 	}
-	shot("passkey-unlocked")
+	if eval(`String(`+shown("auth-setup")+`)`) != "false" {
+		t.Error("a browser with a key is offered another")
+	}
+	shot("unlocked")
 
 	// A finger that is not the owner's gets nothing.
-	if _, err := chromedp.Run(ctx, chromedp.Action[cdp.Empty](
-		func(ctx context.Context, target *chromedp.Target) (cdp.Empty, error) {
-			return cdp.Call(ctx, target, webauthn.SetUserVerified,
-				webauthn.SetUserVerifiedParams{AuthenticatorID: added.AuthenticatorID, IsUserVerified: false})
-		})); err != nil {
-		t.Fatal(err)
+	verified := func(is bool) {
+		if _, err := chromedp.Run(ctx, chromedp.Action[cdp.Empty](
+			func(ctx context.Context, target *chromedp.Target) (cdp.Empty, error) {
+				return cdp.Call(ctx, target, webauthn.SetUserVerified,
+					webauthn.SetUserVerifiedParams{AuthenticatorID: added.AuthenticatorID, IsUserVerified: is})
+			})); err != nil {
+			t.Fatal(err)
+		}
 	}
-	eval(`localStorage.clear(), ''`)
-	open("http://localhost:" + port + dashboard.Path + "#idle")
-	wait("the Touch ID button", shown("auth-unlock"))
+	verified(false)
+	eval(`localStorage.removeItem('spyder-session'), ''`)
+	open(local + "#idle")
+	wait("the unlock button", shown("auth-unlock"))
 	eval(`document.querySelector('#auth-unlock').click(), ''`)
-	wait("the failure to be said, with the command as the way through", shown("auth-msg")+` && `+shown("auth-terminal"))
-	if eval(`String(localStorage.getItem('spyder-local-auth'))`) != "null" {
-		t.Error("an unverified user got the credential")
+	wait("the failure to be said", shown("auth-msg")+` && `+shown("auth-terminal"))
+	if eval(`String(`+session+`)`) != "null" {
+		t.Error("an unverified user got a session")
 	}
-	shot("passkey-failed")
+	shot("failed")
+	verified(true)
+
+	// A second browser: the daemon has a key, this one does not. It gets the
+	// command, and an offer of its own once unlocked.
+	key := eval(`localStorage.getItem('spyder-passkey')`)
+	eval(`localStorage.clear(), ''`)
+	open(local + "#idle")
+	wait("the locked bar", shown("auth-terminal"))
+	time.Sleep(300 * time.Millisecond) // for a button that should not come
+	if eval(`String(`+shown("auth-unlock")+`)`) != "false" {
+		t.Error("a browser without a key shows the unlock button")
+	}
+	open(local + "#idle&ticket=" + ticket())
+	wait("the second browser's own offer", shown("auth-setup"))
+
+	// Removing the key from here locks the first browser out.
+	eval(`document.querySelector('#keys-open').click(), ''`)
+	wait("the key in the list", `document.querySelector('.keyrow button')`)
+	eval(`document.querySelector('.keyrow button').click(), ''`)
+	wait("the key to go", `/No passkeys/.test(document.querySelector('#keys-list').innerText)`)
+	eval(`localStorage.clear(), localStorage.setItem('spyder-passkey', '` + key + `'), ''`)
+	open(local + "#idle")
+	wait("the locked bar", shown("auth-terminal"))
+	time.Sleep(300 * time.Millisecond)
+	if eval(`String(`+shown("auth-unlock")+`)`) != "false" {
+		t.Error("a removed key still has a button")
+	}
+
+	// Where passkeys cannot work, the page says why.
+	rh.passkeys.Disable("the daemon listens on every network address (:3030)")
+	open(srv.URL + dashboard.Path + "#idle")
+	wait("the reason", shown("auth-off")+` && /Passkeys are off: the daemon listens on every/.test(document.querySelector('#auth-off').innerText)`)
+	shot("off")
+	open(srv.URL + dashboard.Path + "#idle&ticket=" + func() string {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/auth/ticket", strings.NewReader(`{}`))
+		req.Header.Set(localauth.Header, cred)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out struct{ Ticket string }
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return out.Ticket
+	}())
+	wait("the code to work without passkeys", session+` && `+unlockedBar)
 }

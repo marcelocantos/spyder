@@ -101,6 +101,9 @@
   .authbar { padding: 8px 14px; background: var(--panel2); border-bottom: 2px solid var(--err); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 13px; }
   .authbar.hidden, .authbar .hidden { display: none; }
   .authbar.setup { border-bottom: 1px solid var(--line); }
+  #keys-list { flex: 1 0 100%; }
+  .keyrow { padding: 3px 0; }
+  #keys-open { margin: 8px 14px; align-self: flex-start; }
   .authrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
   .authcmd { display: flex; align-items: center; gap: 8px; }
   .authcmd code { background: #000; border: 1px solid var(--line); border-radius: 4px; padding: 4px 10px; font-family: var(--mono); user-select: all; }
@@ -256,20 +259,29 @@
   <div class="sidebar">
     <div class="brand">spyder <small id="conn">connecting…</small></div>
     <div class="apps" id="apps"><div class="empty">Loading apps…</div></div>
+    <button type="button" class="sm hidden" id="keys-open">Passkeys</button>
   </div>
 
   <div class="main">
     <div id="authbar" class="authbar hidden" role="alert">
-      <button type="button" id="auth-unlock" class="hidden">Unlock with Touch ID</button>
+      <div id="auth-passkey" class="authrow hidden">
+        <button type="button" id="auth-unlock">Unlock with passkey</button>
+        <span class="muted">Asks for your fingerprint, password or PIN.</span>
+      </div>
       <span id="auth-msg" class="hidden"></span>
       <div id="auth-terminal" class="authrow">
-        <span>This tab is locked. To unlock it, run this in Terminal:</span>
+        <span id="auth-how">This tab is locked. To unlock it, run this in Terminal:</span>
         <span class="authcmd"><code id="auth-cmd">spyder dashboard</code><button type="button" class="sm" id="auth-copy">Copy</button></span>
       </div>
+      <span id="auth-off" class="muted hidden"></span>
     </div>
     <div id="setupbar" class="authbar setup hidden">
-      <button type="button" id="auth-setup">Set up Touch ID</button>
-      <span id="setup-msg">Unlock this dashboard with your finger from now on, without Terminal.</span>
+      <button type="button" id="auth-setup">Set up a passkey</button>
+      <span id="setup-msg">Next time, unlock this browser with your fingerprint, password or PIN, without Terminal.</span>
+    </div>
+    <div id="keysbar" class="authbar setup hidden">
+      <div id="keys-list">Loading…</div>
+      <span id="keys-note" class="muted"></span>
     </div>
     <div class="tabs" id="tabs">
       <div class="tab sel" data-tab="tweaks">Tweaks</div>
