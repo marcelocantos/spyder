@@ -10,11 +10,14 @@
 // verifies an assertion, signed by a registered key with the user verified,
 // over a challenge it issued for its own origin.
 //
-// Registering a key needs a session that `spyder dashboard` opened within
-// the last few minutes, with its one-time file still in ~/.spyder. So
-// neither a leaked credential nor a leaked session can add a key: it takes
-// somebody who can write the owner's files. A key belongs to the credential
-// it was registered under, and dies with it.
+// The routes here register a key only for a session that `spyder dashboard`
+// opened within the last few minutes, with its one-time file still in
+// ~/.spyder, and make a session only for a signature, a code, or nothing
+// less than the credential. That is no limit on what a leaked credential or
+// session can do in the end: both may call verify, which runs programs as the
+// owner, and such a program can write the files that add a key or make a
+// session. The remedy for a leak is to replace the credential. A key belongs
+// to the credential it was registered under, and dies with it.
 //
 // No attestation is checked and no CBOR is parsed: the browser hands over
 // the public key as SPKI DER, and who may register is decided above, not by
@@ -274,6 +277,25 @@ func (s *Service) Keys(w http.ResponseWriter, r *http.Request) {
 	reply(w, map[string]any{"keys": out})
 }
 
+// Lock ends the caller's own session: the page's Lock button. It is open,
+// since it ends only the session the caller shows.
+func (s *Service) Lock(w http.ResponseWriter, r *http.Request) {
+	if !isPost(w, r) {
+		return
+	}
+	if id := localauth.Session(r.Context()); id != "" {
+		s.mu.Lock()
+		delete(s.grants, id)
+		s.mu.Unlock()
+		if err := s.args.Sessions.End(id); err != nil {
+			failStore(w, err)
+			return
+		}
+		slog.Info("a dashboard tab locked itself")
+	}
+	reply(w, map[string]any{"ok": true})
+}
+
 // Remove forgets a key and ends the sessions it opened, except the
 // caller's own. It works while passkeys are off. Mount it behind the owner
 // gate.
@@ -284,6 +306,7 @@ func (s *Service) Remove(w http.ResponseWriter, r *http.Request) {
 	if !isPost(w, r) || !decode(w, r, &in) {
 		return
 	}
+	// Held to the end, so that the key cannot open another session between.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	keys, err := s.keysLocked()
@@ -291,12 +314,18 @@ func (s *Service) Remove(w http.ResponseWriter, r *http.Request) {
 		failStore(w, err)
 		return
 	}
-	// The key goes first, so that it cannot open another session between.
-	if err := s.save(slices.DeleteFunc(keys, func(k Key) bool { return k.ID == in.ID })); err != nil {
+	named := func(k Key) bool { return k.ID == in.ID }
+	if in.ID == "" || !slices.ContainsFunc(keys, named) {
+		fail(w, http.StatusNotFound, "no passkey with that id")
+		return
+	}
+	// The sessions go first: if that fails, the key is still listed, to be
+	// removed again.
+	if err := s.args.Sessions.EndByKey(in.ID, localauth.Session(r.Context())); err != nil {
 		failStore(w, err)
 		return
 	}
-	if err := s.args.Sessions.EndByKey(in.ID, localauth.Session(r.Context())); err != nil {
+	if err := s.save(slices.DeleteFunc(keys, named)); err != nil {
 		failStore(w, err)
 		return
 	}

@@ -49,6 +49,7 @@ var wantRoutes = []string{
 	"main /auth/keys/remove owner passkey_keys_http",
 	"main /auth/ticket owner dashboard_ticket_http",
 	"main /auth/redeem open",
+	"main /auth/lock open",
 	"main /ws/verify owner verify_feed_ws",
 	"main /verify/runs/ owner verify_report_http",
 	"main /player open",
@@ -252,23 +253,32 @@ func TestRunFailsWhenIPv6LoopbackIsTaken(t *testing.T) {
 	}
 }
 
-// Should the [::1] listener stop, passkeys go off and health says so.
-func TestIPv6TwinEndingTurnsPasskeysOff(t *testing.T) {
-	ln, err := net.Listen("tcp6", "[::1]:0")
+// Should the [::1] listener stop, the daemon hears of it, and ends; shutting
+// it down is not such a stop.
+func TestIPv6TwinStoppingEndsTheDaemon(t *testing.T) {
+	ln4, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln6, err := net.Listen("tcp6", "[::1]:0")
 	if err != nil {
 		t.Skipf("no IPv6 loopback here: %v", err)
 	}
-	defer spydermcp.SetListenIssue("ipv6-twin", "")
-	rh, _ := buildRoutes(t)
-	rh.passkeys.Enable("3030")
-	_ = ln.Close()
-	serveIPv6Twin(ln, &http.Server{Handler: rh}, rh.passkeys)
-	if rh.passkeys.Port() != "" {
-		t.Error("passkeys are still on")
+	srv := &http.Server{Handler: http.NotFoundHandler()}
+	defer srv.Close()
+	errCh := serve(srv, ln4, ln6)
+	_ = ln6.Close()
+	select {
+	case err := <-errCh:
+		if err == nil || !strings.Contains(err.Error(), "[::1]") {
+			t.Fatalf("got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("nothing said that [::1] stopped")
 	}
-	issues := spydermcp.NewHandler().HealthReport().Redacted().ListenIssues
-	if len(issues) != 1 || !strings.Contains(issues[0], "[::1]") {
-		t.Fatalf("health listen_issues = %v", issues)
+	_ = srv.Close()
+	if err := <-errCh; !errors.Is(err, http.ErrServerClosed) {
+		t.Fatalf("got %v", err)
 	}
 }
 

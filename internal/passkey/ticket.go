@@ -34,7 +34,7 @@ type grant struct {
 
 // Ticket gives `spyder dashboard` a single-use code that a page redeems for
 // a session. The caller must show the credential itself, whatever the owner
-// gate says: a session cannot make another. A caller that also sends the
+// gate says: this route does not let a session make another. A caller that also sends the
 // nonce it left in the enrolment file proves it writes the owner's files,
 // and the session may then register a passkey. Mount it behind the owner
 // gate.

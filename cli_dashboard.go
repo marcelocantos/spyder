@@ -27,7 +27,8 @@ owner actions (tweaks, Verify answers and re-runs, run details, Wi-Fi,
 idle halt) need this Mac's owner. This command asks the daemon for a
 code that works once and for a minute, and opens the page with it; the
 page swaps it for a session of its own, which lasts until it has not been
-used for 30 days. The page never sees the local credential.
+used for 30 days, its Lock button is pressed, or this command replaces it.
+The page is never given the local credential.
 
 For ten minutes the page also offers to set up a passkey, which unlocks
 that browser from then on without this command.

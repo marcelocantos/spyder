@@ -418,11 +418,9 @@ func Run(ctx context.Context, cfg Config) error {
 		slog.Info("dashboard passkeys are off: "+off, "addr", cfg.Addr)
 		keys.Disable(off)
 	}
-	errCh := make(chan error, 1)
-	go func() { errCh <- srv.Serve(ln) }()
+	errCh := serve(srv, ln, ln6)
 	if ln6 != nil {
 		slog.Info("spyder also listening", "addr", ln6.Addr().String())
-		go serveIPv6Twin(ln6, srv, keys)
 	}
 	stopDeviceRelay := startDeviceRelay(cfg.Addr, mcpHandler)
 	defer stopDeviceRelay()
@@ -458,6 +456,7 @@ func Run(ctx context.Context, cfg Config) error {
 	case err := <-errCh:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("daemon: http server errored", "error", err)
+			_ = srv.Close() // the other listener answers nothing more
 			return fmt.Errorf("http server: %w", err)
 		}
 		return nil
@@ -749,6 +748,7 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 	routes.openFunc("/auth/status", "says only whether a passkey can be used here, and the ids of registered keys, which unlock nothing by themselves", keys.Status)
 	routes.openFunc("/auth/unlock/challenge", "a random challenge, useless without a registered key", keys.Challenge)
 	routes.openFunc("/auth/unlock", "opens a session only for an assertion signed, with the user verified, by a key the owner registered", keys.Unlock)
+	routes.openFunc("/auth/lock", "ends only the session the caller itself shows", keys.Lock)
 	routes.openFunc("/auth/redeem", "opens a session only for a one-time code the owner's `spyder dashboard` was given within the last minute", keys.Redeem)
 	routes.owner("/auth/ticket", spydermcp.DashboardTicketRoute, keys.Ticket)
 	routes.owner("/auth/register/challenge", spydermcp.PasskeyRegisterRoute, keys.RegisterChallenge)
@@ -1130,18 +1130,21 @@ func passkeyPort(addr string, twin bool) (port, off string) {
 	return port, ""
 }
 
-// serveIPv6Twin serves srv on ln6, the [::1] listener beside the main one.
-// Should it stop while the daemon runs, a page at localhost may no longer
-// be the daemon's: passkeys go off, and health says so.
-func serveIPv6Twin(ln6 net.Listener, srv *http.Server, keys *passkey.Service) {
-	err := srv.Serve(ln6)
-	if errors.Is(err, http.ErrServerClosed) {
-		return
+// serve runs srv on ln and, beside it, on ln6 when there is one, and sends
+// why the first of them stopped. Without [::1] a page at localhost may no
+// longer be the daemon's, and a client that dials localhost may reach another
+// process: so the daemon ends then, as it does not start without it.
+func serve(srv *http.Server, ln, ln6 net.Listener) <-chan error {
+	errCh := make(chan error, 2)
+	go func() { errCh <- srv.Serve(ln) }()
+	if ln6 != nil {
+		go func() {
+			if err := srv.Serve(ln6); !errors.Is(err, http.ErrServerClosed) {
+				errCh <- fmt.Errorf("the [::1] listener stopped: %w", err)
+			}
+		}()
 	}
-	keys.Disable("the daemon no longer holds [::1] on its port. Restart it")
-	slog.Error("the [::1] listener stopped; dashboard passkeys are off", "error", err)
-	spydermcp.SetListenIssue("ipv6-twin", "the daemon no longer holds [::1] on its port ("+err.Error()+
-		"): a client that dials localhost may reach another process there and send it what unlocks spyder. Restart the daemon, and point clients at 127.0.0.1 (`spyder local-auth` shows the setup)")
+	return errCh
 }
 
 // reportSudoGrants records which sudo grants are in place and logs what

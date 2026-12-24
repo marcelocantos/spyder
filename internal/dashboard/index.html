@@ -103,7 +103,9 @@
   .authbar.setup { border-bottom: 1px solid var(--line); }
   #keys-list { flex: 1 0 100%; }
   .keyrow { padding: 3px 0; }
-  #keys-open { margin: 8px 14px; align-self: flex-start; }
+  .ownerbtns { display: flex; gap: 8px; padding: 0 14px; }
+  .ownerbtns button { margin: 8px 0; }
+  .ownerbtns button.hidden { display: none; }
   .authrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
   .authcmd { display: flex; align-items: center; gap: 8px; }
   .authcmd code { background: #000; border: 1px solid var(--line); border-radius: 4px; padding: 4px 10px; font-family: var(--mono); user-select: all; }
@@ -260,7 +262,10 @@
   <div class="sidebar">
     <div class="brand">spyder <small id="conn">connecting…</small></div>
     <div class="apps" id="apps"><div class="empty">Loading apps…</div></div>
-    <button type="button" class="sm hidden" id="keys-open">Passkeys</button>
+    <div class="ownerbtns">
+      <button type="button" class="sm hidden" id="keys-open">Passkeys</button>
+      <button type="button" class="sm hidden" id="lock" title="Lock this browser again">Lock</button>
+    </div>
   </div>
 
   <div class="main">

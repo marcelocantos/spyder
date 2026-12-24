@@ -360,3 +360,47 @@ func TestErrorsNameNoPath(t *testing.T) {
 		t.Errorf("unlock with a broken key file: %d %v", code, out)
 	}
 }
+
+// Removing needs a key that is there: an unknown or empty id is refused and
+// ends nothing, the sessions codes opened included.
+func TestRemoveRefusesAnUnknownKey(t *testing.T) {
+	d := start(t.TempDir(), testCred)
+	d.Enable(testPort)
+	owner, other := d.open(t, true), d.open(t, false)
+	if code := d.register(t, owner, newKey(t)); code != http.StatusOK {
+		t.Fatalf("register: %d", code)
+	}
+	for _, body := range []map[string]any{{"id": ""}, {}, {"id": "bm9wZQ"}} {
+		if code, out := d.call(d.Remove, owner, body); code != http.StatusNotFound {
+			t.Errorf("remove %v: %d %v, want a refusal", body, code, out)
+		}
+		if !d.trusts(other) || !d.trusts(owner) {
+			t.Errorf("remove %v ended a session", body)
+		}
+	}
+	if _, out := d.call(d.Keys, owner, nil); len(out["keys"].([]any)) != 1 {
+		t.Errorf("keys: %v", out)
+	}
+}
+
+// Lock ends the caller's session and no other, takes its leave to register
+// with it, and asked by nobody in particular does nothing.
+func TestLockEndsOnlyTheCallersSession(t *testing.T) {
+	d := start(t.TempDir(), testCred)
+	d.Enable(testPort)
+	mine, other := d.open(t, true), d.open(t, false)
+	for _, auth := range []string{d.cred, "", mine} {
+		if code, out := d.call(d.Lock, auth, nil); code != http.StatusOK {
+			t.Fatalf("lock: %d %v", code, out)
+		}
+	}
+	if d.trusts(mine) {
+		t.Error("the locked session still works")
+	}
+	if !d.trusts(other) {
+		t.Error("another session was ended")
+	}
+	if len(d.grants) != 0 {
+		t.Error("the locked session may still register a key")
+	}
+}

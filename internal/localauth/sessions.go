@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -29,6 +30,9 @@ const (
 	// a polling page does not write the file on every call.
 	sessionTouch = time.Hour
 	maxSessions  = 32
+	// sessionRecheck is how soon an open stream notices a session that ended
+	// without this process's doing: the file deleted, or its idle life.
+	sessionRecheck = time.Second
 )
 
 // SessionsPath is the session file (~/.spyder/dashboard-sessions.json).
@@ -62,9 +66,10 @@ type session struct {
 
 // Sessions are the tokens dashboard pages hold in place of the credential.
 // A session is trusted like the credential, but the routes that make
-// sessions or register passkeys ask for more (HoldsCredential, Session). A
-// session ends after SessionIdle without use, and with the credential it
-// was made under. The file is read again whenever it changes, so deleting
+// sessions or register passkeys ask for more (HoldsCredential, Session). That
+// keeps a session from making another through those routes; it does not
+// confine it, since it may run programs as the owner (verify). A session ends
+// after SessionIdle without use, and with the credential it was made under. The file is read again whenever it changes, so deleting
 // it ends every session at once.
 type Sessions struct {
 	path       string
@@ -75,6 +80,7 @@ type Sessions struct {
 	stamp  fileStamp
 	loaded bool
 	now    func() time.Time
+	saved  chan struct{} // closed, and replaced, at each save
 }
 
 type fileStamp struct {
@@ -91,7 +97,7 @@ func (a fileStamp) same(b fileStamp) bool {
 // NewSessions returns the sessions kept at path for a daemon whose
 // credential is cred.
 func NewSessions(path, cred string) *Sessions {
-	return &Sessions{path: path, credential: Digest(cred), now: time.Now}
+	return &Sessions{path: path, credential: Digest(cred), now: time.Now, saved: make(chan struct{})}
 }
 
 // Mint makes a session and returns its token, which is not kept. key is the
@@ -117,15 +123,28 @@ func (s *Sessions) Mint(key string) (string, error) {
 	return token, nil
 }
 
+// End ends the session whose id is id.
+func (s *Sessions) End(id string) error {
+	return s.end(func(x session) bool { return x.Token == id })
+}
+
 // EndByKey ends the sessions that the passkey key opened, except the one
-// whose id is keep.
+// whose id is keep. No key is an error: it would name every session a code
+// opened.
 func (s *Sessions) EndByKey(key, keep string) error {
+	if key == "" {
+		return errors.New("no passkey named")
+	}
+	return s.end(func(x session) bool { return x.Key == key && x.Token != keep })
+}
+
+func (s *Sessions) end(ends func(session) bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.load()
 	var list []session
 	for _, x := range s.list {
-		if x.Key != key || x.Token == keep {
+		if !ends(x) {
 			list = append(list, x)
 		}
 	}
@@ -133,6 +152,34 @@ func (s *Sessions) EndByKey(key, keep string) error {
 		return nil
 	}
 	return s.save(list)
+}
+
+// live reports whether the session id is live, without counting as a use of
+// it, and returns a channel closed at the next change made here.
+func (s *Sessions) live(id string) (bool, <-chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.load()
+	return slices.ContainsFunc(s.list, func(x session) bool { return x.Token == id }), s.saved
+}
+
+// waitEnd blocks until the session id has ended, and reports true, or until
+// ctx is done.
+func (s *Sessions) waitEnd(ctx context.Context, id string) bool {
+	tick := time.NewTicker(sessionRecheck)
+	defer tick.Stop()
+	for {
+		live, saved := s.live(id)
+		if !live {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-saved:
+		case <-tick.C:
+		}
+	}
 }
 
 // check returns the id of the live session token names, or "".
@@ -201,6 +248,8 @@ func (s *Sessions) save(list []session) error {
 	if info, err := os.Stat(s.path); err == nil {
 		s.stamp.info = info
 	}
+	close(s.saved)
+	s.saved = make(chan struct{})
 	return nil
 }
 

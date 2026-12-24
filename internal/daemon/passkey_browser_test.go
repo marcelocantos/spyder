@@ -205,6 +205,63 @@ func TestDashboard_PasskeyUnlock(t *testing.T) {
 	}
 	shot("unlocked")
 
+	refused := func(token string) bool {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/stream/stats", nil)
+		req.Header.Set(localauth.Header, token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode == http.StatusForbidden
+	}
+	// Lock ends the session, at the daemon and in every tab of this browser,
+	// and leaves the passkey to unlock with again.
+	second, cancelSecond := chromedp.NewContext(ctx)
+	defer cancelSecond()
+	if err := chromedp.Do(second, chromedp.Navigate(local+"#idle")); err != nil {
+		t.Fatal(err)
+	}
+	const lockedTab = `!document.querySelector('#authbar').classList.contains('hidden') && !localStorage.getItem('spyder-session') && !document.querySelector('#auth-passkey').classList.contains('hidden') && document.querySelector('#lock').offsetParent === null`
+	// settles waits through the reload, when a page has nothing to answer.
+	settles := func(tab context.Context, what, js string) {
+		for i := 0; i < 100; i++ {
+			v, err := chromedp.Run(tab, chromedp.Evaluate[string](`String(!!(`+js+`))`))
+			if err == nil && v == "true" {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", what)
+	}
+	settles(second, "the second tab unlocked", `document.querySelector('#lock').offsetParent !== null`)
+	held := eval(session)
+	eval(`document.querySelector('#lock').click(), ''`)
+	settles(ctx, "the locked tab", lockedTab)
+	settles(second, "the second tab to lock too", lockedTab)
+	if !refused(held) {
+		t.Error("a locked session still works")
+	}
+	shot("relocked")
+	cancelSecond()
+
+	// Running `spyder dashboard` again replaces the browser's session, and
+	// ends the one it replaces.
+	open(local + "#idle&ticket=" + ticket())
+	wait("a session", session)
+	replaced := eval(session)
+	open(local + "#idle&ticket=" + ticket())
+	wait("the next session", session+` && `+session+` !== '`+replaced+`'`)
+	for i := 0; !refused(replaced); i++ {
+		if i == 50 {
+			t.Fatal("the replaced session still works")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if refused(eval(session)) {
+		t.Error("the new session was ended")
+	}
+
 	// A finger that is not the owner's gets nothing.
 	verified := func(is bool) {
 		if _, err := chromedp.Run(ctx, chromedp.Action[cdp.Empty](

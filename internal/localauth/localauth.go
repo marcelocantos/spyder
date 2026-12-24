@@ -102,7 +102,8 @@ func Trusted(ctx context.Context) bool {
 // live session's token, in Header or in a WebSocket subprotocol token
 // (SubprotocolPrefix). An empty cred (the daemon could not create one)
 // trusts nobody. sessions may be nil. What the request carried is removed
-// before next sees it either way.
+// before next sees it either way. A stream a session opened ends with it
+// (stream.go).
 func Middleware(cred string, sessions *Sessions, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got := r.Header.Get(Header)
@@ -117,7 +118,8 @@ func Middleware(cred string, sessions *Sessions, next http.Handler) http.Handler
 				r = r.WithContext(WithTrusted(r.Context()))
 			} else if sessions != nil {
 				if id := sessions.check(got); id != "" {
-					r = r.WithContext(withSession(r.Context(), id))
+					serveSession(w, r, sessions, id, next)
+					return
 				}
 			}
 		}

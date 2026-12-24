@@ -44,6 +44,7 @@ function safeImg(u) { return typeof u === "string" && IMG_URI.test(u) ? u : ""; 
 // dashboard's reads still work.
 const AUTH_KEY = "spyder-session";
 const PASSKEY_KEY = "spyder-passkey"; // the id of the passkey this browser has
+const LOCK_KEY = "spyder-locked"; // written by Lock, so that other tabs lock too
 const AUTH_HEADER = "X-Spyder-Local-Auth";
 // Older versions kept the credential itself here.
 try { localStorage.removeItem("spyder-local-auth"); } catch (e) {}
@@ -60,7 +61,11 @@ function takeTicketFromFragment() {
 async function redeem(ticket) {
   try {
     const {session} = await authPost("/auth/redeem", {ticket});
+    const old = storedAuth();
     localStorage.setItem(AUTH_KEY, session);
+    // The session this one replaces is nobody's now: end it, rather than
+    // leave it good for a month.
+    if (old) fetch("/auth/lock", {method: "POST", keepalive: true, headers: ownerHeaders({}, old)}).catch(() => {});
   } catch (e) {
     // A tab that was unlocked before stays so.
     if (!storedAuth()) {
@@ -148,9 +153,32 @@ $("auth-copy").onclick = async () => {
 };
 // Another tab of this dashboard was unlocked: this one can use what it
 // stored, so it unlocks too without a reload.
+// A tab that was locked starts again, so that nothing of the owner's stays
+// on screen.
 window.addEventListener("storage", (ev) => {
-  if (ev.key === AUTH_KEY && storedAuth()) unlocked();
+  if (ev.key === LOCK_KEY) location.reload();
+  else if (ev.key === AUTH_KEY && storedAuth()) unlocked();
 });
+// Lock ends this browser's session, at the daemon and here. Review notes not
+// yet sent go first, while there is still a session to send them with.
+$("lock").onclick = async () => {
+  $("lock").disabled = true;
+  await sendPendingReviews();
+  const cred = storedAuth();
+  let failed = "";
+  try {
+    await authPost("/auth/lock", null, (url, opts) => fetch(url, {...opts, headers: ownerHeaders({}, cred)}));
+  } catch (e) { failed = e.message; }
+  try {
+    localStorage.removeItem(AUTH_KEY);
+    localStorage.setItem(LOCK_KEY, String(Date.now()));
+  } catch (e) {}
+  if (!failed) return location.reload();
+  // With no daemon a reload would only show the browser's error page.
+  $("lock").disabled = false;
+  noteOwnerRefusal(cred);
+  authFailed("Locked in this browser, but spyder did not confirm that it ended the session: " + sentence(failed));
+};
 function unlocked() {
   $("auth-msg").classList.add("hidden");
   onUnlock();
@@ -195,6 +223,7 @@ function renderAuth() {
   const open = !!storedAuth();
   $("setupbar").classList.toggle("hidden", !(open && passkeys.available && passkeys.canRegister && !mine));
   $("keys-open").classList.toggle("hidden", !open);
+  $("lock").classList.toggle("hidden", !open);
   if (!open) $("keysbar").classList.add("hidden");
 }
 function sentence(s) { return s.replace(/\.?$/, "."); }
@@ -280,7 +309,11 @@ async function loadKeys() {
           await loadPasskeys();
           await loadKeys();
           toast("Passkey removed. It no longer unlocks spyder.");
-        } catch (e) { toast("Not removed: " + e.message, true); }
+        } catch (e) {
+          toast("Not removed: " + e.message, true);
+          await loadPasskeys();
+          await loadKeys(); // it may have been removed elsewhere
+        }
       };
       list.appendChild(row);
     }
@@ -2040,6 +2073,20 @@ async function flushVerifyReview(key) {
   }
   st.inflight = false;
   if (st.pending) flushVerifyReview(key); // send what accumulated in flight
+}
+// sendPendingReviews sends what is waiting for a pause in the typing, and
+// waits, briefly, for it to arrive.
+async function sendPendingReviews() {
+  for (let i = 0; i < 20; i++) {
+    const waiting = [...verifyReviewSync].filter(([, st]) => st.pending || st.inflight);
+    if (!waiting.length) return;
+    for (const [key, st] of waiting) {
+      if (st.inflight) continue;
+      clearTimeout(st.timer);
+      flushVerifyReview(key);
+    }
+    await new Promise(done => setTimeout(done, 100));
+  }
 }
 // Leaving the page sends any unsent review without waiting for a pause.
 window.addEventListener("pagehide", () => {
