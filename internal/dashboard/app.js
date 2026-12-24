@@ -90,23 +90,28 @@ async function isOwnerRefusal(res) {
 // Every owner request goes through ownerFetch, which holds a refusal against
 // the credential that request carried. If another has been stored since (a
 // second tab unlocked while this one waited), the refusal is out of date:
-// ask again with the new one. A refused call ran nothing, so asking again is
-// safe. Only a refusal of what is stored now locks the tab.
+// ask once more with the new one. A refused call ran nothing, so asking again
+// is safe. Once only: tabs holding different credentials can swap the stored
+// one back and forth for as long as they are open.
 async function ownerFetch(url, opts = {}) {
-  for (;;) {
-    const cred = storedAuth();
-    const res = await fetch(url, {...opts, headers: ownerHeaders({...opts.headers}, cred)});
+  const send = (cred) => fetch(url, {...opts, headers: ownerHeaders({...opts.headers}, cred)});
+  let cred = storedAuth();
+  let res = await send(cred);
+  if (!(await isOwnerRefusal(res))) return res;
+  const now = storedAuth();
+  if (now && now !== cred) {
+    cred = now;
+    res = await send(cred);
     if (!(await isOwnerRefusal(res))) return res;
-    const now = storedAuth();
-    if (now && now !== cred) continue;
-    noteOwnerRefusal();
-    return res;
   }
+  noteOwnerRefusal(cred);
+  return res;
 }
-// A refusal for want of the credential shows the banner; a stored credential
-// the daemon refused is stale (the daemon made a new one) and is dropped.
-function noteOwnerRefusal() {
-  try { localStorage.removeItem(AUTH_KEY); } catch (e) {}
+// A refusal for want of the credential shows the banner. The stored
+// credential is dropped only if it is the one the daemon refused (the daemon
+// made a new one); one stored since has not been tried.
+function noteOwnerRefusal(refused) {
+  try { if (storedAuth() === refused) localStorage.removeItem(AUTH_KEY); } catch (e) {}
   $("authbar").classList.remove("hidden");
   // A table still waiting for its first answer will not get one.
   for (const td of document.querySelectorAll("td.loading")) { td.textContent = LOCKED; td.classList.remove("loading"); }
@@ -141,8 +146,9 @@ async function probeOwner() {
 }
 let sel = null;         // selected session_id
 let curTab = "tweaks";
-let logTimer = null, logDropped = 0;
-let shotTimer = null, shotBusy = false;
+let logTimer = null;
+let shotTimer = null;
+const shotBusy = new Set(); // session_ids with an auto screenshot outstanding
 let battTimer = null, battWin = "1h";
 let battFocus = null;
 const shots = {};       // session_id -> {url, w, h, at} last screenshot (shared by thumb + panel)
@@ -158,23 +164,38 @@ function toast(msg, isErr) {
 
 // ---- late answers ---------------------------------------------------------
 // An answer can arrive long after its question: the owner has picked another
-// app, slice or window, or a later request has already painted. Every answer
-// that paints a panel goes through whenCurrent. context() names what the
-// question is about; if it has changed by the time the answer (or the error)
-// is in, or a request made after this one has painted the same slot, the
-// answer is dropped. A slow poll still paints: only a later answer beats it.
+// app, slice or window, or a later request has already painted. context()
+// names what the question is about; if it has changed by the time the answer
+// (or the error) is in, or a request made after this one has painted the same
+// slot, whenCurrent drops the answer and returns false. A slow poll still
+// paints: only a later answer beats it.
+//
+// The rule: dropping is safe only for a read that changes nothing and whose
+// newer answer shows everything the older one would have, to the same single
+// consumer. Otherwise the answer must not go through whenCurrent as it is:
+//  - a read that consumes (log lines leave the app when read) is never
+//    dropped: one outstanding read per source, stored under that source
+//    whatever is on screen (readLog);
+//  - consumers that share a result (thumbnail and screen panel) share the
+//    cache, not a slot: each answers its own request from the newest entry
+//    (grabScreenshot);
+//  - a request with a side effect the newer one may not include (a battery
+//    sample) asks again if it was dropped (loadBattery);
+//  - a repaint or follow-up applies only to what was acted on, and never
+//    overwrites what the owner has typed since (loadTweaks).
 let asked = 0;
 const painted = new Map(); // slot -> number of the request now showing
 async function whenCurrent(slot, context, request, use, fail) {
   const n = ++asked, was = context();
   let value, err, failed = false;
   try { value = await request(); } catch (e) { err = e; failed = true; }
-  if (context() !== was || n < (painted.get(slot) || 0)) return;
+  if (context() !== was || n < (painted.get(slot) || 0)) return false;
   painted.set(slot, n);
   if (!failed) {
-    try { use(value); return; } catch (e) { err = e; }
+    try { use(value); return true; } catch (e) { err = e; }
   }
   fail(err);
+  return true;
 }
 const selectedApp = () => sel;
 const anyContext = () => "";
@@ -321,8 +342,14 @@ function showTab(tab, force) {
 for (const t of document.querySelectorAll(".tab")) t.onclick = () => showTab(t.dataset.tab);
 
 // ---- tweaks ---------------------------------------------------------------
-async function loadTweaks() {
-  const body = $("tw-body"); body.replaceChildren();
+// loadTweaks paints the selected app's tweaks. A repaint keeps what the owner
+// has typed since this load was asked for. A first load clears the table, so
+// anything in it by then was typed since; a reload after Reset all (over:
+// the unsent values at the click, which the reset discards) keeps the table
+// up and carries over only what differs from those.
+async function loadTweaks(over) {
+  const body = $("tw-body");
+  if (!over) body.replaceChildren();
   const none = (absent) => {
     $("tw-empty").textContent = "This build of " + appName() + " has no tweaks.";
     $("tw-empty").classList.toggle("hidden", !absent);
@@ -333,13 +360,17 @@ async function loadTweaks() {
   const id = sel;
   await whenCurrent("tweaks", selectedApp, () => callTool("app_tweak_list", {session_id: id}), (list) => {
     none(!list.length);
+    const typed = new Map();
+    for (const [name, value] of unsentTweaks()) if (!over || over.get(name) !== value) typed.set(name, value);
     body.replaceChildren();
     for (const tw of list) {
       const tr = document.createElement("tr");
       setHTML(tr, html`<td class="name">${tw.name}</td><td></td>
         <td class="def">${fmt(tw.default)}</td><td></td>`);
       const inp = document.createElement("input");
-      inp.className = "tw"; inp.value = fmt(tw.value);
+      inp.className = "tw"; inp.dataset.name = tw.name;
+      inp.value = typed.has(tw.name) ? typed.get(tw.name) : fmt(tw.value);
+      if (typed.has(tw.name)) inp.classList.add("dirty");
       inp.oninput = () => inp.classList.add("dirty");
       inp.onkeydown = (e) => { if (e.key === "Enter") setTweak(tw.name, inp); };
       tr.children[1].appendChild(inp);
@@ -350,43 +381,71 @@ async function loadTweaks() {
     }
   }, (e) => { if (e.unsupported) none(true); else toast(e.message, true); });
 }
+function unsentTweaks() {
+  return new Map([...$("tw-body").querySelectorAll("input.dirty")].map(i => [i.dataset.name, i.value]));
+}
 async function setTweak(name, inp) {
-  let value = inp.value.trim();
+  const sent = inp.value;
+  let value = sent.trim();
   try { value = JSON.parse(value); } catch { /* keep as string */ }
   try {
     await callTool("app_tweak_set", {session_id: sel, name, value});
-    inp.classList.remove("dirty"); inp.classList.add("ok");
+    if (inp.value === sent) inp.classList.remove("dirty");
+    inp.classList.add("ok");
     setTimeout(() => inp.classList.remove("ok"), 900);
     toast("set " + name);
   } catch (e) { toast(e.message, true); }
 }
-$("tw-refresh").onclick = loadTweaks;
+$("tw-refresh").onclick = () => loadTweaks();
 $("tw-reset-all").onclick = async () => {
-  try { await callTool("app_tweak_reset", {session_id: sel, all: true}); toast("reset all"); loadTweaks(); }
-  catch (e) { toast(e.message, true); }
+  const id = sel, over = unsentTweaks();
+  try {
+    await callTool("app_tweak_reset", {session_id: id, all: true});
+    toast("reset all");
+    // The owner may have moved to another app, whose table this is not about.
+    if (sel === id) loadTweaks(over);
+  } catch (e) { toast(e.message, true); }
 };
 
 // ---- logs -----------------------------------------------------------------
+// Reading a line takes it from the app, so what is read is kept, per app, and
+// the tab shows the kept lines. One read per app is outstanding at a time,
+// whatever the tab does meanwhile, so lines stay in order.
+const LOG_KEEP = 5000;
+const logs = new Map(); // session_id -> {lines, dropped, locked, busy}
+let logShown = null;    // session_id whose lines are in #log-body
+function logFor(id) {
+  if (!logs.has(id)) logs.set(id, {lines: [], dropped: 0, locked: false, busy: false});
+  return logs.get(id);
+}
+function showLogStat(l) {
+  $("log-stat").textContent = l.locked ? LOCKED : (l.dropped ? "(" + l.dropped + " dropped)" : "");
+}
+async function readLog(id) {
+  const l = logFor(id);
+  if (l.busy) return;
+  l.busy = true;
+  try {
+    const r = await callTool("app_log_get", {session_id: id});
+    const got = r.lines || [];
+    l.locked = false;
+    l.dropped += (r.dropped_lines || 0);
+    l.lines = l.lines.concat(got).slice(-LOG_KEEP);
+    if (id === logShown) for (const ln of got) appendLog(ln);
+  } catch (e) {
+    // The log is the app's to give once: reading it takes the lines, so
+    // it is the owner's. Anything else is transient.
+    if (e.ownerRefused) l.locked = true;
+  } finally { l.busy = false; }
+  if (id === logShown) showLogStat(l);
+}
 function startLogPoll() {
-  $("log-body").replaceChildren(); logDropped = 0;
-  $("log-stat").textContent = "";
-  // Reading a line takes it from the app, so one read at a time: two in
-  // flight could land out of order and lose the earlier lines.
-  let busy = false;
-  const tick = async () => {
-    if (busy) return;
-    busy = true;
-    await whenCurrent("log", selectedApp, () => callTool("app_log_get", {session_id: sel}), (r) => {
-      logDropped += (r.dropped_lines || 0);
-      for (const ln of (r.lines || [])) appendLog(ln);
-      $("log-stat").textContent = logDropped ? ("(" + logDropped + " dropped)") : "";
-    }, (e) => {
-      // The log is the app's to give once: reading it takes the lines, so
-      // it is the owner's. Anything else is transient.
-      if (e.ownerRefused) $("log-stat").textContent = LOCKED;
-    });
-    busy = false;
-  };
+  const id = sel;
+  logShown = id;
+  $("log-body").replaceChildren();
+  for (const ln of logFor(id).lines) appendLog(ln);
+  showLogStat(logFor(id));
+  const tick = () => readLog(id);
   tick();
   logTimer = setInterval(tick, 1500);
 }
@@ -403,6 +462,7 @@ function appendLog(ln) {
   setHTML(div, html`<span class="ts">${ts}</span> ${sub}${renderFmt(ln)}`);
   const box = $("log-body");
   box.appendChild(div);
+  while (box.childElementCount > LOG_KEEP) box.firstElementChild.remove();
   if ($("log-follow").checked) box.scrollTop = box.scrollHeight;
 }
 function renderFmt(ln) {
@@ -410,7 +470,10 @@ function renderFmt(ln) {
   if (ln.args && ln.args.length) s += "  " + ln.args.map(fmt).join(" ");
   return s;
 }
-$("log-clear").onclick = () => { $("log-body").replaceChildren(); };
+$("log-clear").onclick = () => {
+  if (logShown) logFor(logShown).lines = [];
+  $("log-body").replaceChildren();
+};
 
 // ---- state ----------------------------------------------------------------
 let stateApp = null, curSlice = null; // whose state the tab shows, and which slice
@@ -452,7 +515,10 @@ $("state-refresh").onclick = loadSlices;
 
 // ---- screenshots (thumbnail + right panel) --------------------------------
 // grabScreenshot fetches one frame for a session and caches it. isThumb=true
-// only updates the sidebar thumbnail; the selected app also fills the panel.
+// only updates the sidebar thumbnail; otherwise it also fills the panel. Both
+// share one cache of the newest frame per app: a panel request is answered by
+// its own frame or a newer one a thumbnail brought in meanwhile, and a
+// thumbnail never moves the panel (Auto may be off).
 function shouldThumb(id) {
   const c = shots[id];
   return !c || (Date.now() - c.at) > 8000; // refresh sidebar thumbs at most ~8s
@@ -465,23 +531,32 @@ async function grabScreenshot(id, isThumb) {
   // needs the image bytes, not the daemon-side saved-file path that
   // app_screenshot returns by default (T114). A frame is cached under its
   // own app; only the panel and its errors belong to the selected one.
-  await whenCurrent("shot:" + id, anyContext, () => callTool("app_screenshot", {session_id: id, inline: true}), (r) => {
+  const n = ++asked;
+  const newer = () => !!shots[id] && shots[id].n > n;
+  const panel = () => { if (!isThumb && id === sel) paintPanel(id); };
+  try {
+    const r = await callTool("app_screenshot", {session_id: id, inline: true});
     if (!r.image) return;
     const url = safeImg("data:" + r.image.mimeType + ";base64," + r.image.data);
     if (!url) return;
     let w = 0, h = 0;
     const m = /(\d+)x(\d+)/.exec(r.text || "");
     if (m) { w = +m[1]; h = +m[2]; }
-    shots[id] = {url, w, h, at: Date.now()};
-    // update the sidebar thumbnail in place (no full re-render / flicker)
-    for (const el of document.querySelectorAll(".app")) {
-      if (el.querySelector(".meta") && el.querySelector(".meta").textContent === id.slice(0,12)) {
-        const t = el.querySelector(".thumb");
-        if (t) { const img = document.createElement("img"); img.className = "thumb"; img.src = safeImg(url); t.replaceWith(img); }
+    if (!newer()) {
+      shots[id] = {url, w, h, at: Date.now(), n};
+      // update the sidebar thumbnail in place (no full re-render / flicker)
+      for (const el of document.querySelectorAll(".app")) {
+        if (el.querySelector(".meta") && el.querySelector(".meta").textContent === id.slice(0,12)) {
+          const t = el.querySelector(".thumb");
+          if (t) { const img = document.createElement("img"); img.className = "thumb"; img.src = safeImg(url); t.replaceWith(img); }
+        }
       }
     }
-    if (id === sel && !isThumb) paintPanel(id);
-  }, (e) => { if (!isThumb && id === sel) toast(e.message, true); });
+    panel();
+  } catch (e) {
+    if (newer()) panel();
+    else if (!isThumb && id === sel) toast(e.message, true);
+  }
 }
 function paintPanel(id) {
   const c = shots[id];
@@ -499,10 +574,10 @@ function startShotPoll() {
   if (curTab === "verify") return;
   paintPanel(sel);
   const tick = async () => {
-    if (!sel || shotBusy || !$("shot-auto").checked) return;
-    shotBusy = true;
-    await grabScreenshot(sel, false);
-    shotBusy = false;
+    const id = sel; // one outstanding per app: a hung one must not stall the next
+    if (!id || shotBusy.has(id) || !$("shot-auto").checked) return;
+    shotBusy.add(id);
+    try { await grabScreenshot(id, false); } finally { shotBusy.delete(id); }
   };
   tick();
   shotTimer = setInterval(tick, 2000);
@@ -591,20 +666,25 @@ function connectStream() {
   if (!("VideoDecoder" in window)) { $("stream-stat").textContent = "this browser lacks WebCodecs"; return; }
   const canvas = $("stream-canvas");
   const cctx = canvas.getContext("2d");
-  streamDec = new VideoDecoder({
+  const dec = new VideoDecoder({
     output: (frame) => {
       if (canvas.width !== frame.displayWidth) canvas.width = frame.displayWidth;
       if (canvas.height !== frame.displayHeight) canvas.height = frame.displayHeight;
       cctx.drawImage(frame, 0, 0);
       frame.close();
     },
-    error: (e) => { $("stream-stat").textContent = "decode error: " + e.message; },
+    error: (e) => { if (streamDec === dec) $("stream-stat").textContent = "decode error: " + e.message; },
   });
-  streamWS = new WebSocket(`ws://${location.host}/stream/player/${encodeURIComponent(server)}`);
+  streamDec = dec;
+  const ws = new WebSocket(`ws://${location.host}/stream/player/${encodeURIComponent(server)}`);
+  streamWS = ws;
+  // A stopped or replaced stream still reports its close; only the current
+  // one may say anything.
+  const say = (msg) => { if (streamWS === ws) $("stream-stat").textContent = msg; };
   streamWS.binaryType = "arraybuffer";
-  streamWS.onopen = () => { $("stream-stat").textContent = "watching " + server; canvas.focus(); };
-  streamWS.onclose = () => { $("stream-stat").textContent = "stream closed"; };
-  streamWS.onerror = () => { $("stream-stat").textContent = "stream error"; };
+  streamWS.onopen = () => { say("watching " + server); canvas.focus(); };
+  streamWS.onclose = () => say("stream closed");
+  streamWS.onerror = () => say("stream error");
   streamWS.onmessage = (ev) => onStreamMsg(new Uint8Array(ev.data), new DataView(ev.data));
   installStreamInput(canvas);
 }
@@ -857,7 +937,7 @@ async function loadBattery(sampleNow) {
   // Sampling the devices now is an owner verb; without the credential the
   // daemon refuses the whole call, so ask for the stored history alone.
   if (sampleNow && storedAuth()) args.sample = true;
-  await whenCurrent("battery", () => battWin, () => callTool("battery_history", args), (body) => {
+  const shown = await whenCurrent("battery", () => battWin, () => callTool("battery_history", args), (body) => {
     const samples = body.samples || [];
     const latest = body.latest || [];
     renderBattChart(samples, spec.ms, spec.bucket || 60);
@@ -869,6 +949,8 @@ async function loadBattery(sampleNow) {
     $("batt-stat").textContent = e.message;
     toast(e.message, true);
   });
+  // The read that overtook this one may have run before its sample was stored.
+  if (!shown && args.sample) await loadBattery(false);
 }
 function battLabel(s) { return s.alias || s.device_id || "?"; }
 function battColor(id) {
@@ -1591,7 +1673,12 @@ function renderVerifyReview(runID, step, d) {
     nowBtn.disabled = true;
     box.querySelector(".vnow-status").textContent = "Starting…";
     try { await callTool("verify_now", {run_id: runID, step_id: step.id}); }
-    catch (e) { box.querySelector(".vnow-status").textContent = "Could not start: " + e.message; nowBtn.disabled = false; }
+    catch (e) {
+      // The pane may have been redrawn for another entry meanwhile.
+      if (!box.isConnected) { toast("Verify now did not start: " + e.message, true); return; }
+      box.querySelector(".vnow-status").textContent = "Could not start: " + e.message;
+      nowBtn.disabled = false;
+    }
   };
   setTimeout(() => paintVerifyNow(verifyCard), 0);
   const findings = box.querySelector(".vreview-findings");
