@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"slices"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -130,13 +131,25 @@ func (j *Jevons) Raise(n Notice) error {
 	if n.Severity != "" {
 		args = append(args, "--severity", n.Severity)
 	}
-	if len(n.Run) > 0 && j.runnable() {
+	buttons := len(n.Run) > 0 && j.runnable()
+	plain := args
+	if buttons {
+		args = slices.Clone(args)
 		for _, c := range n.Run {
 			args = append(args, "--run", c)
 		}
 	}
 	out, err := j.run(j.binPath(), args...)
+	if err != nil && buttons && !j.unknown(out, err) {
+		// The card matters more than its button: the body says the command.
+		j.warn("jevons notify refused the command; raising without it", "key", n.Key, "error", refusalText(out, err))
+		out, err = j.run(j.binPath(), plain...)
+	}
 	if err == nil {
+		// A raise that left a command out says so and still succeeds.
+		if said := strings.TrimSpace(string(out)); strings.Contains(said, "WARNING") {
+			j.warn("jevons notify raised with a warning", "key", n.Key, "warning", said)
+		}
 		return nil
 	}
 	if j.unknown(out, err) {
