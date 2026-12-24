@@ -82,6 +82,26 @@ function noteOwnerRefusal() {
   try { localStorage.removeItem(AUTH_KEY); } catch (e) {}
   $("authbar").classList.remove("hidden");
 }
+// What an owner control says in place while the tab is locked; the bar at
+// the top carries the one thing to do.
+const LOCKED = "Locked. See the bar at the top.";
+$("auth-copy").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($("auth-cmd").textContent);
+    $("auth-copy").textContent = "Copied";
+  } catch (e) {
+    getSelection().selectAllChildren($("auth-cmd"));
+    $("auth-copy").textContent = "Press \u2318C";
+  }
+};
+// Another tab of this dashboard was unlocked: this one can use what it
+// stored, so it unlocks too without a reload.
+window.addEventListener("storage", (ev) => {
+  if (ev.key !== AUTH_KEY || !storedAuth()) return;
+  $("authbar").classList.add("hidden");
+  restartVerifyWS();
+  showTab(curTab, true);
+});
 // One authenticated read of an owner route: "refused" (the daemon said 403
 // owner_credential_required), "up" (it answered anything else) or "down"
 // (no answer at all: the daemon is restarting or the network is out).
@@ -120,7 +140,7 @@ async function callTool(tool, args) {
   if (!res.ok) {
     if (await isOwnerRefusal(res)) {
       noteOwnerRefusal();
-      const err = new Error(tool + ": " + ((await res.json()).message || "owner_credential_required"));
+      const err = new Error(LOCKED);
       err.ownerRefused = true;
       throw err;
     }
@@ -129,12 +149,36 @@ async function callTool(tool, args) {
   const body = await res.json();
   const blocks = body.content || [];
   if (body.isError) {
-    throw new Error(tool + ": " + ((blocks[0] || {}).text || "error"));
+    const text = (blocks[0] || {}).text || "error";
+    // An app that lacks a method is a fact about that build, not a fault.
+    if (/rpc error -32001: app does not support /.test(text)) {
+      const err = new Error("This build of " + appName(args && args.session_id) + " can't do that.");
+      err.unsupported = true;
+      throw err;
+    }
+    throw new Error(tool + ": " + text);
   }
   const img = blocks.find(b => b.type === "image");
   if (img) return {image: img, text: (blocks.find(b => b.type === "text") || {}).text};
   const txt = (blocks.find(b => b.type === "text") || {}).text || "";
   try { return JSON.parse(txt); } catch { return txt; }
+}
+
+// ---- what each app can do --------------------------------------------------
+// An app names the methods it serves when it connects. A panel that needs a
+// method the app lacks says so in one line and does not call it.
+const appInfo = new Map(); // session_id -> session from app_channel_list
+function appName(id) { const s = appInfo.get(id || sel); return (s && s.app_name) || "this app"; }
+function lacks(method, id) {
+  const s = appInfo.get(id || sel);
+  return !!s && !(s.methods || []).includes(method);
+}
+function markUnsupportedTabs() {
+  const na = {tweaks: "tweak_list", state: "state_query"};
+  for (const t of document.querySelectorAll(".tab")) {
+    const m = na[t.dataset.tab];
+    if (m) t.classList.toggle("na", !!sel && lacks(m));
+  }
 }
 
 // ---- app list -------------------------------------------------------------
@@ -145,6 +189,9 @@ async function refreshApps() {
     for (const l of (r.listeners || [])) for (const s of (l.sessions || [])) sessions.push(s);
     $("conn").textContent = sessions.length + " app" + (sessions.length === 1 ? "" : "s");
   } catch (e) { $("conn").textContent = "offline"; }
+  appInfo.clear();
+  for (const s of sessions) appInfo.set(s.session_id, s);
+  markUnsupportedTabs();
   const box = $("apps");
   if (!sessions.length) { setHTML(box, html`<div class="empty">No apps connected.<br>Launch a ge app with SPYDER_APP_CHANNEL set.</div>`); return; }
   box.replaceChildren();
@@ -168,6 +215,7 @@ async function refreshApps() {
 
 function selectApp(id) {
   sel = id;
+  markUnsupportedTabs();
   refreshApps();
   $("none").classList.add("hidden");
   showTab(curTab, true);
@@ -223,10 +271,24 @@ for (const t of document.querySelectorAll(".tab")) t.onclick = () => showTab(t.d
 // ---- tweaks ---------------------------------------------------------------
 async function loadTweaks() {
   const body = $("tw-body"); body.replaceChildren();
+  const none = (absent) => {
+    $("tw-empty").textContent = "This build of " + appName() + " has no tweaks.";
+    $("tw-empty").classList.toggle("hidden", !absent);
+    for (const id of ["tw-table", "tw-refresh", "tw-reset-all"]) $(id).classList.toggle("hidden", absent);
+  };
+  if (lacks("tweak_list")) { none(true); return; }
+  none(false);
+  const id = sel;
   let list;
-  try { list = await callTool("app_tweak_list", {session_id: sel}); }
-  catch (e) { toast(e.message, true); return; }
-  $("tw-empty").classList.toggle("hidden", list.length > 0);
+  try { list = await callTool("app_tweak_list", {session_id: id}); }
+  catch (e) {
+    if (id !== sel) return;
+    if (e.unsupported) none(true); else toast(e.message, true);
+    return;
+  }
+  if (id !== sel) return;
+  none(!list.length);
+  body.replaceChildren();
   for (const tw of list) {
     const tr = document.createElement("tr");
     setHTML(tr, html`<td class="name">${tw.name}</td><td></td>
@@ -271,7 +333,7 @@ function startLogPoll() {
       // The log is the app's to give once: reading it takes the lines, so
       // it is the owner's. Anything else is transient.
       if (e.ownerRefused) {
-        $("log-stat").textContent = "the log needs the owner credential: open the dashboard with `spyder dashboard`";
+        $("log-stat").textContent = LOCKED;
       }
     }
   };
@@ -304,9 +366,14 @@ $("log-clear").onclick = () => { $("log-body").replaceChildren(); };
 async function loadSlices() {
   const box = $("state-slices"); box.replaceChildren();
   let slices = [];
-  try { const r = await callTool("app_state_slices", {session_id: sel}); slices = r.slices || []; }
-  catch (e) { toast(e.message, true); }
-  if (!slices.length) { setHTML(box, html`<span class="muted">App advertises no state slices.</span>`); $("state-body").textContent = ""; return; }
+  if (!lacks("state_query")) {
+    try { const r = await callTool("app_state_slices", {session_id: sel}); slices = r.slices || []; }
+    catch (e) { if (!e.unsupported) { toast(e.message, true); setHTML(box, html``); $("state-body").textContent = e.message; return; } }
+  }
+  $("state-refresh").classList.toggle("hidden", !slices.length);
+  $("state-body").classList.toggle("hidden", !slices.length);
+  if (!slices.length) { setHTML(box, html`<span class="muted">This build of ${appName()} has no state to show.</span>`); return; }
+  box.replaceChildren();
   for (const sl of slices) {
     const name = typeof sl === "string" ? sl : sl.name;
     const el = document.createElement("div");
@@ -332,7 +399,7 @@ function shouldThumb(id) {
 async function grabScreenshot(id, isThumb) {
   // Verify's owner gates use workflow-captured physical screenshots. An app
   // screenshot here can disturb the game while the owner is inspecting it.
-  if (curTab === "verify") return;
+  if (curTab === "verify" || lacks("screenshot_app", id)) return;
   try {
     // inline: the dashboard renders the frame as a data: URL, so it
     // needs the image bytes, not the daemon-side saved-file path that
@@ -357,6 +424,7 @@ async function grabScreenshot(id, isThumb) {
 }
 function paintPanel(id) {
   const c = shots[id];
+  if (lacks("screenshot_app", id)) { setHTML($("shot-wrap"), html`<div class="muted">This build of ${appName(id)} can't send screenshots.</div>`); return; }
   if (!c) { setHTML($("shot-wrap"), html`<div class="muted">No image.</div>`); return; }
   setHTML($("shot-wrap"), html`<img src="${safeImg(c.url)}">`);
   const dims = c.w ? `${c.w}×${c.h}` : "";
@@ -425,7 +493,7 @@ async function loadBandwidth() {
     const resp = await fetch("/stream/stats", {headers: ownerHeaders({})});
     if (await isOwnerRefusal(resp)) {
       noteOwnerRefusal();
-      setHTML(body, html`<tr><td colspan="12" class="muted">Needs the owner credential: open the dashboard with <code>spyder dashboard</code>.</td></tr>`);
+      setHTML(body, html`<tr><td colspan="12" class="muted">${LOCKED}</td></tr>`);
       return;
     }
     r = await resp.json();
@@ -1247,7 +1315,7 @@ function startVerifyWS() {
       if (await probeOwner() === "refused") {
         if (verifyWS !== ws) return;
         noteOwnerRefusal();
-        $("verify-stat").textContent = "refused: open the dashboard with `spyder dashboard`";
+        $("verify-stat").textContent = LOCKED;
         return;
       }
       if (verifyWS !== ws) return;

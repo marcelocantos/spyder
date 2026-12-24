@@ -214,7 +214,8 @@ spyder verify workflows/smoke.yaml --answer look=pass
 ## Dashboard
 
 The daemon serves a browser cockpit at
-`http://127.0.0.1:3030/dashboard`:
+`http://127.0.0.1:3030/dashboard`
+(open it with `spyder dashboard`, which unlocks its owner actions):
 
 - `#battery` — fleet charge over time (sampled every minute into
   `~/.spyder/telemetry.db`)

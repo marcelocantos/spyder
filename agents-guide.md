@@ -149,8 +149,8 @@ returns `owner_credential_required: …` and says how to get through.
   daemon; the page keeps it for later visits and strips it from the
   address bar (the launch file is deleted after 20 seconds). Opened any
   other way, the dashboard's reads work and its owner actions (tweaks,
-  the app log, Verify, stream bandwidth, Wi-Fi, idle halt) show a banner
-  naming the command. The page runs one script file with no inline script
+  the app log, Verify, stream bandwidth, Wi-Fi, idle halt) are locked: a
+  bar at the top gives the command to run, with a Copy button. The page runs one script file with no inline script
   and a Content-Security-Policy that refuses anything else; it shows app
   text as text.
 - **Name the daemon as `127.0.0.1`**, never `localhost`: a client that

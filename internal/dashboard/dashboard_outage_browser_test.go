@@ -213,7 +213,7 @@ func TestDashboard_OutageKeepsCredential(t *testing.T) {
 	start(newCred)
 	waitFor("the stale credential to be refused and dropped", 20*time.Second, func() bool { return stored() == "null" })
 	waitFor("the credential banner", 5*time.Second, func() bool { return !bannerHidden() })
-	if s := stat(); len(s) < 7 || s[:7] != "refused" {
+	if s := stat(); s != "Locked. See the bar at the top." {
 		t.Errorf("verify-stat after a refusal = %q, want a refusal", s)
 	}
 	settled := feedAttempts.Load()

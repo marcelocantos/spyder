@@ -85,7 +85,7 @@ func TestDashboard_OwnerCredentialFromFragment(t *testing.T) {
 		t.Fatalf("idle tab without the credential: %v", err)
 	}
 	stat, _ := chromedp.Run(ctx, chromedp.Evaluate[string](`document.querySelector('#idle-stat').innerText`))
-	if !strings.Contains(stat, "owner_credential_required") {
+	if stat != "Locked. See the bar at the top." {
 		t.Errorf("idle tab without the credential says %q", stat)
 	}
 
