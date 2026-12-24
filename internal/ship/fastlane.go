@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -281,7 +282,9 @@ func executeFastlanePlan(plan *FastlanePlan, opts FastlaneOpts) (int, error) {
 	cmd := exec.Command(plan.Argv[0], plan.Argv[1:]...)
 	cmd.Dir = cwd
 	cmd.Env = plan.ChildEnv
-	var buf bytes.Buffer
+	// os/exec copies the child's stdout and stderr on two goroutines, so the
+	// shared capture takes one lock.
+	var buf lockedBuffer
 	// The terminal copy is scrubbed as it goes: in an agent session it lands
 	// in the transcript. The capture is scrubbed when it is saved.
 	stdout, stderr := newScrubWriter(os.Stdout, plan.Secrets), newScrubWriter(os.Stderr, plan.Secrets)
@@ -359,4 +362,22 @@ func flattenEnv(m map[string]string) []string {
 func (p *FastlanePlan) RedactedSummary() string {
 	return fmt.Sprintf("studio=%s class=%s argv=%q env_keys=%v",
 		p.Studio, p.Class, strings.Join(p.Argv, " "), p.EnvKeys)
+}
+
+// lockedBuffer is a bytes.Buffer that several goroutines may write.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
