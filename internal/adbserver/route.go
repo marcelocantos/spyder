@@ -186,7 +186,7 @@ func (r Route) Reverse(ctx context.Context, args []string) ([]byte, error) {
 	if !r.Wireless || addr == "" {
 		return nil, ErrIdentity
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*commandTimeout)
+	ctx, cancel := context.WithTimeout(ctx, 2*commandTimeout())
 	defer cancel()
 	conn, err := new(net.Dialer).DialContext(ctx, "tcp", addr)
 	if err != nil {

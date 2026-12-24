@@ -24,8 +24,24 @@ const (
 	connectService    = "_adb-tls-connect._tcp"
 	discoveryWindow   = 2 * time.Second
 	discoveryInterval = 5 * time.Second
-	commandTimeout    = 3 * time.Second
 )
+
+// commandTimeout bounds each adb command of the wireless identity and route
+// checks. It is a variable only so a test whose adb is a shell script on a
+// loaded machine can give it room (SetCommandTimeoutForTest).
+var commandTimeoutNS atomic.Int64
+
+func init() { commandTimeoutNS.Store(int64(3 * time.Second)) }
+
+func commandTimeout() time.Duration { return time.Duration(commandTimeoutNS.Load()) }
+
+// SetCommandTimeoutForTest sets the bound on each wireless adb command and
+// returns the call that restores it. For tests only: a stub adb that is a
+// shell script can take longer than the real one when the machine is busy.
+func SetCommandTimeoutForTest(d time.Duration) (restore func()) {
+	old := commandTimeoutNS.Swap(int64(d))
+	return func() { commandTimeoutNS.Store(old) }
+}
 
 const neverEnrolled = "it is on Wi-Fi but was never enrolled on this Mac; connect it by USB once to enroll it"
 
@@ -79,7 +95,7 @@ func (t Transport) Selector() []string {
 }
 
 func run(ctx context.Context, adb string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
+	ctx, cancel := context.WithTimeout(ctx, commandTimeout())
 	defer cancel()
 	cmd := exec.CommandContext(ctx, adb, args...)
 	cmd.WaitDelay = time.Second
@@ -132,7 +148,7 @@ func (t Transport) serial(ctx context.Context, adb string, inv *inventory.Store)
 			return id.(string)
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
+	ctx, cancel := context.WithTimeout(ctx, commandTimeout())
 	defer cancel()
 	id, err := run(ctx, adb, "-t", t.Number, "shell", "getprop", "ro.serialno")
 	if err != nil || !known(inv, id) {

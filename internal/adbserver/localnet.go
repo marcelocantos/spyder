@@ -557,7 +557,7 @@ func ServerCharge() (pid int, chargedTo string, known bool) {
 // track: host forward mappings and adb clients other than Spyder's own.
 func HostBusy(ctx context.Context) string {
 	var busy []string
-	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
+	ctx, cancel := context.WithTimeout(ctx, commandTimeout())
 	defer cancel()
 	// A probe that cannot answer counts as busy: unknown never
 	// authorises the restart.

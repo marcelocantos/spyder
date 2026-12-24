@@ -33,6 +33,10 @@ func newWirelessLab(t *testing.T) *wirelessLab {
 	t.Setenv("SPYDER_DATA_DIR", dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	l := &wirelessLab{t: t, dir: dir}
+	// The phone is a shell script, and every command is a few forks. A
+	// parallel run of the whole suite can starve it of more than the 3 s a
+	// real adb gets; that is the lab's load, not the code's behaviour.
+	t.Cleanup(adbserver.SetCommandTimeoutForTest(20 * time.Second))
 	l.write("lsof", "#!/bin/sh\necho 42\n", 0700)
 	l.write("inventory.json", `[{"alias":"Fold","platform":"android","android_serial":"PHONE"},{"alias":"Other","platform":"android","android_serial":"OTHER"}]`, 0o600)
 	for _, d := range []string{"PHONE", "OTHER"} {

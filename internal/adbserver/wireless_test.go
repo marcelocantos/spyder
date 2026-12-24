@@ -23,6 +23,9 @@ func wirelessFixture(t *testing.T) func(string, string) {
 	dir := t.TempDir()
 	t.Setenv("SPYDER_DATA_DIR", dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// The adb here is a shell script; a parallel run of the suite can starve
+	// it of more than the 3 s a real adb gets.
+	t.Cleanup(SetCommandTimeoutForTest(20 * time.Second))
 	// Never look at the host's real adb server from a unit test.
 	oldPID, oldCharge := serverPIDOf, chargeOf
 	serverPIDOf = func(string) int { return 4242 }

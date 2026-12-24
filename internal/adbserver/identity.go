@@ -86,7 +86,7 @@ func EnrollUSB(ctx context.Context, adb string, inv *inventory.Store, t Transpor
 		return "", err
 	}
 	// No secret in argv or log output. Do not follow a pre-existing file.
-	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
+	ctx, cancel := context.WithTimeout(ctx, commandTimeout())
 	defer cancel()
 	path := marker(key)
 	cmd := exec.CommandContext(ctx, adb, "-s", id, "shell", "umask 077; set -C; test -f "+path+" || cat > "+path)
