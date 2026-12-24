@@ -1138,7 +1138,7 @@ func (m *Manager) assess(ctx context.Context, o Order, d DeviceRef, build Build)
 				if err := commit(); err != nil {
 					return "", err
 				}
-				return "", &Skip{State: StateUpToDate, Reason: "the installed APK matches this build by SHA-256", Confirmed: true, Observed: &inst}
+				return "", &Skip{State: StateUpToDate, Reason: "already on version " + build.VersionCode + ": the installed APK matches this build by SHA-256", Confirmed: true, Observed: &inst}
 			}
 			if !install {
 				return "", &Skip{State: StateBlocked, Reason: sameVersionBlock(build, inst, unproven, why), Observed: &inst}
@@ -1170,7 +1170,7 @@ func (m *Manager) assess(ctx context.Context, o Order, d DeviceRef, build Build)
 	// permits.
 	if m.args.Sounding != nil {
 		if sound := m.args.Sounding(ctx, d, o.BundleID); sound != "" {
-			return "", Deferred("waiting until the owner stops talking or listening (" + sound + "); " + why)
+			return "", Deferred("waiting until the app is clear to replace (" + sound + "); " + why)
 		}
 	}
 	return why, nil
