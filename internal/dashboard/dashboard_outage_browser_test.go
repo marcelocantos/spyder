@@ -168,7 +168,9 @@ func TestDashboard_OutageKeepsCredential(t *testing.T) {
 	}
 	stat := func() string { return eval(`document.querySelector('#verify-stat').textContent`) }
 	stored := func() string { return eval(`String(localStorage.getItem('spyder-local-auth'))`) }
-	bannerHidden := func() bool { return eval(`String(document.querySelector('#authbar').classList.contains('hidden'))`) == "true" }
+	bannerHidden := func() bool {
+		return eval(`String(document.querySelector('#authbar').classList.contains('hidden'))`) == "true"
+	}
 
 	if err := chromedp.Do(ctx, chromedp.Navigate(base+dashboard.Path+"#verify&auth="+oldCred)); err != nil {
 		t.Fatalf("open the dashboard: %v", err)
