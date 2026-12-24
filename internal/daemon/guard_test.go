@@ -45,6 +45,14 @@ func guardedPost(t *testing.T, base, path, host string, hdr map[string]string, b
 func TestBuildRefusesRebindingAndCrossOrigin(t *testing.T) {
 	base, teardown := mcpTestServer(t)
 	defer teardown()
+	// pairings is an owner verb: the clients the guard lets through show the
+	// credential, as the CLI and the dashboard do, since a refusal for want of
+	// it is a 403 like the guard's own.
+	cred, err := localauth.Read(localauth.Path())
+	if err != nil {
+		t.Fatalf("Build did not leave a credential: %v", err)
+	}
+	owner := map[string]string{localauth.Header: cred}
 	initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`
 	for _, path := range []string{"/api/v1/pairings", "/mcp"} {
 		body := "{}"
@@ -57,11 +65,11 @@ func TestBuildRefusesRebindingAndCrossOrigin(t *testing.T) {
 		if code, msg := guardedPost(t, base, path, "", map[string]string{"Origin": "https://attacker.example"}, body); code != http.StatusForbidden {
 			t.Errorf("%s from a foreign Origin: %d %s", path, code, msg)
 		}
-		if code, msg := guardedPost(t, base, path, "", nil, body); code != http.StatusOK {
+		if code, msg := guardedPost(t, base, path, "", owner, body); code != http.StatusOK {
 			t.Errorf("%s from a local client: %d %s", path, code, msg)
 		}
 		host := strings.TrimPrefix(base, "http://")
-		if code, msg := guardedPost(t, base, path, "", map[string]string{"Origin": base}, body); code != http.StatusOK {
+		if code, msg := guardedPost(t, base, path, "", map[string]string{"Origin": base, localauth.Header: cred}, body); code != http.StatusOK {
 			t.Errorf("%s from the daemon's own origin (%s): %d %s", path, host, code, msg)
 		}
 	}
