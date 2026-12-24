@@ -80,11 +80,13 @@ func (w *reachWatch) observe(inv *inventory.Store, advertised, usable map[string
 			if body == "" {
 				body = "it is on Wi-Fi but has no usable attachment"
 			}
+			resume := "spyder wifi_resume --device " + notice.ShellQuote(name)
 			_ = w.sink.Raise(notice.Notice{
 				Key:   unreachableKey(id),
 				Title: "Spyder cannot reach " + name + " over Wi-Fi",
 				Body: "Since " + s.since.Format("15:04") + ": " + body + ". Installs for it wait; spyder keeps retrying. " +
-					"To retry now run `spyder wifi_resume --device " + name + "`; if that fails, turn Wireless debugging off and on.",
+					"To retry now run `" + resume + "`; if that fails, turn Wireless debugging off and on.",
+				Run:      []string{resume},
 				Severity: notice.SeverityWarning,
 			})
 			s.raised, s.known = true, true

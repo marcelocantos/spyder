@@ -4,7 +4,7 @@
 // Package notice delivers one keyed operator notice. The preferred
 // sink is the standalone jevons binary:
 //
-//	jevons notify raise --source spyder --key KEY --title TITLE [--body BODY] [--action HTTPS_URL] [--severity info|warning|critical]
+//	jevons notify raise --source spyder --key KEY --title TITLE [--body BODY] [--action HTTPS_URL] [--severity info|warning|critical] [--run COMMAND]...
 //	jevons notify clear --source spyder --key KEY
 //
 // Raise upserts the row and clear is idempotent. A missing executable
@@ -41,12 +41,21 @@ const (
 // (device:<id>/approval or device:<id>/ready). Title names the device.
 // Body is the one instruction. Action is an HTTPS link, never a shell
 // command; a non-HTTPS action is omitted rather than refused by the CLI.
+// Run holds commands the owner is asked to run: a jevons with --run puts a
+// button under the notice. Body must still say them, for the banner and an
+// older jevons. Quote any name in them with ShellQuote.
 type Notice struct {
 	Key      string
 	Title    string
 	Body     string
 	Action   string
 	Severity string
+	Run      []string
+}
+
+// ShellQuote makes s one literal word to a shell.
+func ShellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // Sink raises and clears keyed notices.
@@ -121,6 +130,11 @@ func (j *Jevons) Raise(n Notice) error {
 	if n.Severity != "" {
 		args = append(args, "--severity", n.Severity)
 	}
+	if len(n.Run) > 0 && j.runnable() {
+		for _, c := range n.Run {
+			args = append(args, "--run", c)
+		}
+	}
 	out, err := j.run(j.binPath(), args...)
 	if err == nil {
 		return nil
@@ -178,6 +192,13 @@ func (j *Jevons) probe() (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// runnable says the installed jevons takes --run. Asked each time, so a
+// newer one installed under a running spyder is used.
+func (j *Jevons) runnable() bool {
+	out, _ := j.run(j.binPath(), "notify", "raise", "-h")
+	return strings.Contains(string(out), "-run value")
 }
 
 func (j *Jevons) unknown(out []byte, err error) bool {
