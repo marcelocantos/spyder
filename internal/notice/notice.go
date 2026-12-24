@@ -21,8 +21,8 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
-	"slices"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -140,7 +140,7 @@ func (j *Jevons) Raise(n Notice) error {
 		}
 	}
 	out, err := j.run(j.binPath(), args...)
-	if err != nil && buttons && !j.unknown(out, err) {
+	if err != nil && buttons && refusedCommand(out) {
 		// The card matters more than its button: the body says the command.
 		j.warn("jevons notify refused the command; raising without it", "key", n.Key, "error", refusalText(out, err))
 		out, err = j.run(j.binPath(), plain...)
@@ -212,6 +212,15 @@ func (j *Jevons) probe() (string, bool) {
 func (j *Jevons) runnable() bool {
 	out, _ := j.run(j.binPath(), "notify", "raise", "-h")
 	return strings.Contains(string(out), "-run value")
+}
+
+// refusedCommand says jevons stated that it will not take the command: the
+// service's words, or those of a jevons put back to one without --run since
+// runnable asked. After a timeout or any other failure the raise may have
+// landed, and a second one without the command would take its button away.
+func refusedCommand(out []byte) bool {
+	text := string(out)
+	return strings.Contains(text, "refused the command") || strings.Contains(text, "flag provided but not defined: -run")
 }
 
 func (j *Jevons) unknown(out []byte, err error) bool {

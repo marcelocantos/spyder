@@ -42,9 +42,16 @@ func TestRunIsPassedOnlyToAJevonsThatTakesIt(t *testing.T) {
 // raise that succeeded is logged. Nothing here runs the command.
 func TestARefusedCommandStillRaisesTheNotice(t *testing.T) {
 	for name, c := range map[string]struct {
+		said            string
 		refuseAll       bool
 		raises, banners int
-	}{"refuses --run": {false, 2, 0}, "refuses all": {true, 2, 1}} {
+	}{
+		"refuses the command":   {"refused the command: no", false, 2, 0},
+		"older, without --run":  {"flag provided but not defined: -run\nUsage of notify raise:", false, 2, 0},
+		"refuses all":           {"refused the command: no", true, 2, 1},
+		"timed out":             {"", true, 1, 1},
+		"service not listening": {"dial unix notices.sock: connect: connection refused", true, 1, 1},
+	} {
 		var raises, banners int
 		var warned []string
 		j := &Jevons{
@@ -56,7 +63,7 @@ func TestARefusedCommandStillRaisesTheNotice(t *testing.T) {
 				case slices.Contains(args, "--key"):
 					raises++
 					if c.refuseAll || slices.Contains(args, "--run") {
-						return []byte("refused"), errors.New("exit status 1")
+						return []byte(c.said), errors.New("exit status 1")
 					}
 				}
 				return []byte("usage: raise"), nil
