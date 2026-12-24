@@ -1,13 +1,13 @@
 {
   "schema_version": 2,
-  "generated_at": "2026-12-24T14:54:30Z",
-  "head_sha": "c2f705496abd5c76276d43832c0ce053920025d5",
+  "generated_at": "2026-12-24T15:51:21Z",
+  "head_sha": "6abb618b4cd08bb67399aaf1ed5501c6880a697b",
   "host": "colossus",
   "suites": [
     {
       "name": "go-unit",
       "cmd": "env -u SPYDER_LIVE_UDID -u SPYDER_LIVE_UDIDS -u SPYDER_LIVE_BUNDLE_ID -u SPYDER_LIVE_WEDGE -u SPYDER_LIVE_ANDROID_SERIAL -u SPYDER_LIVE_WIFI_SERIAL -u SPYDER_LIVE_WIFI_APK -u SPYDER_LIVE_WIFI_RECONNECT -u SPYDER_LIVE_APPRAISE_DEVICE -u SPYDER_LIVE_FOLD_SERIAL -u SPYDER_LIVE_DUO_UDID -u SPYDER_LIVE_AVD_IMAGE -u SPYDER_LIVE_IDLE_AVD -u SPYDER_LIVE_IDLE_SIM_TYPE -u SPYDER_LIVE_IDLE_SIM_RUNTIME go test -json -timeout 2m -timeout 10m ./... github.com/danielpaulus/go-ios/ios/installationproxy",
-      "duration_s": 129,
+      "duration_s": 132,
       "status": "pass"
     },
     {
@@ -19,19 +19,19 @@
     {
       "name": "pigeon-relay",
       "cmd": "make -s pigeon-relay-test",
-      "duration_s": 3,
+      "duration_s": 6,
       "status": "pass"
     },
     {
       "name": "govulncheck",
       "cmd": "GOWORK=off govulncheck ./...",
-      "duration_s": 2,
+      "duration_s": 4,
       "status": "pass"
     },
     {
       "name": "player-wire",
       "cmd": "make check-wire && ./scripts/check-wire-ge-test.sh",
-      "duration_s": 25,
+      "duration_s": 20,
       "status": "pass"
     },
     {
