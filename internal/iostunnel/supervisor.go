@@ -42,6 +42,8 @@ import (
 	"time"
 
 	"github.com/danielpaulus/go-ios/ios/tunnel"
+
+	"github.com/marcelocantos/spyder/internal/boundedexec"
 	"github.com/marcelocantos/spyder/internal/paths"
 )
 
@@ -106,8 +108,9 @@ var (
 // lsofListener returns the one process listening on 127.0.0.1:port, or
 // an error when there is none or more than one.
 func lsofListener(port int) (int, error) {
-	out, err := exec.Command("lsof", "-nP", "-t", fmt.Sprintf("-iTCP@127.0.0.1:%d", port), "-sTCP:LISTEN").Output()
-	if err != nil && len(out) == 0 {
+	out, err := boundedexec.Output(context.Background(), 10*time.Second, "lsof", "-nP", "-t", fmt.Sprintf("-iTCP@127.0.0.1:%d", port), "-sTCP:LISTEN")
+	// A listing cut short by the bound must not pass for a sole listener.
+	if err != nil && (len(out) == 0 || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, exec.ErrWaitDelay)) {
 		return 0, fmt.Errorf("no listener on port %d found: %w", port, err)
 	}
 	pids := map[string]bool{}

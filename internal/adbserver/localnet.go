@@ -44,6 +44,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/marcelocantos/spyder/internal/boundedexec"
 	"github.com/marcelocantos/spyder/internal/paths"
 )
 
@@ -334,9 +335,7 @@ func serverPID(addr string) int {
 	if err != nil {
 		return 0
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), lsofTimeout)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "lsof", "-nP", "-t", "-iTCP:"+port, "-sTCP:LISTEN").Output()
+	out, err := boundedexec.Output(context.Background(), lsofTimeout, "lsof", "-nP", "-t", "-iTCP:"+port, "-sTCP:LISTEN")
 	if err != nil {
 		return 0
 	}

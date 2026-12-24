@@ -6,6 +6,7 @@ package runs
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -24,6 +25,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/marcelocantos/spyder/internal/boundedexec"
 )
 
 // Archive format (🎯T137) — byte-compatible with the 22 Oct 2026
@@ -257,6 +260,9 @@ func sameSnap(a, b map[string]fileSnap) bool {
 	return true
 }
 
+// lsofTreeTimeout bounds lsof walking a run directory.
+const lsofTreeTimeout = 2 * time.Minute
+
 func (a *Archiver) inUse(dir string) bool {
 	if a.lsof == "" {
 		return false
@@ -265,7 +271,10 @@ func (a *Archiver) inUse(dir string) bool {
 	if real, err := filepath.EvalSymlinks(dir); err == nil {
 		dir = real
 	}
-	out, _ := exec.Command(a.lsof, "+D", dir).Output()
+	out, err := boundedexec.Output(context.Background(), lsofTreeTimeout, a.lsof, "+D", dir)
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, exec.ErrWaitDelay) {
+		return true // unknown: leave the run for a later pass
+	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	return len(lines) > 1
 }

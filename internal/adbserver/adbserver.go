@@ -145,6 +145,9 @@ func (s *Supervisor) Run(ctx context.Context) {
 		if err == nil {
 			backoff = retryMin
 			first = false
+			if !s.external {
+				go warnKeepalive(ctx, s.addr)
+			}
 			// Blocks until the server goes away or ctx ends.
 			drain(conn, s.addr == DefaultAddr || s.external, s.onFrame)
 			_ = conn.Close()

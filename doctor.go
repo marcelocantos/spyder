@@ -170,6 +170,8 @@ type doctorReport struct {
 	// ADBChargeUnknown: this macOS does not expose the responsibility
 	// call, so Spyder cannot attribute or auto-recover the adb server.
 	ADBChargeUnknown bool `json:"adb_charge_unknown,omitempty"`
+	// ADBKeepalive: a server probing faster than Spyder's default (🎯T357).
+	ADBKeepalive string `json:"adb_keepalive,omitempty"`
 	// SudoGrants: whether a grant from an older spyder (for the
 	// user-replaceable spyder-killusbmuxd helper) is still live, and
 	// whether the current grant is in place.
@@ -209,6 +211,7 @@ func probeDevices() doctorReport {
 	r.ADBChargeUnknown = !known
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	r.ADBKeepalive = adbserver.KeepaliveFault(ctx, r.ADBServerPID)
 	r.IosBinary = resolveBundledIOSBinary()
 	if r.IosBinary == "" {
 		r.IosBinaryError = "bundled `ios` binary not found (expected next to spyder under bin/ or libexec/spyder/)"
@@ -357,6 +360,9 @@ func printDoctorReport(r doctorReport) {
 	}
 	if r.ADBServerPID != 0 {
 		fmt.Printf("adb server:              pid %d, Local Network charged to %s\n", r.ADBServerPID, orNone(r.ADBChargedTo))
+	}
+	if r.ADBKeepalive != "" {
+		fmt.Printf("⚠ adb server: %s.\n   → when nothing is using a device, run `adb kill-server`; Spyder starts the replacement\n", r.ADBKeepalive)
 	}
 	if r.ADBChargeUnknown {
 		fmt.Println("⚠ adb Wi-Fi: this macOS does not say which process the adb server is charged to; Spyder will not restart it to regain Local Network access")
