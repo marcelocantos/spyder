@@ -269,7 +269,9 @@ type wirelessBlock struct {
 }
 
 // recovery is what helps against a blocker. It is recorded where the cause
-// is known, so that no notice offers a step that cannot help.
+// is known, so that no notice offers a step that cannot help. It names the
+// advice: two causes that need different advice never share a value, while
+// the reason's wording may vary (failure counts) under one value.
 type recovery int
 
 const (
@@ -280,8 +282,17 @@ const (
 	recoverResume
 	// recoverUSB: only a USB connection enrols the phone. The reason says so.
 	recoverUSB
-	// recoverMac: the fault is on this Mac, and the reason says what to do.
-	recoverMac
+	// The faults on this Mac. Each asks for something different, so each
+	// is its own value: a notice is replaced when the value changes.
+	//
+	// recoverMacRestart: spyder restarts the adb server itself once idle.
+	recoverMacRestart
+	// recoverMacPermission: spyder will not restart it; the reason says
+	// which setting the owner must change.
+	recoverMacPermission
+	// recoverMacNetwork: nothing on the Mac reaches the phone; the reason
+	// says to check the permission and the shared network.
+	recoverMacNetwork
 	// recoverWait: not yet diagnosed; spyder keeps retrying.
 	recoverWait
 )

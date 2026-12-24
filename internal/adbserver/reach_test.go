@@ -4,6 +4,7 @@
 package adbserver
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,8 +23,8 @@ const toggle = "turn Wireless debugging off and on"
 // when spyder is waiting out a delay the retry clears. No command is run.
 func TestUnreachableNoticeAsksOnlyForWhatHelps(t *testing.T) {
 	const alias = "-Marcelo's big Fold"
-	const command = `spyder wifi_resume --device='-Marcelo'\''s big Fold'`
-	const endpoint = "192.168.1.9:12345" // the fixture's adb fails its proof
+	const command = `spyder wifi_resume --device='PHONE'` // never the alias
+	const endpoint = "192.168.1.9:12345"                  // the fixture's adb fails its proof
 	answer := func(says string) func(t *testing.T) {
 		return func(t *testing.T) {
 			path := filepath.Join(os.Getenv("SPYDER_DATA_DIR"), "adb")
@@ -125,17 +126,76 @@ func TestUnreachableNoticeAsksOnlyForWhatHelps(t *testing.T) {
 	}
 }
 
-// No route: the Mac's own fault carries its own instruction, a suspected one
-// asks for nothing yet, and neither offers a retry.
+// No route, through the real diagnosis: each fault on the Mac puts its own
+// instruction in the notice, and none offers the phone's toggle or a retry.
 func TestUnreachableNoticeForAFaultOnTheMac(t *testing.T) {
-	for helps, last := range map[recovery]string{
-		recoverMac:  "Allow it in Settings. Installs for it wait until then.",
-		recoverWait: "Allow it in Settings. Installs for it wait; spyder keeps retrying.",
+	const settled = "Installs for it wait until then."
+	const retrying = "Installs for it wait; spyder keeps retrying."
+	for name, c := range map[string]struct {
+		setup     func(h *fakeHost)
+		confirmed bool
+		helps     recovery
+		want      []string
+		not       []string
+		last      string
+	}{
+		"nothing on the Mac reaches it": {
+			setup: func(h *fakeHost) { h.dialErr.Store(dialResult{errors.New("no route to host")}) },
+			helps: recoverMacNetwork,
+			want:  []string{`check that "spyder" is on in ` + settingsPath, "share a network"},
+			last:  retrying,
+		},
+		"suspected": {
+			helps: recoverWait,
+			want:  []string{"suspected:"},
+			last:  retrying,
+		},
+		"confirmed, spyder restarts the server": {
+			confirmed: true,
+			helps:     recoverMacRestart,
+			want:      []string{"Spyder restarts the server"},
+			not:       []string{ownerRecovery},
+			last:      settled,
+		},
+		"confirmed, the owner must act": {
+			setup:     func(h *fakeHost) { h.known.Store(false) },
+			confirmed: true,
+			helps:     recoverMacPermission,
+			want:      []string{ownerRecovery},
+			last:      settled,
+		},
 	} {
-		n := unreachableNotice("PHONE", "Fold", "Allow it in Settings.", helps, time.Now())
-		if len(n.Run) != 0 || !strings.HasSuffix(n.Body, last) {
-			t.Errorf("%d: %q %s", helps, n.Run, n.Body)
-		}
+		t.Run(name, func(t *testing.T) {
+			h := setupLocalNet(t)
+			if c.setup != nil {
+				c.setup(h)
+			}
+			why, helps := noteNoRoute(t.Context(), DefaultAddr, "FOLD", foldEP)
+			if c.confirmed {
+				for range confirmFailures {
+					noteNoRoute(t.Context(), DefaultAddr, "FOLD", foldEP)
+				}
+				ageEvidence(foldEP, confirmWindow)
+				why, helps = noteNoRoute(t.Context(), DefaultAddr, "FOLD", foldEP)
+			}
+			if helps != c.helps {
+				t.Fatalf("helps %d, want %d: %s", helps, c.helps, why)
+			}
+			n := unreachableNotice("FOLD", "Fold", why, helps, time.Now())
+			for _, s := range c.want {
+				if !strings.Contains(n.Body, s) {
+					t.Errorf("body lacks %q: %s", s, n.Body)
+				}
+			}
+			for _, s := range append(c.not, toggle, "wifi_resume") {
+				if strings.Contains(n.Body, s) {
+					t.Errorf("body offers %q: %s", s, n.Body)
+				}
+			}
+			if len(n.Run) != 0 || !strings.HasSuffix(n.Body, c.last) {
+				t.Errorf("run %q, body %s", n.Run, n.Body)
+			}
+		})
 	}
 }
 
@@ -162,8 +222,20 @@ func TestUnreachableNoticeFollowsTheCause(t *testing.T) {
 	if len(sink.raised) != 1 || len(sink.raised[0].Run) != 1 {
 		t.Fatalf("raised %+v", sink.raised)
 	}
+	// One other advice, then a second: neither inherits the other's time.
+	rounds(flapWindow-5*time.Second, "connect failed", recoverToggle)
+	rounds(5*time.Second, "connect it by USB", recoverUSB)
+	if len(sink.raised) != 1 {
+		t.Fatalf("replaced by advice seen for 5s: %+v", sink.raised[1:])
+	}
 	rounds(10*time.Minute, "connect it by USB", recoverUSB)
 	if len(sink.raised) != 2 || len(sink.raised[1].Run) != 0 || !strings.Contains(sink.raised[1].Body, "connect it by USB") {
+		t.Fatalf("raised %+v", sink.raised)
+	}
+	// The Mac will restart the server; then it turns out it cannot.
+	rounds(5*time.Minute, "restarts by itself", recoverMacRestart)
+	rounds(5*time.Minute, "allow it in Settings", recoverMacPermission)
+	if len(sink.raised) != 4 || !strings.Contains(sink.raised[3].Body, "allow it in Settings") {
 		t.Fatalf("raised %+v", sink.raised)
 	}
 }

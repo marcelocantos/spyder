@@ -261,7 +261,7 @@ func summarise(st *LocalNetwork, now time.Time) {
 			suspected = append(suspected, ev)
 		}
 	}
-	server := fmt.Sprintf("the adb server (pid %d, charged to %s)", st.ServerPID, orUnknown(st.ChargedTo))
+	server := serverName(st.ServerPID, st.ChargedTo)
 	ownerMust := chargedToSpyder(st.ChargedTo) && st.LastRestartPID != 0 && st.ServerPID != st.LastRestartPID
 	st.AutoRecovery = ""
 	switch {
@@ -297,9 +297,7 @@ func summarise(st *LocalNetwork, now time.Time) {
 	case len(unreachable) > 0:
 		ev := unreachable[0]
 		st.State = LocalNetHostDenied
-		st.Detail = fmt.Sprintf("neither Spyder nor %s reaches %s (%s), which advertises itself on this LAN (%s); "+
-			"check that \"spyder\" is on in %s and that the Mac and phone share a network",
-			server, ev.Endpoint, ev.Device, ev.SpyderError, settingsPath)
+		st.Detail = hostDeniedDetail(server, ev)
 	case len(suspected) > 0:
 		ev := suspected[0]
 		st.State = LocalNetSuspected
@@ -317,6 +315,17 @@ func summarise(st *LocalNetwork, now time.Time) {
 		st.WaitingFor = ""
 		st.FaultPID = 0
 	}
+}
+
+func serverName(pid int, chargedTo string) string {
+	return fmt.Sprintf("the adb server (pid %d, charged to %s)", pid, orUnknown(chargedTo))
+}
+
+// hostDeniedDetail is what to do about an endpoint nothing on this Mac reaches.
+func hostDeniedDetail(server string, ev *EndpointEvidence) string {
+	return fmt.Sprintf("neither Spyder nor %s reaches %s (%s), which advertises itself on this LAN (%s); "+
+		"check that \"spyder\" is on in %s and that the Mac and phone share a network",
+		server, ev.Endpoint, ev.Device, ev.SpyderError, settingsPath)
 }
 
 // serverPID returns the process listening on the adb server's port.
@@ -407,9 +416,13 @@ func noteNoRoute(ctx context.Context, addr, device, endpoint string) (string, re
 	ev := st.Endpoints[endpoint]
 	switch ev.State {
 	case EndpointConfirmed:
-		return st.Detail, recoverMac
+		if st.AutoRecovery != "" {
+			return st.Detail, recoverMacPermission
+		}
+		return st.Detail, recoverMacRestart
 	case EndpointUnreachable:
-		return fmt.Sprintf("neither Spyder nor the adb server reaches %s (%v)", endpoint, ev.SpyderError), recoverToggle
+		// This phone's own diagnosis: st.Detail may describe another's.
+		return hostDeniedDetail(serverName(pid, charged), ev), recoverMacNetwork
 	}
 	return fmt.Sprintf("suspected: the adb server (pid %d, charged to %s) has no route to %s although Spyder reaches it (%d failure(s))",
 		pid, orUnknown(charged), endpoint, ev.Failures), recoverWait

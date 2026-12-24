@@ -21,7 +21,8 @@ type reachState struct {
 	raised     bool
 	known      bool      // this process has said something about the notice
 	helps      recovery  // what the raised notice asks for
-	changed    time.Time // since when something else would help
+	pending    recovery  // other advice that now applies, until it settles
+	changed    time.Time // since when pending has applied; zero if none
 }
 
 // reachWatch keeps one notice up while a personal device is here but
@@ -85,9 +86,9 @@ func (w *reachWatch) observe(inv *inventory.Store, advertised, usable map[string
 					break
 				}
 				// The cause changed, so the notice asks for the wrong
-				// thing. Say so once it has settled.
-				if s.changed.IsZero() {
-					s.changed = now
+				// thing. Say so once that one advice has settled.
+				if s.changed.IsZero() || helps != s.pending {
+					s.pending, s.changed = helps, now
 				}
 				if now.Sub(s.changed) < flapWindow {
 					break
@@ -117,14 +118,16 @@ func unreachableNotice(id, name, why string, helps recovery, since time.Time) no
 	next := ""
 	switch helps {
 	case recoverResume:
-		resume := resumeCommand(name)
+		// The serial, not the alias: an alias moved to another phone
+		// must not redirect a button still on screen.
+		resume := resumeCommand(id)
 		n.Run = []string{resume}
 		next = "Installs for it wait; spyder keeps retrying. To retry now run `" + resume + "`; if that fails, turn Wireless debugging off and on."
 	case recoverToggle:
 		next = "Installs for it wait; spyder keeps retrying. If it stays like this, turn Wireless debugging off and on."
-	case recoverWait:
+	case recoverWait, recoverMacNetwork: // nothing more, or why already says it
 		next = "Installs for it wait; spyder keeps retrying."
-	case recoverUSB, recoverMac: // why already says what to do
+	case recoverUSB, recoverMacRestart, recoverMacPermission: // why already says it
 		next = "Installs for it wait until then."
 	}
 	n.Body = "Since " + since.Format("15:04") + ": " + strings.TrimSuffix(why, ".") + ". " + next
