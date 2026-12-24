@@ -62,8 +62,7 @@ func (s *Service) Ticket(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "no random numbers")
 		return
 	}
-	// A page that may use a passkey has to be at localhost.
-	reply(w, map[string]any{"ticket": code, "localhost": s.Port() != ""})
+	reply(w, map[string]any{"ticket": code})
 }
 
 // Redeem swaps a code for a session. It is open: the code is the proof.

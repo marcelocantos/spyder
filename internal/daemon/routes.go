@@ -106,5 +106,10 @@ type routedHandler struct {
 	passkeys *passkey.Service
 }
 
+// Passkeys is the dashboard's unlocking service. It is off until the caller
+// that holds the listeners says which port localhost is certainly this
+// daemon's.
+func (h routedHandler) Passkeys() *passkey.Service { return h.passkeys }
+
 // Routes returns every route the daemon's listeners serve.
 func (h routedHandler) Routes() []Route { return append([]Route(nil), h.routes...) }

@@ -139,12 +139,9 @@ func TestDashboard_PasskeyUnlock(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
-		var out struct {
-			Ticket    string
-			Localhost bool
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.Ticket == "" || !out.Localhost {
-			t.Fatalf("ticket: %s %v localhost=%v", resp.Status, err, out.Localhost)
+		var out struct{ Ticket string }
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.Ticket == "" {
+			t.Fatalf("ticket: %s %v", resp.Status, err)
 		}
 		return out.Ticket
 	}

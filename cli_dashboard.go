@@ -7,9 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -83,7 +81,11 @@ func runDashboard(args []string) {
 		}
 		return
 	}
-	ticket, target, err := dashboardTicket(target, hdr)
+	// The page is opened at the daemon's IP address even when the dashboard
+	// lives at localhost: released versions kept the credential in that
+	// origin's storage, and only a page there can delete it. That page takes
+	// the code on to localhost (internal/dashboard/move.js).
+	ticket, err := dashboardTicket(hdr)
 	if err != nil {
 		cliexit.Errorf(daemonExitCode(err), "spyder dashboard: %v", err)
 	}
@@ -103,55 +105,45 @@ func runDashboard(args []string) {
 	fmt.Printf("opened %s as this Mac's owner\n", target)
 }
 
-// dashboardTicket asks the daemon for a one-time code, and returns it with
-// the address to open: target, at localhost when passkeys work there. It
-// leaves a nonce in the enrolment file and shows the daemon the same one,
-// which proves that this command writes the owner's files; the page may
-// then register a passkey.
-func dashboardTicket(target string, hdr http.Header) (ticket, open string, err error) {
+// dashboardTicket asks the daemon for a one-time code. It leaves a nonce in
+// the enrolment file and shows the daemon the same one, which proves that
+// this command writes the owner's files; the page may then register a
+// passkey.
+func dashboardTicket(hdr http.Header) (string, error) {
 	nonce, err := localauth.NewSecret()
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 	if err := localauth.WritePrivate(localauth.EnrolPath(), []byte(nonce+"\n")); err != nil {
-		return "", "", err
+		return "", err
 	}
 	body, err := json.Marshal(map[string]string{"enrol": nonce})
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	base := daemonBaseURL()
 	resp, err := postWithAutostart(ctx, base+"/auth/ticket", body, hdr)
 	if err != nil {
-		return "", "", &daemonError{ErrorMessage: fmt.Sprintf("the daemon at %s did not answer: %v", base, err)}
+		return "", &daemonError{ErrorMessage: fmt.Sprintf("the daemon at %s did not answer: %v", base, err)}
 	}
 	defer resp.Body.Close()
 	var out struct {
-		Ticket    string `json:"ticket"`
-		Localhost bool   `json:"localhost"`
+		Ticket string `json:"ticket"`
 	}
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
-		return "", "", &daemonError{StatusCode: resp.StatusCode, ErrorMessage: "the daemon at " + base + " is older than this command. Restart it, then run this again"}
+		return "", &daemonError{StatusCode: resp.StatusCode, ErrorMessage: "the daemon at " + base + " is older than this command. Restart it, then run this again"}
 	case resp.StatusCode == http.StatusForbidden:
-		return "", "", &daemonError{StatusCode: resp.StatusCode, ErrorMessage: "the daemon at " + base + " did not accept the credential in " + localauth.Path() + ". If the credential was replaced, restart the daemon"}
+		return "", &daemonError{StatusCode: resp.StatusCode, ErrorMessage: "the daemon at " + base + " did not accept the credential in " + localauth.Path() + ". If the credential was replaced, restart the daemon"}
 	case resp.StatusCode != http.StatusOK:
-		return "", "", &daemonError{StatusCode: resp.StatusCode, ErrorMessage: "the daemon at " + base + " answered " + resp.Status}
+		return "", &daemonError{StatusCode: resp.StatusCode, ErrorMessage: "the daemon at " + base + " answered " + resp.Status}
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.Ticket == "" {
-		return "", "", &daemonError{ErrorMessage: "the daemon at " + base + " gave no code"}
+		return "", &daemonError{ErrorMessage: "the daemon at " + base + " gave no code"}
 	}
-	if out.Localhost {
-		u, err := url.Parse(target)
-		if err != nil {
-			return "", "", err
-		}
-		u.Host = net.JoinHostPort("localhost", u.Port())
-		target = u.String()
-	}
-	return out.Ticket, target, nil
+	return out.Ticket, nil
 }
 
 // dashboardLaunchPage is a page that replaces itself with the dashboard,

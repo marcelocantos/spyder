@@ -80,10 +80,9 @@ func TestDashboardLaunchFileGoesAway(t *testing.T) {
 }
 
 // `spyder dashboard` shows the daemon the credential and the nonce it just
-// wrote, and opens the page at localhost only when passkeys work there.
+// wrote, and says why when it is refused.
 func TestDashboardTicket(t *testing.T) {
 	t.Setenv(paths.DataDirEnv, t.TempDir())
-	local := true
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Enrol string }
 		_ = json.NewDecoder(r.Body).Decode(&in)
@@ -92,22 +91,14 @@ func TestDashboardTicket(t *testing.T) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"ticket": "code", "localhost": local})
+		_ = json.NewEncoder(w).Encode(map[string]any{"ticket": "code"})
 	}))
 	defer srv.Close()
 	t.Setenv(daemonURLEnv, srv.URL)
-	hdr := http.Header{localauth.Header: []string{"cred"}}
-	target := srv.URL + "/dashboard"
-
-	ticket, open, err := dashboardTicket(target, hdr)
-	if want := strings.Replace(target, "127.0.0.1", "localhost", 1); err != nil || ticket != "code" || open != want {
-		t.Errorf("got %q %q %v, want the page at %s", ticket, open, err, want)
+	if ticket, err := dashboardTicket(http.Header{localauth.Header: []string{"cred"}}); err != nil || ticket != "code" {
+		t.Errorf("got %q %v", ticket, err)
 	}
-	local = false
-	if _, open, err := dashboardTicket(target, hdr); err != nil || open != target {
-		t.Errorf("got %q %v, want %s", open, err, target)
-	}
-	if _, _, err := dashboardTicket(target, http.Header{}); err == nil || !strings.Contains(err.Error(), "did not accept") {
+	if _, err := dashboardTicket(http.Header{}); err == nil || !strings.Contains(err.Error(), "did not accept") {
 		t.Errorf("a refusal says %v", err)
 	}
 }

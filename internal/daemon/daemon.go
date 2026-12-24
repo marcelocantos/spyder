@@ -411,7 +411,7 @@ func Run(ctx context.Context, cfg Config) error {
 		"addr", cfg.Addr, "mcp", "/mcp", "rest", rest.Prefix)
 
 	srv := &http.Server{Handler: httpHandler}
-	keys := httpHandler.(routedHandler).passkeys
+	keys := httpHandler.(routedHandler).Passkeys()
 	if port, off := passkeyPort(cfg.Addr, ln6 != nil); off == "" {
 		keys.Enable(port)
 	} else {
