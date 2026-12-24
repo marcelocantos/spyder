@@ -260,10 +260,8 @@ func (s *session) noteP2S(n int) { s.p2s.note(n) }
 
 // ServerInfo is a connected streaming server (for the dashboard catalogue).
 type ServerInfo struct {
-	Name      string    `json:"name"`
-	Sessions  int       `json:"sessions"`
-	Remote    string    `json:"remote,omitempty"`
-	PathClass PathClass `json:"path_class,omitempty"`
+	Name     string `json:"name"`
+	Sessions int    `json:"sessions"`
 }
 
 // SessionInfo is a live player↔server pairing with hop telemetry (🎯T96).
@@ -363,12 +361,10 @@ func (r *Relay) Servers() []ServerInfo {
 		counts[s.server.name]++
 	}
 	out := make([]ServerInfo, 0, len(r.servers))
-	for name, sc := range r.servers {
+	for name := range r.servers {
 		out = append(out, ServerInfo{
-			Name:      name,
-			Sessions:  counts[name],
-			Remote:    sc.remote,
-			PathClass: ClassifyRemote(sc.remote),
+			Name:     name,
+			Sessions: counts[name],
 		})
 	}
 	return out

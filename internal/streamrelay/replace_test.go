@@ -5,6 +5,7 @@ package streamrelay
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -46,6 +47,21 @@ func TestRelay_DualServerCatalogue(t *testing.T) {
 	}
 	if !names["tiltbuggy"] || !names["multimaze2"] {
 		t.Fatalf("catalogue names: %v", names)
+	}
+	// The catalogue is open to any caller: it names servers and counts
+	// watchers, and says nothing about where a server connected from.
+	raw, err := json.Marshal(relay.Servers())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []map[string]any
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if len(e) != 2 || e["name"] == nil || e["sessions"] == nil {
+			t.Fatalf("catalogue entry %v: want only name and sessions", e)
+		}
 	}
 }
 

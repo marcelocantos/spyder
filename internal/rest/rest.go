@@ -163,6 +163,14 @@ func (rh *restHandler) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// A verb the owner gate refuses answers 403 in the same shape as the
+	// routes that are not verbs. The status is what a browser can trust: an
+	// app's own error text rides inside a 200, never in a status.
+	if msg := spydermcp.OwnerRefusal(r.Context(), tool, args); msg != "" {
+		writeOwnerRefusal(w, msg)
+		return
+	}
+
 	result, err := rh.h.Dispatch(requester.WithRequest(r.Context(), r), tool, args)
 	if err != nil {
 		code := http.StatusBadRequest
@@ -205,10 +213,14 @@ func RefuseUnlessOwner(w http.ResponseWriter, r *http.Request, name string) bool
 	if msg == "" {
 		return false
 	}
+	writeOwnerRefusal(w, msg)
+	return true
+}
+
+func writeOwnerRefusal(w http.ResponseWriter, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusForbidden)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": "owner_credential_required", "message": msg})
-	return true
 }
 
 // OwnerOnly serves next only to a caller with the local credential.

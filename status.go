@@ -55,7 +55,7 @@ Prints the daemon's live health model — one line per monitored entity
 	ctx, cancel := clitimeout.Context(clitimeout.DefaultRead)
 	defer cancel()
 
-	body, err := getHealth(ctx)
+	body, credErr, err := getHealthWithAuth(ctx)
 	if err != nil {
 		// Connection failure is the common case (daemon not running). Give a
 		// clear, actionable message and a distinct exit code.
@@ -81,6 +81,7 @@ Prints the daemon's live health model — one line per monitored entity
 			Detail    string    `json:"detail"`
 			UpdatedAt time.Time `json:"updated_at"`
 		} `json:"doctor_finding"`
+		Redacted     bool              `json:"redacted"`
 		OwnerGate    string            `json:"owner_gate"`
 		SudoGrants   *wedge.SudoGrants `json:"sudo_grants"`
 		ListenIssues []string          `json:"listen_issues"`
@@ -97,6 +98,13 @@ Prints the daemon's live health model — one line per monitored entity
 	fmt.Print(formatStatus(health.Snapshot{At: rep.At, Entities: rep.Entities}))
 	if rep.Doctor != nil && (rep.Doctor.Wedged || rep.Doctor.Detail != "") {
 		fmt.Printf("doctor: wedged=%v detail=%q\n", rep.Doctor.Wedged, rep.Doctor.Detail)
+	}
+	if rep.Redacted {
+		reason := "the daemon did not take spyder's credential"
+		if credErr != nil {
+			reason = credErr.Error()
+		}
+		fmt.Printf("⚠ redacted view: %s, so the doctor detail, sudo grants and calls in flight are hidden\n", reason)
 	}
 	if rep.OwnerGate == "off" {
 		fmt.Println("⚠ owner gate: OFF (SPYDER_OWNER_GATE=off): any caller that reaches the port acts as this Mac's owner")
@@ -121,32 +129,41 @@ Prints the daemon's live health model — one line per monitored entity
 // plain error (message already suited for the "is serve running?" prompt) on
 // transport failure or a non-200 status.
 func getHealth(ctx context.Context) ([]byte, error) {
+	body, _, err := getHealthWithAuth(ctx)
+	return body, err
+}
+
+// getHealthWithAuth is getHealth that also says why it could not send the
+// owner's credential (nil when it did), so `spyder status` can explain a
+// redacted answer.
+func getHealthWithAuth(ctx context.Context) (body []byte, credErr, err error) {
 	url := daemonBaseURL() + rest.HealthPath
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// The owner's CLI shows the credential, so health gives it the whole
 	// report; without it the daemon answers a redacted one.
-	if auth, aerr := localAuthHeader(); aerr == nil {
+	auth, credErr := localAuthHeader()
+	if credErr == nil {
 		req.Header[localauth.Header] = auth[localauth.Header]
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		if isConnRefused(err) {
-			return nil, fmt.Errorf("daemon not reachable at %s", daemonBaseURL())
+			return nil, credErr, fmt.Errorf("daemon not reachable at %s", daemonBaseURL())
 		}
-		return nil, err
+		return nil, credErr, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err = io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return nil, credErr, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("daemon returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, credErr, fmt.Errorf("daemon returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
-	return body, nil
+	return body, credErr, nil
 }
 
 // formatStatus renders a health snapshot as a human-readable report: one

@@ -6,7 +6,7 @@ const $ = (id) => document.getElementById(id);
 // names and values, log lines, state, verify prompts, file paths) is text
 // somebody else wrote. The only way this file turns a string into markup is
 // setHTML(el, html`...`), and html escapes every ${value} unless it is
-// itself the result of html`...` or raw(). dashboard_lint_test.go fails the
+// itself the result of html`...` or raw(). dashboard_xss_test.go fails the
 // build on any other write to innerHTML, and the page's Content-Security-
 // Policy refuses inline script, so a slip here still cannot run code.
 const RAW = Symbol("raw html");
@@ -67,12 +67,29 @@ function ownerHeaders(h) {
   if (cred) h[AUTH_HEADER] = cred;
   return h;
 }
+// The daemon refuses a call for want of the credential with HTTP 403 and
+// {"error":"owner_credential_required"}. That status is the only thing that
+// says so: an app, a device or a log line can write the same words into text
+// the page shows, and the browser cannot tell a refused connection from a
+// daemon that is down, so neither may take the credential out of storage.
+async function isOwnerRefusal(res) {
+  if (res.status !== 403) return false;
+  try { return (await res.clone().json()).error === "owner_credential_required"; } catch (e) { return false; }
+}
 // A refusal for want of the credential shows the banner; a stored credential
 // the daemon refused is stale (the daemon made a new one) and is dropped.
-function noteOwnerRefusal(text) {
-  if (!String(text).includes("owner_credential_required")) return;
+function noteOwnerRefusal() {
   try { localStorage.removeItem(AUTH_KEY); } catch (e) {}
   $("authbar").classList.remove("hidden");
+}
+// One authenticated read of an owner route: "refused" (the daemon said 403
+// owner_credential_required), "up" (it answered anything else) or "down"
+// (no answer at all: the daemon is restarting or the network is out).
+async function probeOwner() {
+  try {
+    const res = await fetch("/stream/stats", {headers: ownerHeaders({}), cache: "no-store"});
+    return (await isOwnerRefusal(res)) ? "refused" : "up";
+  } catch (e) { return "down"; }
 }
 let sel = null;         // selected session_id
 let curTab = "tweaks";
@@ -100,13 +117,19 @@ async function callTool(tool, args) {
     method: "POST", headers: ownerHeaders({"Content-Type": "application/json"}),
     body: JSON.stringify(args || {}),
   });
-  if (!res.ok) throw new Error(tool + ": HTTP " + res.status + " " + (await res.text()).trim());
+  if (!res.ok) {
+    if (await isOwnerRefusal(res)) {
+      noteOwnerRefusal();
+      const err = new Error(tool + ": " + ((await res.json()).message || "owner_credential_required"));
+      err.ownerRefused = true;
+      throw err;
+    }
+    throw new Error(tool + ": HTTP " + res.status + " " + (await res.text()).trim());
+  }
   const body = await res.json();
   const blocks = body.content || [];
   if (body.isError) {
-    const text = (blocks[0] || {}).text || "error";
-    noteOwnerRefusal(text);
-    throw new Error(tool + ": " + text);
+    throw new Error(tool + ": " + ((blocks[0] || {}).text || "error"));
   }
   const img = blocks.find(b => b.type === "image");
   if (img) return {image: img, text: (blocks.find(b => b.type === "text") || {}).text};
@@ -247,7 +270,7 @@ function startLogPoll() {
     } catch (e) {
       // The log is the app's to give once: reading it takes the lines, so
       // it is the owner's. Anything else is transient.
-      if (String(e.message).includes("owner_credential_required")) {
+      if (e.ownerRefused) {
         $("log-stat").textContent = "the log needs the owner credential: open the dashboard with `spyder dashboard`";
       }
     }
@@ -256,10 +279,13 @@ function startLogPoll() {
   logTimer = setInterval(tick, 1500);
 }
 function stopLogPoll() { if (logTimer) { clearInterval(logTimer); logTimer = null; } }
+const LOG_LEVELS = new Set(["info", "debug", "warn", "warning", "error", "err"]);
 function appendLog(ln) {
   const div = document.createElement("div");
-  const lvl = (ln.level || "info").toLowerCase();
-  div.className = "logline lvl-" + lvl;
+  // The level is the app's own word: only the names the stylesheet knows
+  // reach a class.
+  const lvl = String(ln.level || "info").toLowerCase();
+  div.className = "logline lvl-" + (LOG_LEVELS.has(lvl) ? lvl : "info");
   const ts = ln.timestamp ? new Date(ln.timestamp * (ln.timestamp > 1e12 ? 1 : 1000)).toLocaleTimeString() : "";
   const sub = ln.subsystem ? html`<span class="sub">[${ln.subsystem}]</span> ` : "";
   setHTML(div, html`<span class="ts">${ts}</span> ${sub}${renderFmt(ln)}`);
@@ -397,8 +423,8 @@ async function loadBandwidth() {
   try {
     // The bandwidth table is the owner's: it needs the credential.
     const resp = await fetch("/stream/stats", {headers: ownerHeaders({})});
-    if (resp.status === 403) {
-      noteOwnerRefusal(await resp.text());
+    if (await isOwnerRefusal(resp)) {
+      noteOwnerRefusal();
       setHTML(body, html`<tr><td colspan="12" class="muted">Needs the owner credential: open the dashboard with <code>spyder dashboard</code>.</td></tr>`);
       return;
     }
@@ -702,7 +728,9 @@ async function loadBattery(sampleNow) {
   try {
     const args = { since: spec.since };
     if (spec.bucket) args.bucket_s = spec.bucket;
-    if (sampleNow) args.sample = true;
+    // Sampling the devices now is an owner verb; without the credential the
+    // daemon refuses the whole call, so ask for the stored history alone.
+    if (sampleNow && storedAuth()) args.sample = true;
     body = await callTool("battery_history", args);
   } catch (e) {
     $("batt-stat").textContent = e.message;
@@ -1018,7 +1046,7 @@ async function maybeOpenHashRun() {
   let rep;
   try {
     const resp = await fetch("/verify/runs/" + encodeURIComponent(id) + "/report.json", {headers: ownerHeaders({})});
-    if (resp.status === 403) noteOwnerRefusal(await resp.text());
+    if (await isOwnerRefusal(resp)) noteOwnerRefusal();
     if (!resp.ok) { verifyLinkedMisses.add(id); return; }
     rep = await resp.json();
   } catch (e) { verifyLinkedMisses.add(id); return; }
@@ -1177,6 +1205,13 @@ let verifyScrollToDetail = false;
 function verifyPhone() { return window.matchMedia("(max-width: 720px)").matches; }
 let verifyWSFails = 0;       // connections that closed before they opened
 let verifyWSTimer = null;
+// 1 s after the first failure, doubling to a cap, so a daemon that is down
+// for a few seconds is found again soon and one that is down for long is not
+// knocked at.
+const VERIFY_RETRY_BASE_MS = 1000, VERIFY_RETRY_CAP_MS = 4000;
+function verifyRetryDelay(fails) {
+  return Math.min(VERIFY_RETRY_CAP_MS, VERIFY_RETRY_BASE_MS * 2 ** Math.max(0, fails - 1));
+}
 function restartVerifyWS() {
   verifyWSFails = 0;
   clearTimeout(verifyWSTimer);
@@ -1200,19 +1235,25 @@ function startVerifyWS() {
     try { applyVerifySnapshot(JSON.parse(ev.data)); }
     catch (e) { $("verify-stat").textContent = "bad snapshot"; console.error(e); }
   };
-  ws.onclose = () => {
+  ws.onclose = async () => {
     if (verifyWS !== ws) return;
-    if (!opened && ++verifyWSFails >= 3) {
-      // Refused three times running: there is no credential, the stored one
-      // is stale (the daemon made a new one) or the daemon is gone. Stop
-      // knocking.
-      try { localStorage.removeItem(AUTH_KEY); } catch (e) {}
-      $("authbar").classList.remove("hidden");
-      $("verify-stat").textContent = "refused: open the dashboard with `spyder dashboard`";
-      return;
+    if (!opened) {
+      // A browser cannot tell a refused upgrade (403) from a daemon that is
+      // not there: both are a close before open. Ask an owner route. Only
+      // its 403 says the credential is missing or stale (the daemon made a
+      // new one); then stop knocking. Anything else is an outage: keep the
+      // credential and retry.
+      verifyWSFails++;
+      if (await probeOwner() === "refused") {
+        if (verifyWS !== ws) return;
+        noteOwnerRefusal();
+        $("verify-stat").textContent = "refused: open the dashboard with `spyder dashboard`";
+        return;
+      }
+      if (verifyWS !== ws) return;
     }
     $("verify-stat").textContent = "offline";
-    verifyWSTimer = setTimeout(startVerifyWS, 1000);
+    verifyWSTimer = setTimeout(startVerifyWS, verifyRetryDelay(verifyWSFails));
   };
 }
 function verifyWho(s) {

@@ -52,8 +52,38 @@ func TestOwnerGate_RESTRoutes(t *testing.T) {
 		t.Fatalf("log_stream from the owner: %d %s", code, body)
 	}
 
-	if _, body := post(rest.Prefix+"reservations", false, `{}`); !strings.Contains(body, "owner_credential_required") {
-		t.Fatalf("reservations without the credential: %s", body)
+	// A refused verb is a 403 in the same shape: the status is what a
+	// browser trusts, since an app's error text rides in a 200.
+	code, body = post(rest.Prefix+"reservations", false, `{}`)
+	_ = json.Unmarshal([]byte(body), &refusal)
+	if code != http.StatusForbidden || refusal.Error != "owner_credential_required" {
+		t.Fatalf("reservations without the credential: %d %s", code, body)
+	}
+	if code, body := post(rest.Prefix+"reservations", true, `{}`); code == http.StatusForbidden || strings.Contains(body, "owner_credential_required") {
+		t.Fatalf("reservations from the owner: %d %s", code, body)
+	}
+
+	// The health view for a caller without the credential says it is redacted.
+	for _, tc := range []struct {
+		owner bool
+		want  bool
+	}{{false, true}, {true, false}} {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+rest.HealthPath, nil)
+		if tc.owner {
+			req.Header.Set(localauth.Header, cred)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rep struct {
+			Redacted bool `json:"redacted"`
+		}
+		err = json.NewDecoder(resp.Body).Decode(&rep)
+		resp.Body.Close()
+		if err != nil || rep.Redacted != tc.want {
+			t.Fatalf("health with owner=%v: redacted=%v (want %v) err=%v", tc.owner, rep.Redacted, tc.want, err)
+		}
 	}
 	if _, body := post(rest.Prefix+"devices", false, `{}`); strings.Contains(body, "owner_credential_required") {
 		t.Fatalf("devices (open) without the credential: %s", body)

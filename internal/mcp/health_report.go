@@ -31,6 +31,9 @@ type HealthReport struct {
 	// ListenIssues are faults in how the daemon holds its listening
 	// addresses, such as a failed bind of [::1] beside 127.0.0.1.
 	ListenIssues []string `json:"listen_issues,omitempty"`
+	// Redacted marks the view a caller without the owner's credential gets,
+	// so a reader can tell "nothing in flight" from "not shown to you".
+	IsRedacted bool `json:"redacted,omitempty"`
 }
 
 var (
@@ -77,6 +80,7 @@ func (r HealthReport) Redacted() HealthReport {
 		InFlight:      []InFlightOp{},
 		OwnerGate:     r.OwnerGate,
 		ListenIssues:  r.ListenIssues,
+		IsRedacted:    true,
 	}
 }
 
