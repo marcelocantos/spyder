@@ -339,6 +339,22 @@ function toast(msg, isErr) {
 //    sample) asks again if it was dropped (loadBattery);
 //  - a repaint or follow-up applies only to what was acted on, and never
 //    overwrites what the owner has typed since (loadTweaks).
+//
+// What a late answer is compared against has to move whenever what it was
+// read from changes, not only when the owner looks elsewhere. So a write the
+// app accepts advances the session's revision, which is part of the context of
+// the reads it makes stale (they ask again), and each edit of a field advances
+// that field's generation: equal text is not the same edit. A new session of
+// an app is a new id, and one that has left the app list is marked as gone
+// (reconcileSessions).
+const revisions = new Map(); // session_id -> writes it has accepted
+const revision = (id) => revisions.get(id) || 0;
+const wrote = (id) => revisions.set(id, revision(id) + 1);
+const fieldKey = (id, name) => id + "\n" + name;
+const edits = new Map(); // fieldKey -> edit generation
+const editGen = (id, name) => edits.get(fieldKey(id, name)) || 0;
+let writeSeq = 0;              // orders writes by when they were sent
+const resetDone = new Map();   // session_id -> writeSeq of its last Reset all that succeeded
 let asked = 0;
 const painted = new Map(); // slot -> number of the request now showing
 async function whenCurrent(slot, context, request, use, fail) {
@@ -355,6 +371,7 @@ async function whenCurrent(slot, context, request, use, fail) {
 }
 const selectedApp = () => sel;
 const anyContext = () => "";
+const selectedRevision = () => sel + "\n" + revision(sel);
 
 // callTool POSTs to the spyder REST surface and returns the tool's result. If
 // any content block is an image (e.g. app_screenshot returns a text summary
@@ -415,6 +432,7 @@ function refreshApps() {
     for (const l of (r.listeners || [])) for (const s of (l.sessions || [])) sessions.push(s);
     $("conn").textContent = sessions.length + " app" + (sessions.length === 1 ? "" : "s");
     showApps(sessions);
+    reconcileSessions();
   }, () => { $("conn").textContent = "offline"; showApps([]); });
 }
 function showApps(sessions) {
@@ -442,6 +460,36 @@ function showApps(sessions) {
   }
 }
 
+// A session that a successful list no longer names has gone: an app that
+// restarts comes back as a new one. What is kept of it is marked as such, and
+// only the newest of the gone sessions' logs are held on to.
+const GONE_LOGS_KEEP = 8;
+const gone = new Set(); // session_ids no longer listed, oldest first
+let logsDiscarded = 0;  // gone sessions whose kept lines were let go
+function reconcileSessions() {
+  for (const id of appInfo.keys()) gone.delete(id);
+  for (const id of [sel, ...logs.keys(), ...Object.keys(shots)]) if (id && !appInfo.has(id)) gone.add(id);
+  let held = 0;
+  for (const id of [...gone].reverse()) {
+    if (id === sel) continue; // still on screen
+    delete shots[id];
+    const l = logs.get(id);
+    if (l && l.busy) continue; // its read has lines to put somewhere
+    if (l && l.lines.length) {
+      if (++held <= GONE_LOGS_KEEP) continue;
+      logsDiscarded++;
+    }
+    logs.delete(id);
+    gone.delete(id);
+  }
+  paintGone();
+}
+function paintGone() {
+  const perSession = curTab === "tweaks" || curTab === "logs" || curTab === "state";
+  $("gone").classList.toggle("hidden", !(perSession && gone.has(sel)));
+  if (logs.has(logShown)) showLogStat(logs.get(logShown));
+}
+
 function selectApp(id) {
   sel = id;
   markUnsupportedTabs();
@@ -466,6 +514,7 @@ window.addEventListener("resize", keepTabInView);
 function showTab(tab, force) {
   if (tab !== "stream" && tab !== "battery" && tab !== "network" && tab !== "idle" && tab !== "verify" && !sel) return;
   curTab = tab;
+  paintGone();
   for (const t of document.querySelectorAll(".tab")) t.classList.toggle("sel", t.dataset.tab === tab);
   keepTabInView();
   for (const p of document.querySelectorAll(".tabpane")) p.classList.add("hidden");
@@ -501,8 +550,10 @@ for (const t of document.querySelectorAll(".tab")) t.onclick = () => showTab(t.d
 // loadTweaks paints the selected app's tweaks. A repaint keeps what the owner
 // has typed since this load was asked for. A first load clears the table, so
 // anything in it by then was typed since; a reload after Reset all (over:
-// the unsent values at the click, which the reset discards) keeps the table
-// up and carries over only what differs from those.
+// the edit generation of each unsent field at the click, which the reset
+// discards) keeps the table up and carries over only what was edited after.
+// A write accepted while the list was being read makes it stale: read again,
+// keeping the table.
 async function loadTweaks(over) {
   const body = $("tw-body");
   if (!over) body.replaceChildren();
@@ -513,11 +564,11 @@ async function loadTweaks(over) {
   };
   if (lacks("tweak_list")) { none(true); return; }
   none(false);
-  const id = sel;
-  await whenCurrent("tweaks", selectedApp, () => callTool("app_tweak_list", {session_id: id}), (list) => {
+  const id = sel, was = revision(id);
+  const current = await whenCurrent("tweaks", selectedRevision, () => callTool("app_tweak_list", {session_id: id}), (list) => {
     none(!list.length);
     const typed = new Map();
-    for (const [name, value] of unsentTweaks()) if (!over || over.get(name) !== value) typed.set(name, value);
+    for (const [name, value] of unsentTweaks()) if (!over || over.get(name) !== editGen(id, name)) typed.set(name, value);
     body.replaceChildren();
     for (const tw of list) {
       const tr = document.createElement("tr");
@@ -527,7 +578,7 @@ async function loadTweaks(over) {
       inp.className = "tw"; inp.dataset.name = tw.name;
       inp.value = typed.has(tw.name) ? typed.get(tw.name) : fmt(tw.value);
       if (typed.has(tw.name)) inp.classList.add("dirty");
-      inp.oninput = () => inp.classList.add("dirty");
+      inp.oninput = () => { edits.set(fieldKey(id, tw.name), editGen(id, tw.name) + 1); inp.classList.add("dirty"); };
       inp.onkeydown = (e) => { if (e.key === "Enter") setTweak(tw.name, inp); };
       tr.children[1].appendChild(inp);
       const b = document.createElement("button");
@@ -536,27 +587,38 @@ async function loadTweaks(over) {
       body.appendChild(tr);
     }
   }, (e) => { if (e.unsupported) none(true); else toast(e.message, true); });
+  if (!current && sel === id && revision(id) !== was) await loadTweaks(over || new Map());
 }
 function unsentTweaks() {
   return new Map([...$("tw-body").querySelectorAll("input.dirty")].map(i => [i.dataset.name, i.value]));
 }
 async function setTweak(name, inp) {
-  const sent = inp.value;
+  const id = sel, sent = inp.value, gen = editGen(id, name), at = ++writeSeq;
   let value = sent.trim();
   try { value = JSON.parse(value); } catch { /* keep as string */ }
   try {
-    await callTool("app_tweak_set", {session_id: sel, name, value});
-    if (inp.value === sent) inp.classList.remove("dirty");
-    inp.classList.add("ok");
-    setTimeout(() => inp.classList.remove("ok"), 900);
+    await callTool("app_tweak_set", {session_id: id, name, value});
+    wrote(id);
     toast("set " + name);
+    // The table may have been redrawn since, or be another app's by now; and
+    // a Reset all sent later has replaced what this set.
+    if (sel !== id || resetDone.get(id) > at) return;
+    const now = [...$("tw-body").querySelectorAll("input.tw")].find(i => i.dataset.name === name);
+    if (!now) return;
+    if (editGen(id, name) === gen) now.value = sent;
+    if (now.value === sent) now.classList.remove("dirty");
+    now.classList.add("ok");
+    setTimeout(() => now.classList.remove("ok"), 900);
   } catch (e) { toast(e.message, true); }
 }
 $("tw-refresh").onclick = () => loadTweaks();
 $("tw-reset-all").onclick = async () => {
-  const id = sel, over = unsentTweaks();
+  const id = sel, at = ++writeSeq;
+  const over = new Map([...unsentTweaks().keys()].map((name) => [name, editGen(id, name)]));
   try {
     await callTool("app_tweak_reset", {session_id: id, all: true});
+    wrote(id);
+    resetDone.set(id, Math.max(at, resetDone.get(id) || 0));
     toast("reset all");
     // The owner may have moved to another app, whose table this is not about.
     if (sel === id) loadTweaks(over);
@@ -568,14 +630,19 @@ $("tw-reset-all").onclick = async () => {
 // the tab shows the kept lines. One read per app is outstanding at a time,
 // whatever the tab does meanwhile, so lines stay in order.
 const LOG_KEEP = 5000;
-const logs = new Map(); // session_id -> {lines, dropped, locked, busy}
+const logs = new Map(); // session_id -> {lines, dropped, trimmed, locked, busy}
 let logShown = null;    // session_id whose lines are in #log-body
 function logFor(id) {
-  if (!logs.has(id)) logs.set(id, {lines: [], dropped: 0, locked: false, busy: false});
+  if (!logs.has(id)) logs.set(id, {lines: [], dropped: 0, trimmed: false, locked: false, busy: false});
   return logs.get(id);
 }
 function showLogStat(l) {
-  $("log-stat").textContent = l.locked ? LOCKED : (l.dropped ? "(" + l.dropped + " dropped)" : "");
+  const notes = [];
+  if (gone.has(logShown)) notes.push("lines kept from a disconnected session");
+  if (l.dropped) notes.push("(" + l.dropped + " dropped)");
+  if (l.trimmed) notes.push("(older lines trimmed)");
+  if (logsDiscarded) notes.push("(logs of " + logsDiscarded + " disconnected session" + (logsDiscarded === 1 ? "" : "s") + " discarded)");
+  $("log-stat").textContent = l.locked ? LOCKED : notes.join(" ");
 }
 async function readLog(id) {
   const l = logFor(id);
@@ -586,6 +653,7 @@ async function readLog(id) {
     const got = r.lines || [];
     l.locked = false;
     l.dropped += (r.dropped_lines || 0);
+    if (l.lines.length + got.length > LOG_KEEP) l.trimmed = true;
     l.lines = l.lines.concat(got).slice(-LOG_KEEP);
     if (id === logShown) for (const ln of got) appendLog(ln);
   } catch (e) {
@@ -627,7 +695,12 @@ function renderFmt(ln) {
   return s;
 }
 $("log-clear").onclick = () => {
-  if (logShown) logFor(logShown).lines = [];
+  if (logShown) {
+    const l = logFor(logShown);
+    l.lines = [];
+    l.trimmed = false;
+    showLogStat(l);
+  }
   $("log-body").replaceChildren();
 };
 

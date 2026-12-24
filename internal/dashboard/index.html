@@ -109,6 +109,7 @@
   .authcmd code { background: #000; border: 1px solid var(--line); border-radius: 4px; padding: 4px 10px; font-family: var(--mono); user-select: all; }
   .tab.na { opacity: .45; }
   .muted { color: var(--dim); }
+  .gone { color: var(--warn); border: 1px solid var(--warn); border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; }
   label.tog { display: inline-flex; align-items: center; gap: 4px; color: var(--dim); font-size: 12px; }
   .batt-wrap { width: 100%; overflow: hidden; }
   .net-wrap { width: 100%; overflow-x: auto; }
@@ -295,6 +296,7 @@
     </div>
     <div class="content">
       <div id="none" class="empty">Select a connected app on the left.</div>
+      <div id="gone" class="gone hidden" role="status">This app session has disconnected. What is shown is from that session; if the app has come back, pick it again in the list.</div>
 
       <div id="tab-tweaks" class="tabpane hidden">
         <div class="row">

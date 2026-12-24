@@ -68,7 +68,7 @@ export GOWORK
 # Studio secrets (🎯T133) need Security.framework via cgo. Default on
 # darwin is CGO_ENABLED=1 when a cgo file is selected; force it so a
 # parent shell with CGO_ENABLED=0 cannot silently drop SecItem*.
-bin/spyder: $(shell find . -name '*.go' -not -path './bin/*' -not -path './cmd/*' 2>/dev/null) go.mod go.sum internal/dashboard/index.html
+bin/spyder: $(shell find . -name '*.go' -not -path './bin/*' -not -path './cmd/*' 2>/dev/null) go.mod go.sum internal/dashboard/index.html internal/dashboard/app.js
 	@mkdir -p bin
 	@set -eu; \
 	tmp=$$(mktemp bin/.spyder.build.XXXXXX); \
