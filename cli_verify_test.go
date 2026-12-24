@@ -14,13 +14,16 @@ import (
 	"testing"
 
 	"github.com/marcelocantos/spyder/internal/daemon"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 func TestCLI_VerifyTwicePrintsStatusAndSkips(t *testing.T) {
 	bin := buildSpyder(t)
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 
-	handler, _, _, logCap, appChan := daemon.Build(daemon.Config{Version: "test"})
+	var background sync.WaitGroup
+	t.Cleanup(background.Wait)
+	handler, _, _, logCap, appChan := daemon.Build(daemon.Config{Version: "test", Background: &background})
 	t.Cleanup(func() {
 		if appChan != nil {
 			appChan.Close()
@@ -142,8 +145,10 @@ steps:
 
 func TestCLI_VerifyUnattendedThenReviewDeferred(t *testing.T) {
 	bin := buildSpyder(t)
-	t.Setenv("HOME", t.TempDir())
-	handler, _, _, logCap, appChan := daemon.Build(daemon.Config{Version: "test"})
+	testhome.Set(t, t.TempDir())
+	var background sync.WaitGroup
+	t.Cleanup(background.Wait)
+	handler, _, _, logCap, appChan := daemon.Build(daemon.Config{Version: "test", Background: &background})
 	t.Cleanup(func() {
 		if appChan != nil {
 			appChan.Close()
@@ -217,6 +222,9 @@ cleanup:
 	}
 }
 
+// Keep the Go caches used by the parent build when TestMain isolates HOME.
+var buildEnv = os.Environ()
+
 // sharedSpyder is the CLI binary the tests in this package drive. It is
 // built once per test process: each `go build` links the whole daemon, and
 // three of them in a row took over ten minutes on a machine under heavy
@@ -241,6 +249,7 @@ func buildSpyder(t *testing.T) string {
 		sharedSpyder.dir = dir
 		sharedSpyder.bin = filepath.Join(dir, "spyder")
 		cmd := exec.Command("go", "build", "-o", sharedSpyder.bin, ".")
+		cmd.Env = buildEnv
 		cmd.Dir = "."
 		sharedSpyder.out, sharedSpyder.err = cmd.CombinedOutput()
 	})

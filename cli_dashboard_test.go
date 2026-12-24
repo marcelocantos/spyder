@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/localauth"
-	"github.com/marcelocantos/spyder/internal/paths"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // The launch page carries the one-time code only in the fragment, cannot be
@@ -82,7 +82,7 @@ func TestDashboardLaunchFileGoesAway(t *testing.T) {
 // `spyder dashboard` shows the daemon the credential and the nonce it just
 // wrote, and says why when it is refused.
 func TestDashboardTicket(t *testing.T) {
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Enrol string }
 		_ = json.NewDecoder(r.Body).Decode(&in)

@@ -14,13 +14,13 @@ import (
 	"testing"
 
 	"github.com/marcelocantos/spyder/internal/localauth"
-	"github.com/marcelocantos/spyder/internal/paths"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // The local-auth credential goes to a daemon on this machine only
 // (🎯T286).
 func TestLocalAuthHeaderOnlyForThisMachine(t *testing.T) {
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	cred, err := localauth.Ensure(localauth.Path())
 	if err != nil {
 		t.Fatal(err)

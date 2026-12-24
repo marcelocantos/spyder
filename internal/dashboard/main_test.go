@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	spydermcp "github.com/marcelocantos/spyder/internal/mcp"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // These tests mount the REST handler with no credential middleware and
@@ -27,5 +28,5 @@ func redeemAs(mux *http.ServeMux) {
 
 func TestMain(m *testing.M) {
 	os.Setenv(spydermcp.OwnerGateEnv, "off")
-	os.Exit(m.Run())
+	os.Exit(testhome.Run(m.Run))
 }

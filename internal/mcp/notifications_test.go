@@ -18,14 +18,14 @@ import (
 	"github.com/marcelocantos/spyder/internal/appchannel"
 	"github.com/marcelocantos/spyder/internal/health"
 	"github.com/marcelocantos/spyder/internal/notify"
-	"github.com/marcelocantos/spyder/internal/paths"
 	"github.com/marcelocantos/spyder/internal/reservations"
+	"github.com/marcelocantos/spyder/internal/testhome"
 	"github.com/marcelocantos/spyder/internal/verify"
 )
 
 func TestNotificationsResolveOfflineInventoryAndAppExec(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv(paths.DataDirEnv, root)
+	testhome.Data(t, root)
 	if err := os.WriteFile(filepath.Join(root, "inventory.json"), []byte(`[{"alias":"iPad","platform":"ios","ios_uuid":"00008103-001122334455667A","ios_coredevice":"12345678-1234-1234-1234-123456789abc"}]`), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestNotificationsResolveOfflineInventoryAndAppExec(t *testing.T) {
 }
 
 func TestNotificationSourceWiring(t *testing.T) {
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	received := make(chan notify.Event, 16)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var e notify.Event

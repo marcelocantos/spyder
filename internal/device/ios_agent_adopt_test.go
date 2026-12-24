@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/marcelocantos/spyder/internal/paths"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // 🎯T233: a previous daemon's runwda whose runner still answers is
@@ -133,7 +133,7 @@ func TestShutdown_LeavesEstablishedDeviceKitHosts(t *testing.T) {
 // first write after the daemon exits kills it with SIGPIPE, and no
 // restart could keep it.
 func TestRunDeviceKit_OutputGoesToAFile(t *testing.T) {
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	exe := filepath.Join(t.TempDir(), "ios")
 	script := "#!/bin/sh\nif [ -p /dev/stdout ]; then echo PIPE; else echo FILE; fi\nexit 3\n"
 	if err := os.WriteFile(exe, []byte(script), 0o755); err != nil {

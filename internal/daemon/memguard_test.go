@@ -34,7 +34,7 @@ func TestMemguardExit_RunawayExitsWithEvidence(t *testing.T) {
 	}
 	dir := t.TempDir()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestMemguardExit_RunawayExitsWithEvidence$")
-	cmd.Env = append(os.Environ(), memguardChildEnv+"=1", paths.DataDirEnv+"="+dir)
+	cmd.Env = append(os.Environ(), memguardChildEnv+"=1", "HOME="+dir, paths.DataDirEnv+"="+dir)
 	start := time.Now()
 	err := cmd.Run()
 	exitErr, ok := err.(*exec.ExitError)

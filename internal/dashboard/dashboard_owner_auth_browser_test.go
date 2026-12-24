@@ -17,8 +17,8 @@ import (
 	"github.com/marcelocantos/spyder/internal/dashboard"
 	"github.com/marcelocantos/spyder/internal/localauth"
 	spydermcp "github.com/marcelocantos/spyder/internal/mcp"
-	"github.com/marcelocantos/spyder/internal/paths"
 	"github.com/marcelocantos/spyder/internal/rest"
+	"github.com/marcelocantos/spyder/internal/testhome"
 	"github.com/marcelocantos/spyder/internal/vdevidle"
 )
 
@@ -31,7 +31,7 @@ import (
 func TestDashboard_OwnerCredentialFromFragment(t *testing.T) {
 	chromePath := findChrome(t)
 	t.Setenv(spydermcp.OwnerGateEnv, "")
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	const cred = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 	h := spydermcp.NewHandlerWithAdapters(listOnlyAdapter{}, listOnlyAdapter{})

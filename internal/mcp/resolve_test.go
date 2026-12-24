@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/marcelocantos/spyder/internal/device"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 const testInventory = `[
@@ -32,7 +33,7 @@ const testInventory = `[
 func newTestHandler(t *testing.T) *Handler {
 	t.Helper()
 	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
+	testhome.Set(t, tmp)
 	dir := filepath.Join(tmp, ".spyder")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
@@ -52,7 +53,7 @@ func TestHasMobileInventory(t *testing.T) {
 	if !h.HasMobileInventory() {
 		t.Fatal("test inventory has iOS+Android; HasMobileInventory should be true")
 	}
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	empty := NewHandler()
 	if empty.HasMobileInventory() {
 		t.Fatal("empty inventory should not look mobile")

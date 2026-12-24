@@ -21,6 +21,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/lanprobe"
 	"github.com/marcelocantos/spyder/internal/notify"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // lanSerial is the Android device the test inventory calls Raspberry.
@@ -138,7 +139,7 @@ func TestWiFiReconnectRefusesADeviceAnotherOwnerHolds(t *testing.T) {
 }
 
 func TestLANProbeShowsOnDevicesAndPublishesOneWay(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	received := make(chan notify.Event, 16)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var e notify.Event

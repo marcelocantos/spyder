@@ -17,8 +17,8 @@ import (
 	"github.com/marcelocantos/spyder/internal/dashboard"
 	"github.com/marcelocantos/spyder/internal/localauth"
 	spydermcp "github.com/marcelocantos/spyder/internal/mcp"
-	"github.com/marcelocantos/spyder/internal/paths"
 	"github.com/marcelocantos/spyder/internal/rest"
+	"github.com/marcelocantos/spyder/internal/testhome"
 	"github.com/marcelocantos/spyder/internal/verify"
 )
 
@@ -69,7 +69,7 @@ func (l *connTracker) closeAll() {
 func TestDashboard_OutageKeepsCredential(t *testing.T) {
 	chromePath := findChrome(t)
 	t.Setenv(spydermcp.OwnerGateEnv, "")
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	const oldCred = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	const newCred = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 

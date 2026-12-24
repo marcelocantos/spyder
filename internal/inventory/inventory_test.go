@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 const sampleInventory = `[
@@ -31,7 +33,7 @@ const sampleInventory = `[
 func withInventory(t *testing.T, contents string) *Store {
 	t.Helper()
 	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
+	testhome.Set(t, tmp)
 	if contents != "" {
 		dir := filepath.Join(tmp, ".spyder")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -207,7 +209,7 @@ func TestStore_Entries(t *testing.T) {
 
 func TestStore_ReloadsOnFileChange(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
+	testhome.Set(t, tmp)
 	dir := filepath.Join(tmp, ".spyder")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
@@ -252,7 +254,7 @@ func TestStore_ReloadsOnFileChange(t *testing.T) {
 
 func TestStore_InvalidJSONKeepsPrevious(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
+	testhome.Set(t, tmp)
 	dir := filepath.Join(tmp, ".spyder")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
@@ -311,7 +313,7 @@ func TestClassifyRaw(t *testing.T) {
 // the loaded entries without touching the file; after it, a change is seen.
 func TestStore_RecheckIntervalLimitsFileChecks(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
+	testhome.Set(t, tmp)
 	dir := filepath.Join(tmp, ".spyder")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)

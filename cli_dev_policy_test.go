@@ -9,15 +9,19 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/marcelocantos/spyder/internal/daemon"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 func TestCLIDevPolicySetFileShowClear(t *testing.T) {
 	bin := buildSpyder(t)
-	t.Setenv("HOME", t.TempDir())
-	handler, _, _, logs, apps := daemon.Build(daemon.Config{Version: "test"})
+	testhome.Set(t, t.TempDir())
+	var background sync.WaitGroup
+	t.Cleanup(background.Wait)
+	handler, _, _, logs, apps := daemon.Build(daemon.Config{Version: "test", Background: &background})
 	t.Cleanup(func() {
 		if apps != nil {
 			apps.Close()

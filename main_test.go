@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +17,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/listenaddr"
 	"github.com/marcelocantos/spyder/internal/listenpreflight"
 	"github.com/marcelocantos/spyder/internal/paths"
-	"strings"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 func TestParseServeAddr(t *testing.T) {
@@ -54,7 +55,7 @@ func TestParseServeAddr(t *testing.T) {
 // bare serve nor re-saved: the loopback bind that replaces it is what the
 // file ends up holding.
 func TestServeIgnoresRememberedNonLoopbackAddr(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	path := paths.ListenAddrPath()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
@@ -82,7 +83,7 @@ func TestServeIgnoresRememberedNonLoopbackAddr(t *testing.T) {
 // supervisor's persisted address. Run only on a local ephemeral port and
 // redirect HOME, never touch the actual daemon or ~/.spyder.
 func TestServeExplicitAddrLeavesRememberedAddr(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	path := paths.ListenAddrPath()
 	if err := listenaddr.Save(path, "127.0.0.1:3030"); err != nil {
 		t.Fatal(err)
@@ -143,7 +144,7 @@ func TestServeExplicitAddrLeavesRememberedAddr(t *testing.T) {
 // ephemeral port and redirect HOME, never touch the actual daemon or
 // ~/.spyder.
 func TestServeEnvAddrLeavesRememberedAddr(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	path := paths.ListenAddrPath()
 	if err := listenaddr.Save(path, "127.0.0.1:3030"); err != nil {
 		t.Fatal(err)

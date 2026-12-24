@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/marcelocantos/spyder/internal/rest"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // TestCLIHermeticity locks 🎯T37.6: each spyder CLI invocation is
@@ -25,7 +26,7 @@ import (
 // store — are guarded by TestCLINoStickyStateOutsideAllowList below.)
 func TestCLIHermeticity(t *testing.T) {
 	tempHome := t.TempDir()
-	t.Setenv("HOME", tempHome)
+	testhome.Set(t, tempHome)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.URL.Path, rest.Prefix) {

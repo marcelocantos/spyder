@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // Round 2 of the review of the standing-orders branch (🎯T315), P0.3: a
@@ -17,7 +19,7 @@ import (
 // place.
 func TestAnAliasEqualToAnotherDevicesIDResolvesToNothing(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testhome.Set(t, home)
 	if err := os.MkdirAll(filepath.Join(home, ".spyder"), 0o700); err != nil {
 		t.Fatal(err)
 	}

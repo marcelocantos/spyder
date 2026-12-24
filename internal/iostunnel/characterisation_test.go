@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/marcelocantos/spyder/internal/paths"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // Characterisation of tunnel ownership (🎯T272). The four legal modes are
@@ -48,7 +48,7 @@ func TestTunnelOwnershipModes(t *testing.T) {
 
 	t.Run("own child", func(t *testing.T) {
 		dir := t.TempDir()
-		t.Setenv(paths.DataDirEnv, dir)
+		testhome.Data(t, dir)
 		script := filepath.Join(dir, "fake-ios")
 		body := "#!/bin/sh\ntrap 'exit 0' TERM\nwhile true; do sleep 1; done\n"
 		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {

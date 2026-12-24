@@ -25,7 +25,7 @@ import (
 
 	"github.com/marcelocantos/spyder/internal/localauth"
 	spydermcp "github.com/marcelocantos/spyder/internal/mcp"
-	"github.com/marcelocantos/spyder/internal/paths"
+	"github.com/marcelocantos/spyder/internal/testhome"
 	"github.com/marcelocantos/spyder/internal/verify"
 	"github.com/marcelocantos/spyder/internal/wedge"
 )
@@ -66,7 +66,7 @@ var wantRoutes = []string{
 
 func buildRoutes(t *testing.T) (routedHandler, string) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	var background sync.WaitGroup
 	handler, _, _, logCapMgr, appChanMgr := Build(Config{Version: "test", Background: &background})
 	t.Cleanup(func() {
@@ -232,8 +232,7 @@ func TestRunFailsWhenIPv6LoopbackIsTaken(t *testing.T) {
 	port := strconv.Itoa(squatter.Addr().(*net.TCPAddr).Port)
 	for _, host := range []string{"127.0.0.1", "localhost", "0.0.0.0"} {
 		t.Run(host, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
-			t.Setenv(paths.DataDirEnv, t.TempDir())
+			testhome.Data(t, t.TempDir())
 			t.Setenv(DialInEnv, "off")
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
@@ -315,7 +314,6 @@ func TestDashboardSessionReach(t *testing.T) {
 	for _, gate := range []string{"", "off"} {
 		t.Run("gate="+gate, func(t *testing.T) {
 			t.Setenv(spydermcp.OwnerGateEnv, gate)
-			t.Setenv(paths.DataDirEnv, t.TempDir())
 			rh, cred := buildRoutes(t)
 			srv := httptest.NewServer(rh)
 			defer srv.Close()

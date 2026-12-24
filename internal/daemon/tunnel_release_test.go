@@ -17,7 +17,7 @@ import (
 
 	"github.com/marcelocantos/spyder/internal/health"
 	"github.com/marcelocantos/spyder/internal/iostunnel"
-	"github.com/marcelocantos/spyder/internal/paths"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // On 2026-11-24 a graceful restart left both iPhones' runners but
@@ -36,7 +36,7 @@ func TestFinishTunnel_KeepsTheTunnelForLeftRunners(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = os.RemoveAll(data) })
-			t.Setenv(paths.DataDirEnv, data)
+			testhome.Data(t, data)
 			pidFile := filepath.Join(tmp, "pid")
 			bin := filepath.Join(tmp, "ios")
 			script := "#!/bin/sh\necho $$ > " + pidFile + "\ntrap 'exit 0' TERM\nwhile true; do sleep 0.05; done\n"

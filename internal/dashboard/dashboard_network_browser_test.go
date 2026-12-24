@@ -23,8 +23,8 @@ import (
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/lanprobe"
 	spydermcp "github.com/marcelocantos/spyder/internal/mcp"
-	"github.com/marcelocantos/spyder/internal/paths"
 	"github.com/marcelocantos/spyder/internal/rest"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // listOnlyAdapter lists fixed devices; nothing else is called on it here.
@@ -69,7 +69,7 @@ func netFakeAdb(_ context.Context, args ...string) ([]byte, error) {
 func TestDashboard_NetworkTabInRealBrowser(t *testing.T) {
 	chromePath := findChrome(t)
 	dir := t.TempDir()
-	t.Setenv(paths.DataDirEnv, dir)
+	testhome.Data(t, dir)
 	if err := os.WriteFile(filepath.Join(dir, "inventory.json"),
 		[]byte(`[{"alias":"Tab A9","platform":"android","android_serial":"R8YY104M39Z"}]`), 0o600); err != nil {
 		t.Fatal(err)

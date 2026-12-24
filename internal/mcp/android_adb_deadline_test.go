@@ -17,6 +17,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/health"
 	"github.com/marcelocantos/spyder/internal/paths"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // 🎯T171: a hung adb screencap must return at the dispatch deadline and must
@@ -26,7 +27,7 @@ func TestDispatch_AndroidHungScreencap_NoSelfRestart(t *testing.T) {
 	DeadlineDeviceOp = 80 * time.Millisecond
 	t.Cleanup(func() { DeadlineDeviceOp = saveD })
 
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	if err := os.WriteFile(paths.InventoryPath(), []byte(testInventory), 0o600); err != nil {
 		t.Fatal(err)
 	}

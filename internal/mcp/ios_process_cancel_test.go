@@ -16,6 +16,7 @@ import (
 	"github.com/danielpaulus/go-ios/ios/xpc"
 	"github.com/marcelocantos/spyder/internal/device"
 	"github.com/marcelocantos/spyder/internal/paths"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 type socketProcessRead struct {
@@ -48,7 +49,7 @@ func (emptyProcesses) ListProcesses() ([]appservice.Process, error) { return nil
 // boundary is hardware channel creation; the stalled read uses go-ios's real
 // XPC codec over a duplex socket and begins only after the peer sees a request.
 func TestIOSProcessCancellation_RetiresReadAndReleasesLifecycle(t *testing.T) {
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	if err := os.WriteFile(paths.InventoryPath(), []byte(testInventory), 0600); err != nil {
 		t.Fatal(err)
 	}

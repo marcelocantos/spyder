@@ -22,7 +22,6 @@ import (
 
 	"github.com/marcelocantos/spyder/internal/dashboard"
 	"github.com/marcelocantos/spyder/internal/localauth"
-	"github.com/marcelocantos/spyder/internal/paths"
 )
 
 // TestDashboard_PasskeyUnlock is the real-browser oracle for unlocking the
@@ -43,7 +42,6 @@ func TestDashboard_PasskeyUnlock(t *testing.T) {
 		chromePath = p
 	}
 	t.Setenv("SPYDER_OWNER_GATE", "")
-	t.Setenv(paths.DataDirEnv, t.TempDir())
 	rh, cred := buildRoutes(t)
 	srv := httptest.NewServer(rh)
 	t.Cleanup(srv.Close)

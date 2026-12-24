@@ -23,6 +23,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/adbstub"
 	"github.com/marcelocantos/spyder/internal/requester"
 	"github.com/marcelocantos/spyder/internal/standing"
+	"github.com/marcelocantos/spyder/internal/testhome"
 	"github.com/marcelocantos/spyder/internal/usbmuxstub"
 )
 
@@ -50,7 +51,7 @@ func TestInstalledVersion_Live(t *testing.T) {
 	t.Setenv("ANDROID_HOME", sdk)
 	t.Setenv("ANDROID_AVD_HOME", dir)
 	t.Setenv("PATH", filepath.Join(sdk, "platform-tools")+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("SPYDER_DATA_DIR", dir)
+	testhome.Data(t, dir)
 	t.Setenv("SPYDER_IDLE_HALT", "off")
 	t.Setenv("SPYDER_IOS_TUNNEL_BINARY", filepath.Join(dir, "no-ios"))
 	t.Setenv("SPYDER_PIGEON_RELAY", "")

@@ -20,13 +20,14 @@ import (
 
 	"github.com/marcelocantos/spyder/internal/health"
 	"github.com/marcelocantos/spyder/internal/paths"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // TestSupervisor_ManagedProcessRestart uses health.Supervisor.Supervise
 // as the sole restarter (🎯T90.5.1) — iostunnel no longer runs restartLoop.
 func TestSupervisor_ManagedProcessRestart(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
+	testhome.Set(t, tmp)
 
 	attemptsPath := filepath.Join(tmp, "attempts")
 	scriptPath := filepath.Join(tmp, "fake-ios")
@@ -68,7 +69,7 @@ done
 	defer srv.Close()
 	port := ln.Addr().(*net.TCPAddr).Port
 
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	t.Cleanup(DisablePortClaimForTest())
 	s := New(scriptPath, "127.0.0.1", port)
 	m := health.New()
@@ -107,7 +108,7 @@ done
 // → Alive() false so health.Supervise will Stop+Start (🎯T90.5.1 / T84 path).
 func TestSupervisor_AliveFalseWhenRegistryWedged(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
+	testhome.Set(t, tmp)
 
 	var ok atomic.Bool
 	ok.Store(true)
@@ -139,7 +140,7 @@ while true; do sleep 1; done
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	t.Cleanup(DisablePortClaimForTest())
 	s := New(scriptPath, "127.0.0.1", port)
 	if err := s.Start(ctx); err != nil {
@@ -220,7 +221,7 @@ func TestStart_FirstProbeRespectsDeadline(t *testing.T) {
 		pidAlive = oldAlive
 		signalPID = oldSignal
 	})
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	t.Cleanup(DisablePortClaimForTest())
 
 	started := filepath.Join(t.TempDir(), "started")

@@ -22,7 +22,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/dashboard"
 	"github.com/marcelocantos/spyder/internal/localauth"
 	"github.com/marcelocantos/spyder/internal/passkey"
-	"github.com/marcelocantos/spyder/internal/paths"
+	"github.com/marcelocantos/spyder/internal/testhome"
 )
 
 // `spyder dashboard` itself, its page opened by a real browser against the
@@ -42,8 +42,7 @@ func TestDashboardCommandUnlocksAndClearsTheOldCredential(t *testing.T) {
 }
 
 func testDashboardCommand(t *testing.T, chrome string, atLocalhost bool) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv(paths.DataDirEnv, t.TempDir())
+	testhome.Data(t, t.TempDir())
 	t.Setenv("SPYDER_OWNER_GATE", "")
 	var background sync.WaitGroup
 	handler, _, _, logs, apps := daemon.Build(daemon.Config{Version: "test", Background: &background})
