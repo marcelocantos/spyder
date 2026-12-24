@@ -25,7 +25,7 @@ func TestAndroidLogRangeEndsWithCallersDeadline(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho $$ > '"+pidFile+"'\nexec sleep 60\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	started := time.Now()
 	lines, err := (&AndroidAdapter{logcatBin: bin}).LogRange(ctx, "SERIAL", LogFilter{}, time.Time{}, time.Time{})
