@@ -201,7 +201,7 @@ func TestWirelessBlockerFollowsAdvertisement(t *testing.T) {
 	if got := WirelessBlocker("PHONE"); got != "" {
 		t.Fatalf("disconnected phone still reports %q", got)
 	}
-	blockers.Store("PHONE", wirelessBlock{"stale", time.Now().Add(-time.Second)})
+	blockers.Store("PHONE", wirelessBlock{"stale", recoverToggle, time.Now().Add(-time.Second)})
 	if got := WirelessBlocker("PHONE"); got != "" {
 		t.Fatalf("stalled discovery still reports %q", got)
 	}

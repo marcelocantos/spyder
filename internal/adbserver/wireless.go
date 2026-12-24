@@ -322,13 +322,14 @@ func discover(ctx context.Context, adb string) []service {
 	return found
 }
 
-// Rejection reasons. Only an identity failure is cured by USB enrolment;
+// Rejection reasons. Only a key or identity failure is cured over USB;
 // saying "reconnect USB" for an unreachable endpoint sends the owner to
 // plug in a phone that is already enrolled.
 const (
 	rejectUnproven    = "rejected wireless attachment: it did not prove the enrolled identity; reconnect USB to enroll"
 	rejectNoRoute     = "rejected wireless attachment: the adb server has no route to the device although it advertises on this LAN"
 	rejectConnectFail = "rejected wireless attachment: adb connect failed"
+	rejectUnpaired    = "rejected wireless attachment: the phone does not accept this Mac's adb key; connect it by USB once and allow debugging"
 )
 
 // connectFailure names why adb connect did not attach, from its output
@@ -339,7 +340,10 @@ func connectFailure(out string, err error) string {
 	if strings.Contains(out, "No route to host") {
 		return rejectNoRoute
 	}
-	if err != nil || strings.Contains(out, "failed to connect") || strings.Contains(out, "failed to authenticate") {
+	if strings.Contains(out, "failed to authenticate") {
+		return rejectUnpaired
+	}
+	if err != nil || strings.Contains(out, "failed to connect") {
 		return rejectConnectFail
 	}
 	return rejectUnproven
@@ -407,13 +411,13 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 			// genuine phone from an impostor, and the attachment may be
 			// another daemon's: leave it alone.
 			if _, err := loadKey(expected); err != nil {
-				noteBlocked(expected, neverEnrolled)
+				noteBlocked(expected, neverEnrolled, recoverUSB)
 				seen[t.Name] = true
 				continue
 			}
 			if t.frame == nil || t.frame == attachments.Load() {
 				reject(ctx, adb, t.Name, rejectUnproven, "")
-				noteBlocked(expected, "its Wi-Fi attachment did not prove the identity enrolled over USB; connect it by USB once to enroll it again")
+				noteBlocked(expected, "its Wi-Fi attachment did not prove the identity enrolled over USB; connect it by USB once to enroll it again", recoverUSB)
 				seen[t.Name] = true
 			}
 			continue
@@ -432,11 +436,15 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 		seen[s.address] = true
 		if _, err := loadKey(id); err != nil {
 			slog.Debug("adb: connect USB once to enroll wireless device", "device", id)
-			noteBlocked(id, neverEnrolled)
+			noteBlocked(id, neverEnrolled, recoverUSB)
 			continue
 		}
 		if ok, why := reconnects.allow(id, s.address, now()); !ok {
-			noteBlocked(id, why)
+			helps := recoverUSB // the delay follows a failed identity proof
+			if reconnects.dropping(id, now()) {
+				helps = recoverResume
+			}
+			noteBlocked(id, why, helps)
 			continue
 		}
 		// adb connect can exit zero on failure. Re-read the transport
@@ -454,20 +462,25 @@ func connect(ctx context.Context, adb string, inv *inventory.Store, found []serv
 			}
 		}
 		if !connected[id] {
-			why := connectFailure(out, err)
+			why, helps := connectFailure(out, err), recoverToggle
 			detail := out
 			if detail == "" && err != nil {
 				detail = err.Error()
 			}
+			if why == rejectUnpaired {
+				helps = recoverUSB
+			}
 			if why == rejectNoRoute {
-				why = "rejected wireless attachment: " + noteNoRoute(ctx, DefaultAddr, id, s.address)
+				why, helps = noteNoRoute(ctx, DefaultAddr, id, s.address)
+				why = "rejected wireless attachment: " + why
 			}
 			reject(ctx, adb, s.address, why, detail)
 			short := strings.TrimPrefix(why, "rejected wireless attachment: ")
 			if why == rejectUnproven {
 				reconnects.failed(id, s.address, short, now())
+				helps = recoverUSB
 			}
-			noteBlocked(id, short)
+			noteBlocked(id, short, helps)
 			continue
 		}
 		noteReachable(id, s.address)

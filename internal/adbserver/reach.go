@@ -4,6 +4,7 @@
 package adbserver
 
 import (
+	"strings"
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/inventory"
@@ -18,7 +19,9 @@ type reachState struct {
 	since      time.Time // first seen unusable; zero while usable or gone
 	advertised time.Time
 	raised     bool
-	known      bool // this process has said something about the notice
+	known      bool      // this process has said something about the notice
+	helps      recovery  // what the raised notice asks for
+	changed    time.Time // since when something else would help
 }
 
 // reachWatch keeps one notice up while a personal device is here but
@@ -71,25 +74,59 @@ func (w *reachWatch) observe(inv *inventory.Store, advertised, usable map[string
 			// A missed discovery round decides nothing.
 		case s.since.IsZero():
 			s.since = now
-		case !s.raised && now.Sub(s.since) >= unreachableAfter:
+		case usable[id]:
+			// A suspended device attached for the moment: the next round
+			// says whether it was dropped again.
+		case now.Sub(s.since) >= unreachableAfter:
+			why, helps := wirelessBlocker(id)
+			if s.raised {
+				if helps == s.helps {
+					s.changed = time.Time{}
+					break
+				}
+				// The cause changed, so the notice asks for the wrong
+				// thing. Say so once it has settled.
+				if s.changed.IsZero() {
+					s.changed = now
+				}
+				if now.Sub(s.changed) < flapWindow {
+					break
+				}
+			}
 			name := e.Alias
 			if name == "" {
 				name = id
 			}
-			body := WirelessBlocker(id)
-			if body == "" {
-				body = "it is on Wi-Fi but has no usable attachment"
-			}
-			resume := "spyder wifi_resume --device=" + notice.ShellQuote(name)
-			_ = w.sink.Raise(notice.Notice{
-				Key:   unreachableKey(id),
-				Title: "Spyder cannot reach " + name + " over Wi-Fi",
-				Body: "Since " + s.since.Format("15:04") + ": " + body + ". Installs for it wait; spyder keeps retrying. " +
-					"To retry now run `" + resume + "`; if that fails, turn Wireless debugging off and on.",
-				Run:      []string{resume},
-				Severity: notice.SeverityWarning,
-			})
-			s.raised, s.known = true, true
+			_ = w.sink.Raise(unreachableNotice(id, name, why, helps, s.since))
+			s.raised, s.known, s.helps, s.changed = true, true, helps, time.Time{}
 		}
 	}
+}
+
+// unreachableNotice tells the owner why, and asks only for what helps
+// against that. The retry button is for a delay a retry clears.
+func unreachableNotice(id, name, why string, helps recovery, since time.Time) notice.Notice {
+	if why == "" {
+		why = "it is on Wi-Fi but has no usable attachment"
+	}
+	n := notice.Notice{
+		Key:      unreachableKey(id),
+		Title:    "Spyder cannot reach " + name + " over Wi-Fi",
+		Severity: notice.SeverityWarning,
+	}
+	next := ""
+	switch helps {
+	case recoverResume:
+		resume := resumeCommand(name)
+		n.Run = []string{resume}
+		next = "Installs for it wait; spyder keeps retrying. To retry now run `" + resume + "`; if that fails, turn Wireless debugging off and on."
+	case recoverToggle:
+		next = "Installs for it wait; spyder keeps retrying. If it stays like this, turn Wireless debugging off and on."
+	case recoverWait:
+		next = "Installs for it wait; spyder keeps retrying."
+	case recoverUSB, recoverMac: // why already says what to do
+		next = "Installs for it wait until then."
+	}
+	n.Body = "Since " + since.Format("15:04") + ": " + strings.TrimSuffix(why, ".") + ". " + next
+	return n
 }

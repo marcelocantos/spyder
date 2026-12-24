@@ -93,7 +93,7 @@ func (g *reconnectGovernor) allow(id, endpoint string, now time.Time) (bool, str
 	if s := g.m[id]; s != nil && now.Before(s.next) {
 		why := "its Wi-Fi attachment keeps being dropped right after each reconnect"
 		if s.suspended {
-			why += ", so spyder now retries only occasionally to spare its notifications (`spyder wifi_resume` retries now)"
+			why += ", so spyder now retries only occasionally to spare its notifications"
 		}
 		return false, why + "; next attempt at " + s.next.Format("15:04:05")
 	}
@@ -101,6 +101,16 @@ func (g *reconnectGovernor) allow(id, endpoint string, now time.Time) (bool, str
 		return false, f.why + "; next attempt at " + f.next.Format("15:04:05")
 	}
 	return true, ""
+}
+
+// dropping reports whether id waits out a delay because its attachments
+// keep being dropped: the one delay a retry (Resume) does something about.
+// A failed identity proof is also delayed, but enrolment over USB cures it.
+func (g *reconnectGovernor) dropping(id string, now time.Time) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	s := g.m[id]
+	return s != nil && now.Before(s.next)
 }
 
 // connected records a successful reconnect of id at endpoint.

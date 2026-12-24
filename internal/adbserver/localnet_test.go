@@ -83,7 +83,7 @@ const (
 func TestNoRouteIsSuspectedUntilConfirmed(t *testing.T) {
 	setupLocalNet(t)
 	for range confirmFailures + 2 {
-		why := noteNoRoute(context.Background(), DefaultAddr, "FOLD", foldEP)
+		why, _ := noteNoRoute(context.Background(), DefaultAddr, "FOLD", foldEP)
 		if !strings.HasPrefix(why, "suspected:") || strings.Contains(why, "reconnect USB") {
 			t.Fatalf("reason = %q", why)
 		}
@@ -95,7 +95,7 @@ func TestNoRouteIsSuspectedUntilConfirmed(t *testing.T) {
 		t.Fatalf("state %q, want suspected", st.State)
 	}
 	ageEvidence(foldEP, confirmWindow)
-	why := noteNoRoute(context.Background(), DefaultAddr, "FOLD", foldEP)
+	why, _ := noteNoRoute(context.Background(), DefaultAddr, "FOLD", foldEP)
 	if !strings.Contains(why, "no Local Network access") {
 		t.Fatalf("confirmed reason = %q", why)
 	}
@@ -141,7 +141,7 @@ func TestEvidenceIsPerEndpoint(t *testing.T) {
 func TestNoRouteNobodyReachesIsHostFault(t *testing.T) {
 	h := setupLocalNet(t)
 	h.dialErr.Store(dialResult{errors.New("connect: no route to host")})
-	why := noteNoRoute(context.Background(), DefaultAddr, "FOLD", foldEP)
+	why, _ := noteNoRoute(context.Background(), DefaultAddr, "FOLD", foldEP)
 	if !strings.Contains(why, "neither Spyder nor") {
 		t.Fatalf("reason = %q", why)
 	}

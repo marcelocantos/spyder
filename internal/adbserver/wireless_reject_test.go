@@ -9,7 +9,7 @@ func TestConnectFailureNamesTheCause(t *testing.T) {
 	for _, tc := range []struct{ out, want string }{
 		{"failed to connect to '192.168.1.225:39353': No route to host", rejectNoRoute},
 		{"failed to connect to '192.168.1.225:39353': Connection refused", rejectConnectFail},
-		{"failed to authenticate to 192.168.1.225:39353", rejectConnectFail},
+		{"failed to authenticate to 192.168.1.225:39353", rejectUnpaired},
 		{"connected to 192.168.1.225:39353", rejectUnproven},
 		{"", rejectUnproven},
 	} {

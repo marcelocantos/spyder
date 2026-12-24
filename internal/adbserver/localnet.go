@@ -364,7 +364,7 @@ func chargedToSpyder(path string) bool {
 // noteNoRoute records one "No route to host" from adb connect and returns
 // the reason for the rejection log. Only a confirmed fault asks the
 // supervisor for a restart; one transient failure never does.
-func noteNoRoute(ctx context.Context, addr, device, endpoint string) string {
+func noteNoRoute(ctx context.Context, addr, device, endpoint string) (string, recovery) {
 	dialErr := dialer(ctx, endpoint)
 	pid := cachedServerPID(addr)
 	_, charged := chargeOf(pid)
@@ -407,12 +407,12 @@ func noteNoRoute(ctx context.Context, addr, device, endpoint string) string {
 	ev := st.Endpoints[endpoint]
 	switch ev.State {
 	case EndpointConfirmed:
-		return st.Detail
+		return st.Detail, recoverMac
 	case EndpointUnreachable:
-		return fmt.Sprintf("neither Spyder nor the adb server reaches %s (%v)", endpoint, ev.SpyderError)
+		return fmt.Sprintf("neither Spyder nor the adb server reaches %s (%v)", endpoint, ev.SpyderError), recoverToggle
 	}
 	return fmt.Sprintf("suspected: the adb server (pid %d, charged to %s) has no route to %s although Spyder reaches it (%d failure(s))",
-		pid, orUnknown(charged), endpoint, ev.Failures)
+		pid, orUnknown(charged), endpoint, ev.Failures), recoverWait
 }
 
 // noteReachable records a verified wireless attachment: that phone's

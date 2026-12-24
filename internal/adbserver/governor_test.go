@@ -63,7 +63,7 @@ func flapped(t *testing.T) (*reconnectGovernor, time.Time) {
 		g.connected("FOLD", at1, true, clock)
 	}
 	g.advertised("FOLD", at1, clock)
-	if ok, why := g.allow("FOLD", at1, clock); ok || !strings.Contains(why, "wifi_resume") {
+	if ok, why := g.allow("FOLD", at1, clock); ok || !strings.Contains(why, "only occasionally") || !g.dropping("FOLD", clock) {
 		t.Fatalf("not suspended: %q", why)
 	}
 	return g, clock

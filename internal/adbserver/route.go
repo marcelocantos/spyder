@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/inventory"
+	"github.com/marcelocantos/spyder/internal/notice"
 )
 
 // Unattended work over Wi-Fi (🎯T322).
@@ -263,26 +264,59 @@ func Mismatched(stdout, stderr []byte) bool {
 // discovery loop last saw it. Cleared when an attachment proves itself.
 type wirelessBlock struct {
 	why   string
+	helps recovery
 	until time.Time
+}
+
+// recovery is what helps against a blocker. It is recorded where the cause
+// is known, so that no notice offers a step that cannot help.
+type recovery int
+
+const (
+	// recoverToggle: spyder retries every round; if that is not enough,
+	// Wireless debugging off and on gives the phone a new port.
+	recoverToggle recovery = iota
+	// recoverResume: spyder is waiting out a delay that Resume clears.
+	recoverResume
+	// recoverUSB: only a USB connection enrols the phone. The reason says so.
+	recoverUSB
+	// recoverMac: the fault is on this Mac, and the reason says what to do.
+	recoverMac
+	// recoverWait: not yet diagnosed; spyder keeps retrying.
+	recoverWait
+)
+
+// resumeCommand retries one device's reconnects. device is an alias or serial.
+func resumeCommand(device string) string {
+	return "spyder wifi_resume --device=" + notice.ShellQuote(device)
 }
 
 var blockers sync.Map // id -> wirelessBlock
 
 // Bound stale diagnoses even when discovery itself stops or stalls.
-func noteBlocked(id, why string) {
-	blockers.Store(id, wirelessBlock{why, time.Now().Add(3 * discoveryInterval)})
+func noteBlocked(id, why string, helps recovery) {
+	blockers.Store(id, wirelessBlock{why, helps, time.Now().Add(3 * discoveryInterval)})
 }
 func clearBlocked(id string) { blockers.Delete(id) }
 
 // WirelessBlocker says why the device advertises on Wi-Fi but Spyder
 // cannot use that, or "" when nothing is known against it.
 func WirelessBlocker(id string) string {
+	why, helps := wirelessBlocker(id)
+	if helps == recoverResume {
+		why += " (`" + resumeCommand(id) + "` retries now)"
+	}
+	return why
+}
+
+// wirelessBlocker is the reason alone, and what helps.
+func wirelessBlocker(id string) (string, recovery) {
 	if v, ok := blockers.Load(id); ok {
 		b := v.(wirelessBlock)
 		if time.Now().Before(b.until) {
-			return b.why
+			return b.why, b.helps
 		}
 		blockers.CompareAndDelete(id, b)
 	}
-	return ""
+	return "", recoverToggle
 }
