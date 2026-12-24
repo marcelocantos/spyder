@@ -81,6 +81,8 @@ async function isOwnerRefusal(res) {
 function noteOwnerRefusal() {
   try { localStorage.removeItem(AUTH_KEY); } catch (e) {}
   $("authbar").classList.remove("hidden");
+  // A table still waiting for its first answer will not get one.
+  for (const td of document.querySelectorAll("td")) if (td.textContent.startsWith("Loading")) td.textContent = LOCKED;
 }
 // What an owner control says in place while the tab is locked; the bar at
 // the top carries the one thing to do.
