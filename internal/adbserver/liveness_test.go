@@ -263,3 +263,20 @@ func TestLivenessDropsOnlyTheDead(t *testing.T) {
 		}
 	})
 }
+
+// lsof leaves a helper behind that holds its output open. Asking which
+// process is the adb server must still end on time, or discovery stops.
+func TestServerPIDIsBoundedWhenLsofHangs(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "lsof"), []byte("#!/bin/sh\nsleep 15 &\nwait\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	start := time.Now()
+	if pid := serverPID("127.0.0.1:5037"); pid != 0 {
+		t.Fatalf("pid %d from an lsof that said nothing", pid)
+	}
+	if took := time.Since(start); took > lsofTimeout+5*time.Second {
+		t.Fatalf("took %s", took)
+	}
+}

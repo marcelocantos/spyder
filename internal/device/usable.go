@@ -219,6 +219,7 @@ func transportServer(ctx context.Context, platform string) string {
 	default:
 		return ""
 	}
+	cmd.WaitDelay = 100 * time.Millisecond // lsof's helper outlives it and holds the output open
 	out, err := cmd.Output()
 	pid := strings.TrimSpace(string(out))
 	if err != nil {

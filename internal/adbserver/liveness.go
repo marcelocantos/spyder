@@ -217,7 +217,7 @@ func (l *liveness) check(ctx context.Context, adb string, advertised map[string]
 		spacing := min(livenessBase<<min(a.quiet, 8), livenessMax)
 		a.doubt, a.next = "", now.Add(spacing)
 		a.quiet++
-		slog.Info("adb: a wireless attachment in doubt answered", "device", a.id, "endpoint", a.t.Name, "doubt", why, "next_check_in", spacing)
+		slog.Info("adb: a wireless attachment in doubt was not silent", "device", a.id, "endpoint", a.t.Name, "doubt", why, "next_check_in", spacing)
 	}
 }
 

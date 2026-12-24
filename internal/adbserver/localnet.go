@@ -336,7 +336,11 @@ func serverPID(addr string) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), lsofTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "lsof", "-nP", "-t", "-iTCP:"+port, "-sTCP:LISTEN").Output()
+	cmd := exec.CommandContext(ctx, "lsof", "-nP", "-t", "-iTCP:"+port, "-sTCP:LISTEN")
+	// lsof forks a helper that outlives it and holds the output open; on a
+	// busy Mac that stopped wireless discovery for over a minute (🎯T357).
+	cmd.WaitDelay = 100 * time.Millisecond
+	out, err := cmd.Output()
 	if err != nil {
 		return 0
 	}
