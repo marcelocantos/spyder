@@ -237,7 +237,7 @@ var hostArgName = regexp.MustCompile(`(^|_)(path|out|output|file|dir|cwd|glob|in
 // covers it. A new verb fails here until someone classifies it.
 func TestOwnerGateClassifiesEveryVerb(t *testing.T) {
 	h := NewHandler()
-	verbs := map[string]bool{LogStreamVerb: true, VerifyReportRoute: true, VerifyFeedRoute: true, StreamStatsRoute: true, StreamSessionsRoute: true}
+	verbs := map[string]bool{LogStreamVerb: true, VerifyReportRoute: true, VerifyFeedRoute: true, StreamStatsRoute: true, StreamSessionsRoute: true, PasskeyRegisterRoute: true}
 	for name := range h.toolHandlers() {
 		verbs[name] = true
 	}

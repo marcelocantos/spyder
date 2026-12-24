@@ -87,6 +87,10 @@ const (
 // /verify/runs/<id>/report.json) in verbRules, gated like verify_report.
 const VerifyReportRoute = "verify_report_http"
 
+// PasskeyRegisterRoute names the routes that add a passkey which unlocks
+// the dashboard (POST /auth/register and its challenge).
+const PasskeyRegisterRoute = "passkey_register_http"
+
 // verbRules is every verb and gated route. A name not here is refused to
 // a caller without the credential.
 var verbRules = map[string]verbRule{
@@ -262,11 +266,12 @@ var verbRules = map[string]verbRule{
 	"wifi_resume":             ownerVerb(ownDrives),
 
 	// --- routes that are not verbs ---
-	LogStreamVerb:       ownerVerb("streams a device's log"),
-	VerifyReportRoute:   ownerVerb(ownVerify),
-	VerifyFeedRoute:     ownerVerb(ownVerify),
-	StreamStatsRoute:    ownerVerb(ownReads),
-	StreamSessionsRoute: ownerVerb("lists the network addresses of stream peers"),
+	LogStreamVerb:        ownerVerb("streams a device's log"),
+	VerifyReportRoute:    ownerVerb(ownVerify),
+	VerifyFeedRoute:      ownerVerb(ownVerify),
+	StreamStatsRoute:     ownerVerb(ownReads),
+	StreamSessionsRoute:  ownerVerb("lists the network addresses of stream peers"),
+	PasskeyRegisterRoute: ownerVerb("registers a key that unlocks every owner action"),
 }
 
 // openVerbArgs are arguments that make an open verb need the credential.

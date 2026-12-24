@@ -99,7 +99,9 @@
            border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; max-width: 360px; }
   .toast.err { border-color: var(--err); color: var(--err); }
   .authbar { padding: 8px 14px; background: var(--panel2); border-bottom: 2px solid var(--err); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 13px; }
-  .authbar.hidden { display: none; }
+  .authbar.hidden, .authbar .hidden { display: none; }
+  .authbar.setup { border-bottom: 1px solid var(--line); }
+  .authrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
   .authcmd { display: flex; align-items: center; gap: 8px; }
   .authcmd code { background: #000; border: 1px solid var(--line); border-radius: 4px; padding: 4px 10px; font-family: var(--mono); user-select: all; }
   .tab.na { opacity: .45; }
@@ -258,8 +260,16 @@
 
   <div class="main">
     <div id="authbar" class="authbar hidden" role="alert">
-      <span>This tab is locked. To unlock it, run this in Terminal:</span>
-      <span class="authcmd"><code id="auth-cmd">spyder dashboard</code><button type="button" class="sm" id="auth-copy">Copy</button></span>
+      <button type="button" id="auth-unlock" class="hidden">Unlock with Touch ID</button>
+      <span id="auth-msg" class="hidden"></span>
+      <div id="auth-terminal" class="authrow">
+        <span>This tab is locked. To unlock it, run this in Terminal:</span>
+        <span class="authcmd"><code id="auth-cmd">spyder dashboard</code><button type="button" class="sm" id="auth-copy">Copy</button></span>
+      </div>
+    </div>
+    <div id="setupbar" class="authbar setup hidden">
+      <button type="button" id="auth-setup">Set up Touch ID</button>
+      <span id="setup-msg">Unlock this dashboard with your finger from now on, without Terminal.</span>
     </div>
     <div class="tabs" id="tabs">
       <div class="tab sel" data-tab="tweaks">Tweaks</div>

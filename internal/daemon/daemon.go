@@ -46,6 +46,7 @@ import (
 	spydermcp "github.com/marcelocantos/spyder/internal/mcp"
 	"github.com/marcelocantos/spyder/internal/memguard"
 	"github.com/marcelocantos/spyder/internal/notify"
+	"github.com/marcelocantos/spyder/internal/passkey"
 	"github.com/marcelocantos/spyder/internal/paths"
 	"github.com/marcelocantos/spyder/internal/pending"
 	"github.com/marcelocantos/spyder/internal/pigeonback"
@@ -407,7 +408,11 @@ func Run(ctx context.Context, cfg Config) error {
 	// local process could bind [::1] on this port and collect the requests
 	// those clients send, the owner's credential included. So the daemon
 	// holds that address too.
-	startIPv6Twin(cfg.Addr, srv)
+	if port := startIPv6Twin(cfg.Addr, srv); port != "" {
+		if rh, ok := httpHandler.(routedHandler); ok {
+			rh.passkeys.Enable(port)
+		}
+	}
 	stopDeviceRelay := startDeviceRelay(cfg.Addr, mcpHandler)
 	defer stopDeviceRelay()
 	if cfg.ProbeSudoGrants != nil {
@@ -674,10 +679,6 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 		rest.NewHandlerWithCommentary(handler, appChanMgr))
 	// 🎯T91.5 the single-page dashboard over the app-channel surface.
 	// REST for mutations; 🎯T139 Verify live feed at /ws/verify.
-	dash := dashboard.NewHandler()
-	const dashReason = "the page and its script carry no data; every call they make is gated like any other caller's"
-	routes.open(dashboard.Path, dashReason, dash)
-	routes.open(dashboard.Path+"/", dashReason, dash)
 	if handler != nil {
 		routes.owner(verify.WSPath, spydermcp.VerifyFeedRoute, handler.VerifyHub().HandleWS)
 		// The report carries what verify_report does, and is gated the same.
@@ -721,6 +722,17 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 			"path", localauth.Path(), "error", err)
 	}
 	spydermcp.WarnIfOwnerGateOff()
+	// Touch ID unlock for the dashboard: off until Run holds localhost.
+	keys := passkey.New(filepath.Join(paths.Base(), "passkeys.json"), cred)
+	dash := keys.Redirect(dashboard.NewHandler())
+	const dashReason = "the page and its script carry no data; every call they make is gated like any other caller's"
+	routes.open(dashboard.Path, dashReason, dash)
+	routes.open(dashboard.Path+"/", dashReason, dash)
+	routes.openFunc("/auth/status", "says only whether a passkey can be used here, and the ids of registered keys, which unlock nothing by themselves", keys.Status)
+	routes.openFunc("/auth/unlock/challenge", "a random challenge, useless without a registered key", keys.Challenge)
+	routes.openFunc("/auth/unlock", "answers with the credential only to an assertion signed, with the user verified, by a key the owner registered", keys.Unlock)
+	routes.owner("/auth/register/challenge", spydermcp.PasskeyRegisterRoute, keys.RegisterChallenge)
+	routes.owner("/auth/register", spydermcp.PasskeyRegisterRoute, keys.Register)
 	guard := hostguard.New(hostguard.ConfigFromEnv(cfg.Addr))
 	guarded := guard.Wrap(localauth.Middleware(cred, routes.mux))
 	all := routes.routes
@@ -733,7 +745,7 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 		handler.SetDeviceRelayHandler(guard.Wrap(deviceRoutes.mux))
 		all = append(all, deviceRoutes.routes...)
 	}
-	return routedHandler{Handler: guarded, routes: all}, resvStore, handler, logCapMgr, appChanMgr
+	return routedHandler{Handler: guarded, routes: all, passkeys: keys}, resvStore, handler, logCapMgr, appChanMgr
 }
 
 // buildPigeon creates the pigeon backend (🎯T93.2), or returns why it cannot
@@ -1073,16 +1085,18 @@ func listenIPv6Twin(addr string) (net.Listener, error) {
 
 // startIPv6Twin serves srv on [::1] beside an IPv4 addr, and records in
 // health when it cannot (so status and doctor show it, not only the log).
-func startIPv6Twin(addr string, srv *http.Server) {
+// It returns the port when the daemon now holds both loopback addresses on
+// it, and "" otherwise.
+func startIPv6Twin(addr string, srv *http.Server) string {
 	ln6, err := listenIPv6Twin(addr)
 	if err != nil {
 		slog.Error("the daemon does not hold [::1] on its port; a client that dials localhost may reach whatever does, and send it the owner's credential. Point clients at 127.0.0.1 (`spyder local-auth` shows the setup)",
 			"addr", addr, "error", err)
 		spydermcp.SetListenIssue("ipv6-twin", ipv6TwinIssue(err))
-		return
+		return ""
 	}
 	if ln6 == nil {
-		return
+		return ""
 	}
 	slog.Info("spyder also listening", "addr", ln6.Addr().String())
 	go func() {
@@ -1091,6 +1105,8 @@ func startIPv6Twin(addr string, srv *http.Server) {
 			spydermcp.SetListenIssue("ipv6-twin", ipv6TwinIssue(err))
 		}
 	}()
+	_, port, _ := net.SplitHostPort(addr)
+	return port
 }
 
 // ipv6TwinIssue is what health, status and doctor say when the daemon does

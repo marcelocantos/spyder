@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	spydermcp "github.com/marcelocantos/spyder/internal/mcp"
+	"github.com/marcelocantos/spyder/internal/passkey"
 	"github.com/marcelocantos/spyder/internal/rest"
 )
 
@@ -101,6 +102,8 @@ func (t *routeTable) openFunc(pattern, reason string, h http.HandlerFunc) {
 type routedHandler struct {
 	http.Handler
 	routes []Route
+	// passkeys is enabled once Run holds localhost.
+	passkeys *passkey.Service
 }
 
 // Routes returns every route the daemon's listeners serve.

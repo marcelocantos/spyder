@@ -115,6 +115,7 @@ function noteOwnerRefusal(refused) {
   $("authbar").classList.remove("hidden");
   // A table still waiting for its first answer will not get one.
   for (const td of document.querySelectorAll("td.loading")) { td.textContent = LOCKED; td.classList.remove("loading"); }
+  renderAuth();
 }
 // What an owner control says in place while the tab is locked; the bar at
 // the top carries the one thing to do.
@@ -131,10 +132,89 @@ $("auth-copy").onclick = async () => {
 // Another tab of this dashboard was unlocked: this one can use what it
 // stored, so it unlocks too without a reload.
 window.addEventListener("storage", (ev) => {
-  if (ev.key !== AUTH_KEY || !storedAuth()) return;
+  if (ev.key === AUTH_KEY && storedAuth()) unlocked();
+});
+function unlocked() {
   onUnlock();
   showTab(curTab, true);
-});
+}
+
+// ---- Touch ID -------------------------------------------------------------
+// A passkey on this Mac unlocks a plain tab. It can be added only from an
+// unlocked tab; the daemon then answers a signed assertion with the same
+// credential `spyder dashboard` hands over.
+let passkeys = {available: false, ids: []};
+const toB64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const fromB64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+async function loadPasskeys() {
+  try {
+    const res = await fetch("/auth/status", {cache: "no-store"});
+    const st = await res.json();
+    const can = !!window.PublicKeyCredential && location.hostname === "localhost";
+    passkeys = {available: can && !!st.available, ids: st.ids || []};
+  } catch (e) { passkeys = {available: false, ids: []}; }
+  renderAuth();
+}
+// Locked: one Touch ID button when a key exists, else the Terminal command.
+// Unlocked with no key yet: the offer to add one.
+function renderAuth() {
+  const touch = passkeys.available && passkeys.ids.length > 0;
+  $("auth-unlock").classList.toggle("hidden", !touch);
+  $("auth-terminal").classList.toggle("hidden", touch && $("auth-msg").classList.contains("hidden"));
+  const offer = passkeys.available && !passkeys.ids.length && !!storedAuth();
+  $("setupbar").classList.toggle("hidden", !offer);
+}
+function authFailed(el, what) {
+  el.textContent = what;
+  el.classList.remove("hidden");
+  renderAuth();
+}
+async function authPost(path, body, headers) {
+  const res = await fetch(path, {method: "POST", cache: "no-store", headers: headers || {}, body: body && JSON.stringify(body)});
+  let out = {};
+  try { out = await res.json(); } catch (e) {}
+  if (res.status === 403 && out.error === "owner_credential_required") { noteOwnerRefusal(); throw new Error(LOCKED); }
+  if (!res.ok) throw new Error(out.error || ("HTTP " + res.status));
+  return out;
+}
+$("auth-unlock").onclick = async () => {
+  $("auth-msg").classList.add("hidden");
+  renderAuth();
+  try {
+    const {challenge} = await authPost("/auth/unlock/challenge");
+    const got = await navigator.credentials.get({publicKey: {
+      challenge: fromB64(challenge), rpId: "localhost", userVerification: "required",
+      allowCredentials: passkeys.ids.map(id => ({type: "public-key", id: fromB64(id)})),
+    }});
+    const {credential} = await authPost("/auth/unlock", {
+      id: toB64(got.rawId), client_data: toB64(got.response.clientDataJSON),
+      auth_data: toB64(got.response.authenticatorData), signature: toB64(got.response.signature),
+    });
+    localStorage.setItem(AUTH_KEY, credential);
+    unlocked();
+  } catch (e) {
+    authFailed($("auth-msg"), e.name === "NotAllowedError" ? "Touch ID was cancelled." : "Touch ID did not work: " + e.message);
+  }
+};
+$("auth-setup").onclick = async () => {
+  try {
+    const {challenge} = await authPost("/auth/register/challenge", null, ownerHeaders({}));
+    const made = await navigator.credentials.create({publicKey: {
+      challenge: fromB64(challenge), rp: {id: "localhost", name: "spyder"},
+      user: {id: new TextEncoder().encode("spyder-owner"), name: "spyder owner", displayName: "spyder owner"},
+      pubKeyCredParams: [{type: "public-key", alg: -7}], attestation: "none",
+      authenticatorSelection: {authenticatorAttachment: "platform", userVerification: "required", residentKey: "preferred"},
+    }});
+    await authPost("/auth/register", {
+      id: toB64(made.rawId), client_data: toB64(made.response.clientDataJSON),
+      auth_data: toB64(made.response.getAuthenticatorData()), public_key: toB64(made.response.getPublicKey()),
+    }, ownerHeaders({}));
+    await loadPasskeys();
+    toast("Touch ID is set up.");
+  } catch (e) {
+    $("setup-msg").textContent = e.name === "NotAllowedError" ? "Touch ID was cancelled." : "Touch ID was not set up: " + e.message;
+  }
+};
 // One authenticated read of an owner route: "refused" (the daemon said 403
 // owner_credential_required), "up" (it answered anything else) or "down"
 // (no answer at all: the daemon is restarting or the network is out).
@@ -1899,6 +1979,7 @@ async function answerVerifyGate(gate, choice, card) {
 
 refreshApps();
 setInterval(refreshApps, 5000);
+loadPasskeys();
 $("verify-lightbox").onclick = () => $("verify-lightbox").classList.add("hidden");
 document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") $("verify-lightbox").classList.add("hidden"); });
 startVerifyWS();

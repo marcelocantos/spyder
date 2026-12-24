@@ -150,7 +150,13 @@ returns `owner_credential_required: …` and says how to get through.
   address bar (the launch file is deleted after 20 seconds). Opened any
   other way, the dashboard's reads work and its owner actions (tweaks,
   the app log, Verify, stream bandwidth, Wi-Fi, idle halt) are locked: a
-  bar at the top gives the command to run, with a Copy button. The page runs one script file with no inline script
+  bar at the top gives the command to run, with a Copy button.
+- **Touch ID**: an unlocked tab offers *Set up Touch ID*, which registers a
+  passkey for this Mac (registration needs the credential). From then on a
+  locked tab has one button, *Unlock with Touch ID*. The dashboard is then
+  served at `http://localhost:PORT` (a passkey cannot belong to an IP
+  address), and only by a daemon that holds both `127.0.0.1` and `::1`.
+  Deleting `~/.spyder/passkeys.json` revokes every passkey. The page runs one script file with no inline script
   and a Content-Security-Policy that refuses anything else; it shows app
   text as text.
 - **Name the daemon as `127.0.0.1`**, never `localhost`: a client that
