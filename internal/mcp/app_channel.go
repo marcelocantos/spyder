@@ -632,6 +632,12 @@ func (h *Handler) handleAppStateCaptureList(args map[string]any) (*mcpgo.CallToo
 }
 
 func (h *Handler) handleAppState(args map[string]any) (*mcpgo.CallToolResult, error) {
+	return h.handleAppStateContext(context.Background(), args)
+}
+
+// handleAppStateContext stops waiting when its caller does: a read changes
+// nothing in the app, and one in the background answers nothing.
+func (h *Handler) handleAppStateContext(ctx context.Context, args map[string]any) (*mcpgo.CallToolResult, error) {
 	s, errRes := h.requireSession(args)
 	if errRes != nil {
 		return errRes, nil
@@ -641,7 +647,7 @@ func (h *Handler) handleAppState(args map[string]any) (*mcpgo.CallToolResult, er
 		return nil, err
 	}
 	selectExpr := optString(args, "select")
-	res, err := s.Call(context.Background(), appchannel.MethodStateQuery, map[string]string{"slice": slice}, appchannel.DefaultRequestTimeout)
+	res, err := s.Call(ctx, appchannel.MethodStateQuery, map[string]string{"slice": slice}, appchannel.DefaultRequestTimeout)
 	if err != nil {
 		return toolErr("state_query: %v", err)
 	}
@@ -1052,7 +1058,7 @@ func (h *Handler) handleAppCallContext(ctx context.Context, args map[string]any)
 		params = map[string]any{}
 	}
 	timeout := appchannel.DefaultRequestTimeout
-	if ms, ok := args["timeout_ms"].(float64); ok && ms > 0 {
+	if ms := optNumber(args, "timeout_ms"); ms > 0 {
 		timeout = time.Duration(ms) * time.Millisecond
 	}
 	res, err := s.Call(appCallContext(ctx), method, params, timeout)

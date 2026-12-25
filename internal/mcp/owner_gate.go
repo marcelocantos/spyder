@@ -63,6 +63,7 @@ const (
 	ownInstall  = "puts an app on a device"
 	ownNotify   = "makes spyder act or call out later by itself"
 	ownVerify   = "drives or reads a verification run, its gates and its evidence"
+	ownReview   = "opens, drives or reads the owner's review of an app"
 	ownPairing  = "pairs or unpairs a stream player with this Mac"
 	ownSettings = "changes how spyder manages the lab"
 )
@@ -265,6 +266,16 @@ var verbRules = map[string]verbRule{
 	"ui_tap":                  ownerVerb(ownDrives),
 	"ui_tree":                 ownerVerb(ownReads),
 	"uninstall_app":           ownerVerb(ownDestroy),
+	"review_begin":            ownerVerb(ownReview),
+	"review_check":            ownerVerb(ownReview),
+	"review_close":            ownerVerb(ownReview),
+	"review_look":             ownerVerb(ownReview),
+	"review_press":            ownerVerb(ownReview),
+	"review_prove":            ownerVerb(ownReview),
+	"review_read":             ownerVerb(ownReview),
+	"review_start":            ownerVerb(ownReview),
+	"review_status":           ownerVerb(ownReview),
+	"review_watch":            ownerVerb(ownReview),
 	"verify":                  ownerVerb(ownHost),
 	"verify_abort":            ownerVerb(ownVerify),
 	"verify_answer":           ownerVerb("answers a human gate in the owner's name"),

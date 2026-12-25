@@ -43,6 +43,7 @@ import (
 	"github.com/marcelocantos/spyder/internal/recording"
 	"github.com/marcelocantos/spyder/internal/requester"
 	"github.com/marcelocantos/spyder/internal/reservations"
+	"github.com/marcelocantos/spyder/internal/review"
 	"github.com/marcelocantos/spyder/internal/runs"
 	"github.com/marcelocantos/spyder/internal/selector"
 	"github.com/marcelocantos/spyder/internal/simlease"
@@ -244,6 +245,8 @@ type Handler struct {
 	reverseMu sync.Mutex
 	reverses  map[adbReverse]*reverseLease
 
+	// review conducts app reviews (review_guide.go); nil without its store.
+	review *review.Service
 	// verifyHub is the daemon-wide verification DAG scheduler (🎯T138).
 	// verifyStateDir persists retained runs across restarts (🎯T149.1);
 	// empty keeps them in memory only.
@@ -836,7 +839,11 @@ func (h *Handler) Dispatch(ctx context.Context, name string, args map[string]any
 	ctx = device.WithInteractive(ctx)
 	started := time.Now()
 	dev := deviceArg(args)
-	slog.Info("mcp dispatch", "tool", name, "device", dev)
+	level := slog.LevelInfo
+	if quietDispatch(ctx) {
+		level = slog.LevelDebug // a poll, several times a second
+	}
+	slog.Log(ctx, level, "mcp dispatch", "tool", name, "device", dev)
 
 	if h.ops == nil {
 		h.ops = newOpRegistry()
@@ -904,6 +911,11 @@ func (h *Handler) Dispatch(ctx context.Context, name string, args map[string]any
 		close(done)
 		installing := h.ops != nil && h.ops.isInstalling(opID)
 		msg := formatTimeoutError(name, dev, elapsed, installing)
+		if quietDispatch(ctx) && callerGone(ctx) {
+			slog.Debug("mcp poll given up", "tool", name, "duration_ms", elapsed.Milliseconds())
+			go h.finishAbandoned(finished)
+			return toolErr("%s cancelled: caller went away after %s", name, elapsed.Round(time.Millisecond))
+		}
 		slog.Error("mcp dispatch timeout",
 			"tool", name, "device", dev, "duration_ms", elapsed.Milliseconds())
 		if callerGone(ctx) {
@@ -914,6 +926,12 @@ func (h *Handler) Dispatch(ctx context.Context, name string, args map[string]any
 				"tool", name, "device", dev, "duration_ms", elapsed.Milliseconds())
 			go h.finishAbandoned(finished)
 			return toolErr("%s cancelled: caller went away after %s", name, elapsed.Round(time.Millisecond))
+		}
+		if toolDeadlineClass(name) == 0 {
+			// The verb has no deadline of its own, so the one that passed
+			// was its caller's, and the verb may be putting things back.
+			go h.finishAbandoned(finished)
+			return toolErr("%s", msg)
 		}
 		// 🎯T99.3: if the handler is still stuck after a grace period,
 		// force-stall daemon-self and request supervised self-restart.
@@ -930,7 +948,7 @@ func (h *Handler) Dispatch(ctx context.Context, name string, args map[string]any
 		slog.Error("mcp dispatch failed",
 			"tool", name, "duration_ms", elapsedMs, "error", err.Error())
 	} else {
-		slog.Info("mcp dispatch ok",
+		slog.Log(ctx, level, "mcp dispatch ok",
 			"tool", name, "duration_ms", elapsedMs)
 	}
 	return result, err
@@ -1150,6 +1168,12 @@ func (h *Handler) contextHandlers() map[string]contextToolFunc {
 		"app_spawn":         h.handleAppSpawnContext,
 		"ensure_session":    h.handleEnsureSessionContext,
 		"verify":            h.handleVerifyContext,
+		"app_state":         h.handleAppStateContext,
+		"review_check":      h.handleReviewCheckContext,
+		"review_look":       h.handleReviewLookContext,
+		"review_prove":      h.handleReviewProveContext,
+		"review_status":     h.handleReviewStatusContext,
+		"review_watch":      h.handleReviewWatchContext,
 		"installed_version": h.handleInstalledVersion,
 		"is_running":        h.handleIsRunningContext,
 		"list_apps":         h.handleListAppsContext,
@@ -1378,7 +1402,18 @@ func (h *Handler) toolHandlers() map[string]toolFunc {
 		"list_scripts": h.handleListScripts,
 		"run_script":   h.handleRunScript,
 		// --- verification workflows (🎯T138) ---
-		"verify":        h.handleVerify,
+		"verify": h.handleVerify,
+		// --- review mode ---
+		"review_begin":  h.handleReviewBegin,
+		"review_check":  withoutContext(h.handleReviewCheckContext),
+		"review_close":  h.handleReviewClose,
+		"review_look":   withoutContext(h.handleReviewLookContext),
+		"review_press":  h.handleReviewPress,
+		"review_prove":  withoutContext(h.handleReviewProveContext),
+		"review_read":   h.handleReviewRead,
+		"review_start":  h.handleReviewStart,
+		"review_status": withoutContext(h.handleReviewStatusContext),
+		"review_watch":  withoutContext(h.handleReviewWatchContext),
 		"verify_status": h.handleVerifyStatus,
 		"verify_answer": h.handleVerifyAnswer,
 		"verify_abort":  h.handleVerifyAbort,
@@ -1415,6 +1450,7 @@ func legacyDefinitions() []mcpgo.Tool {
 	defs = append(defs, standingDefinitions()...)
 	defs = append(defs, simLeaseDefinitions()...)
 	defs = append(defs, pigeonDefinitions()...)
+	defs = append(defs, reviewDefinitions()...)
 	return append(defs, verifyDefinitions()...)
 }
 

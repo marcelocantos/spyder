@@ -94,6 +94,12 @@ func VerifyDir() string {
 	return filepath.Join(Base(), "verify")
 }
 
+// ReviewDir returns the review mode directory (~/.spyder/review): its runs
+// (review.db), the pictures its checks took, and the reviewer's review.json.
+func ReviewDir() string {
+	return filepath.Join(Base(), "review")
+}
+
 // BatteryDir returns the fleet battery-history store
 // (~/.spyder/battery). Daily JSONL files lived here until 🎯T347 moved
 // the history into ~/.spyder/telemetry.db; the daemon imports and renames it.

@@ -95,6 +95,26 @@ emit(pending_add(device="Fold", install=params["apk"], launch="com.example.app",
     note="install the new build", t3_thread=params["thread"], ttl="24h"))
 emit(pending())
 `,
+	"review": `review — walk a person through an app's review checklist, on the device
+
+  spyder review start com.example.app --begin   # the daemon conducts it from here on
+  spyder review status                          # where each device is, and what the machine found
+  spyder review guide com.example.app           # an MCP server (stdio) for an agent that helps
+  spyder review close com.example.app
+
+The checklist is Markdown, and a .checks.yaml beside it says what a machine
+can do and judge. The machine's steps come first, muted; the reviewer does the
+rest with a small pill in the app. Only the reviewer passes a step of theirs:
+review_press has back, repeat, skip and end, and refuses next.
+
+A personal device may be used, and is given up the moment its owner uses it.
+review_prove, which breaks the app on purpose, refuses one. docs/review.md has
+the checklist, the checks and what an app must offer.
+
+recipes:
+  emit(review_status())
+  emit(review_read(app="com.example.app"))
+`,
 	"orders": `orders — keep an app at its latest build on named devices (🎯T315)
 
 A pending action installs one build, once. A standing order is a rule that

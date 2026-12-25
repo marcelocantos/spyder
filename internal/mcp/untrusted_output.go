@@ -5,6 +5,7 @@ package mcp
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
@@ -40,6 +41,14 @@ var multiSessionTools = map[string]bool{
 	"app_exec": true, "run_script": true, "app_spawn": true, "app_acquire": true,
 }
 
+// keptOutputTools show an app's words long after it said them: what a check
+// saw is kept with the review. Who was connected during the call says nothing
+// about whose words they are, so they are always framed.
+var keptOutputTools = map[string]bool{
+	"review_check": true, "review_close": true, "review_look": true, "review_press": true,
+	"review_prove": true, "review_read": true, "review_start": true, "review_status": true, "review_watch": true,
+}
+
 // framed runs call, a tool that may carry an app's words, and frames its
 // result when a dial-in peer could have spoken in it. Provenance is decided
 // over the whole call (a DialInWatch), not only when it returns, so a peer
@@ -47,12 +56,15 @@ var multiSessionTools = map[string]bool{
 // tool, is still named. An error is framed too: the app chooses its error
 // text, and it reaches the agent like any other output.
 func (h *Handler) framed(name string, args map[string]any, call func() (*mcpgo.CallToolResult, error)) (*mcpgo.CallToolResult, error) {
-	if h.appChannel == nil || !(appOutputTools[name] || multiSessionTools[name]) {
+	if !keptOutputTools[name] && (h.appChannel == nil || !(appOutputTools[name] || multiSessionTools[name])) {
 		return call()
 	}
-	w := h.appChannel.WatchDialIn()
+	done := func() []string { return nil }
+	if h.appChannel != nil {
+		done = h.appChannel.WatchDialIn().Done
+	}
 	res, err := call()
-	seen := w.Done()
+	seen := done()
 	peer := h.untrustedAppPeer(name, args, seen)
 	if peer == "" {
 		return res, err
@@ -71,6 +83,9 @@ func (h *Handler) framed(name string, args map[string]any, call func() (*mcpgo.C
 // live at some moment of the call. Where the source cannot be pinned to a
 // non-dial-in session, it fails closed and names them all.
 func (h *Handler) untrustedAppPeer(name string, args map[string]any, seen []string) string {
+	if keptOutputTools[name] {
+		return strings.Join(append(slices.Clone(seen), "(any the review has met)"), ", ")
+	}
 	if multiSessionTools[name] {
 		return strings.Join(seen, ", ")
 	}

@@ -55,6 +55,9 @@ func EventTypes() []EventType {
 		{"verify.started", "Verification workflow started", []string{"run_id", "workflow", "owner", "device"}},
 		{"verify.completed", "Verification workflow finished", []string{"run_id", "workflow", "owner", "device", "status"}},
 		{"verify.waiting", "Verification step requires human input", []string{"run_id", "workflow", "owner", "device", "step_id"}},
+		{"review.started", "A review run of an app was opened", []string{"run", "bundle_id"}},
+		{"review.waiting", "The machine pass of a review ended on a device: it has something for its reviewer", []string{"run", "bundle_id", "device", "why"}},
+		{"review.completed", "A review run was closed", []string{"run", "bundle_id"}},
 		{"custom.*", "Explicit events published by scripts/workflows; use a named custom topic", nil},
 	}
 }

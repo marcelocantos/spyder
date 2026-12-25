@@ -211,6 +211,14 @@ spyder telemetry-query "SELECT * FROM event_log ORDER BY ts DESC LIMIT 10"
 spyder verify workflows/smoke.yaml --answer look=pass
 ```
 
+## Reviewing an app by hand
+
+`spyder review start APP` walks a person through an app's Markdown checklist
+on their own device: the app shows a small pill, reads out each step, and
+ticks its box when they pass it. Steps a machine can do and judge are done
+first. An agent can follow along through `spyder review guide APP`, an MCP
+server on stdio. See [docs/review.md](docs/review.md).
+
 ## Dashboard
 
 The daemon serves a browser cockpit at

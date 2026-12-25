@@ -2274,6 +2274,26 @@ spyder verify workflows/smoke.yaml --validate
 spyder verify-dismiss --run 3cea48bfacc0
 ```
 
+## Review mode
+
+A review walks a person through an app's Markdown checklist on their own
+device. The daemon conducts it; you can start it, follow it and help, and
+[docs/review.md](docs/review.md) has the checklist format, the checks a machine
+can do, and what the app must offer.
+
+- `spyder review check APP` after writing a checklist or its `.checks.yaml`,
+  and `spyder review prove APP --device phone=LABPHONE` after changing a
+  check. `prove` breaks the app on purpose and refuses a personal device.
+- `spyder review start APP --begin` opens the run and has the machine do its
+  steps when the app connects. To try it on a lab device, name the stand-in
+  (`--device phone=LABPHONE`): the run then reaches no other device.
+- `spyder review status` when a pill is missing: it says what is in the way.
+- Helping the reviewer: `spyder review guide APP` is an MCP server on stdio
+  with `review_read`, `review_look` and `review_move`. Only the reviewer
+  passes a step; you say what you see.
+- A personal device is given up as soon as its owner uses it, and the pass
+  says so. Do not begin it again for them.
+
 ## Telemetry database (🎯T347)
 
 `~/.spyder/telemetry.db` is one SQLite file holding what the daemon

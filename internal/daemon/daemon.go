@@ -139,6 +139,10 @@ func (cfg Config) background(fn func()) {
 	}()
 }
 
+// reviewShutdown is how long shutdown waits for a review's machine pass to put
+// its app back. Without a pass under way it takes no time.
+const reviewShutdown = 17 * time.Second
+
 // agentTickInterval is how often the production daemon health-checks
 // tethered runners. The first pass waits out one interval so a process
 // that exits in a few seconds does not start XCTest.
@@ -173,14 +177,18 @@ func Run(ctx context.Context, cfg Config) error {
 	httpHandler, resvStore, mcpHandler, logCapMgr, appChanMgr := Build(cfg)
 	// Development builds that baked in this machine's address open the
 	// same app channel unprompted (dialin.go).
+	// Apps that dialled in stay connected until the reviews have let them go.
+	dialCtx, stopDialIn := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopDialIn()
 	if mcpHandler != nil && appChanMgr != nil {
 		// Dev builds pull their newer published builds over that channel
 		// (devbuilds.go). Installed before any session can be accepted.
 		builds := newDevBuilds(devbuild.Store{Root: paths.AndroidDevBuildsBase()}, appChanMgr)
 		appChanMgr.SetRequestHandler(builds.handle)
 		go builds.watch(ctx)
-		startDialIn(ctx, cfg.Guest, mcpHandler, appChanMgr)
+		startDialIn(dialCtx, cfg.Guest, mcpHandler, appChanMgr)
 	}
+	reviewDone := make(chan struct{})
 	// Independent event waits and callbacks must finish before Run returns.
 	if mcpHandler != nil {
 		notificationsDone := make(chan struct{})
@@ -195,6 +203,21 @@ func Run(ctx context.Context, cfg Config) error {
 		standingCtx, stopStanding := context.WithCancel(ctx)
 		go func() { mcpHandler.RunStanding(standingCtx); close(standingDone) }()
 		defer func() { stopStanding(); <-standingDone }()
+		// A review lets go of its apps over the app channel, so it ends
+		// first, before the channel closes. Its store closes when the HTTP
+		// server has: its verbs read it until then.
+		reviewCtx, stopReview := context.WithCancel(ctx)
+		go func() { mcpHandler.RunReview(reviewCtx); close(reviewDone) }()
+		defer func() {
+			stopReview()
+			select {
+			case <-reviewDone:
+				mcpHandler.CloseReview()
+			case <-time.After(reviewShutdown):
+			}
+		}()
+	} else {
+		close(reviewDone)
 	}
 
 	// Bundled go-ios tunnel daemon. Spawned as a child process so its
@@ -437,6 +460,12 @@ func Run(ctx context.Context, cfg Config) error {
 	select {
 	case <-ctx.Done():
 		slog.Info("daemon: shutting down (signal or context cancel)")
+		select {
+		case <-reviewDone:
+		case <-time.After(reviewShutdown):
+			slog.Error("daemon: a review has not put its app back; going on without it")
+		}
+		stopDialIn()
 		leftRunners := mcpHandler != nil && mcpHandler.StopAgents()
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer shutdownCancel()
@@ -639,6 +668,11 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 	// directory and to have its reservations.
 	if writer && resvStore != nil {
 		openOrders(handler)
+	}
+	// A second daemon on the directory reads and writes the same runs, which
+	// is safe; conducting them is the writer's.
+	if err := handler.OpenReview(paths.ReviewDir(), writer); err != nil {
+		slog.Error("review mode unavailable", "error", err)
 	}
 	handler.SetVerifyStateDir(paths.VerifyDir())
 	// Simulator leases (🎯T188); Run starts the reaper.

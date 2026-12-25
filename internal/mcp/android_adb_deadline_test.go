@@ -24,7 +24,9 @@ import (
 // not trip daemon-wide self-restart while other devices keep working.
 func TestDispatch_AndroidHungScreencap_NoSelfRestart(t *testing.T) {
 	saveD := DeadlineDeviceOp
-	DeadlineDeviceOp = 80 * time.Millisecond
+	// Long enough for a loaded machine to have started adb: one that never
+	// started cannot be seen to return.
+	DeadlineDeviceOp = time.Second
 	t.Cleanup(func() { DeadlineDeviceOp = saveD })
 
 	testhome.Data(t, t.TempDir())

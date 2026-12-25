@@ -111,6 +111,7 @@ func init() {
 		{"list-scripts", "spyder list-scripts [--json]", runListScripts},
 		{"exec", "spyder exec (FILE.star | - | --script TEXT) [--params K=V]... [--max-duration-ms N] [--json]  (runs an app_exec script: the MCP tool, from the shell)", runExec},
 		{"run-script", "spyder run-script <name|path> [--param k=v]... [--max-duration-ms N] [--json]", runRunScript},
+		{"review", reviewUsage, runReview},
 		{"verify", "spyder verify <workflow.yaml> [--set k=v] [--device NAME] [--answer GATE=CHOICE] [--defer-human-gates|--review-deferred] [--cwd DIR] [--as OWNER] [--validate] [--json]", runVerify},
 		{"verify-answer", "spyder verify-answer --run ID --gate ID --choice ID [--comment TEXT]", runVerifyAnswer},
 		{"verify-dismiss", "spyder verify-dismiss --run ID [--as OWNER]", runVerifyDismiss},
