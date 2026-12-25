@@ -45,6 +45,7 @@ const (
 	ErrCodeTimeout        = -32002 // app didn't respond within deadline
 	ErrCodeFrameTooLarge  = -32003 // peer sent a frame larger than MaxFrameBytes
 	ErrCodeOwnerOnly      = -32004 // the method is for the Mac's owner, or the route is not trusted for it
+	ErrCodePeerUnproved   = -32005 // the app's own: this spyder has not proved it is the one the build trusts (peerproof.go)
 )
 
 // Envelope is the on-wire shape. ID 0 means "no id" (push message).

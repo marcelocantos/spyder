@@ -1124,7 +1124,7 @@ more leverage.
   {role, sig}`: an Ed25519 signature over the nonce, the app's bundle id and
   the role this connection plays (`dial-in:tailnet`, `dial-in:local`,
   `launch`). ge serves a peer without a good proof nothing but `ping` (error
-  -32004, "the peer has not proved…"); a build with no key serves only a
+  -32005, "the peer has not proved…"); a build with no key serves only a
   launch, and never its microphone. If every app method answers that: the
   app was built with another Mac's key (or another `SPYDER_DATA_DIR`'s), or
   this daemon could not read `~/.spyder/app-channel-key` (its log says so).

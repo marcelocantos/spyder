@@ -72,8 +72,8 @@ const maxAppTextBytes = 200
 const MaxLeaseTTLMS = 10000
 
 // OwnerOnly reports whether an app method is one only this Mac's owner may
-// call. The commentary methods open a microphone (commentary_heard), undo or
-// set the owner's mute (commentary_set) and put audio of the caller's
+// call. The commentary methods open a microphone (commentary_heard), mute
+// it (commentary_set) and put audio of the caller's
 // choosing on the way to an agent's thread (commentary_feed), so no generic
 // passthrough (app_call, app_calls_batch, app_exec) reaches them for a
 // caller that has not shown the daemon's local credential. The whole
