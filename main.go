@@ -65,6 +65,7 @@ Commands:
   doctor        Diagnose iOS device-stack state (--fix to restart usbmuxd via the bundled helper)
   status        Print the daemon's live health model (--json for raw JSON)
   dial-in-address  Print host:port a dev build bakes in to dial this Mac's spyder over the tailnet
+  app-channel-key  Print the public key a dev build bakes in beside it, to know this Mac's spyder by
   publish-build    Offer an Android dev build (APK) to the running copies of its app; they update themselves
   secret        Studio secrets (status|import|mint|missing) — keychain principal; no daemon
   fastlane      Exec fastlane with studio secrets injected into the child only
@@ -193,6 +194,8 @@ func main() {
 		runDoctor(os.Args[2:])
 	case "dial-in-address":
 		runDialInAddress()
+	case "app-channel-key":
+		runAppChannelKey()
 	case "publish-build":
 		runPublishBuild(os.Args[2:])
 	case "status":

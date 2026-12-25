@@ -7,6 +7,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -605,6 +606,9 @@ func Build(cfg Config) (http.Handler, *reservations.Store, *spydermcp.Handler, *
 
 	logCapMgr := logcapture.NewManager()
 	appChanMgr := appchannel.NewManager()
+	appChanMgr.SetPeerKey(func() (ed25519.PrivateKey, error) {
+		return appchannel.EnsurePeerKey(appchannel.PeerKeyPath())
+	})
 	appchannel.SetSpyderVersion(cfg.Version)
 
 	handlerOpts := []spydermcp.HandlerOption{

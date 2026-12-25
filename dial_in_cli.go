@@ -34,3 +34,15 @@ func runDialInAddress() {
 	}
 	fmt.Println(net.JoinHostPort(self.DNSName, strconv.Itoa(appchannel.DefaultDialInPort)))
 }
+
+// runAppChannelKey prints the public half of the key this Mac's spyder proves
+// itself with (appchannel/peerproof.go), creating the pair the first time. A
+// dev build bakes it in beside the dial-in address. It is not a secret.
+func runAppChannelKey() {
+	key, err := appchannel.EnsurePeerKey(appchannel.PeerKeyPath())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "app-channel-key: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Println(appchannel.PublicPeerKey(key))
+}

@@ -285,6 +285,7 @@ func (d *DialIn) handle(conn net.Conn) {
 		pending:       map[uint64]*pending{},
 		stateCaptures: map[string]*StateCapture{},
 		onProgress:    d.mgr.progressHook(),
+		peerKey:       d.mgr.peerKeyHook(),
 		onRequest:     d.mgr.requestHook(),
 		requestSlots:  make(chan struct{}, maxAppRequests),
 		globalSlots:   d.mgr.appSlots,

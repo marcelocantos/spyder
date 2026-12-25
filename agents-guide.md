@@ -1118,6 +1118,19 @@ more leverage.
   (`accepted_methods` = every method name the app advertised — engine and
   app-registered). Agents discover the catalogue via `app_methods` and invoke
   game-private methods with `app_call`.
+- **Proving spyder to the app.** A dev build carries this Mac's public key
+  (`spyder app-channel-key` prints it; ge bakes it beside the dial-in
+  address) and its hello carries a `nonce`. The ack then carries `proof:
+  {role, sig}`: an Ed25519 signature over the nonce, the app's bundle id and
+  the role this connection plays (`dial-in:tailnet`, `dial-in:local`,
+  `launch`). ge serves a peer without a good proof nothing but `ping` (error
+  -32004, "the peer has not proved…"); a build with no key serves only a
+  launch, and never its microphone. If every app method answers that: the
+  app was built with another Mac's key (or another `SPYDER_DATA_DIR`'s), or
+  this daemon could not read `~/.spyder/app-channel-key` (its log says so).
+  The private key is made once, mode 0600, and never replaced by spyder;
+  delete it only if it leaked, and then every dev build must be rebuilt
+  (they still update themselves over dial-in).
 
 ### Dial-in: apps that connect on their own
 

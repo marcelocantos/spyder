@@ -338,6 +338,9 @@ type Hello struct {
 	// SPYDER_APP_CHANNEL_TOKEN (LaunchTokenEnv). It proves the sender is
 	// the app spyder launched; a listener on a network refuses a wrong one.
 	LaunchToken string `msgpack:"launch_token,omitempty"`
+	// Nonce asks spyder to prove itself: it signs this in the ack
+	// (peerproof.go).
+	Nonce string `msgpack:"nonce,omitempty"`
 }
 
 // HelloAck is spyder's response.
@@ -348,6 +351,8 @@ type HelloAck struct {
 	// accepted name via Session.Call / app_call; it no longer drops unknown
 	// names at handshake.
 	AcceptedMethods []string `msgpack:"accepted_methods"`
+	// Proof is spyder's signature over the hello's nonce.
+	Proof *PeerProof `msgpack:"proof,omitempty"`
 }
 
 // Standard method names (apps and spyder share this catalogue).

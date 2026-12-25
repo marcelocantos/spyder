@@ -175,6 +175,10 @@ type Session struct {
 	requestSlots chan struct{}
 	globalSlots  chan struct{}
 
+	// peerKey signs the ack (peerproof.go), copied from Manager at accept
+	// time.
+	peerKey PeerKeySource
+
 	// State captures: per-session table of background pollers that
 	// sample state_query{slice} on a fixed interval. Each captureID
 	// is unique within a session.
@@ -667,7 +671,7 @@ func (s *Session) handshakeChecked(check func(*Hello) error) error {
 	// Agents discover the surface via app_methods and invoke via app_call
 	// (or the fixed app_* tools for known engine methods).
 	accepted := MethodNames(hello.Methods)
-	ack := &HelloAck{SpyderVersion: spyderVersion, AcceptedMethods: accepted}
+	ack := &HelloAck{SpyderVersion: spyderVersion, AcceptedMethods: accepted, Proof: s.proof(&hello)}
 
 	s.mu.Lock()
 	s.hello = &hello
@@ -721,6 +725,9 @@ type Manager struct {
 	// shared by them all (maxAppRequestsTotal).
 	onRequest RequestHandler
 	appSlots  chan struct{}
+
+	// peerKey is copied onto each accepted Session (peerproof.go).
+	peerKey PeerKeySource
 
 	// commentary is every session's microphone pushes (commentary.go).
 	commentary *CommentaryStream
@@ -1301,6 +1308,7 @@ func (l *Listener) handleConn(ctx context.Context, conn net.Conn) {
 		pending:       map[uint64]*pending{},
 		stateCaptures: map[string]*StateCapture{},
 		onProgress:    l.mgr.progressHook(),
+		peerKey:       l.mgr.peerKeyHook(),
 		// No onRequest: a launch session never services app requests
 		// (servesAppRequests); its refusals still go through the slots.
 		requestSlots: make(chan struct{}, maxAppRequests),
