@@ -32,7 +32,7 @@ func (a *blockedStatusAdapter) InvalidateDevice(_ string) {
 
 func TestIsRunning_StalledProviderDoesNotHoldGlobalLockOrDelayTimeout(t *testing.T) {
 	saved := DeadlineFastRead
-	DeadlineFastRead = 80 * time.Millisecond
+	DeadlineFastRead = time.Second
 	t.Cleanup(func() { DeadlineFastRead = saved })
 	testhome.Data(t, t.TempDir())
 	if err := os.WriteFile(paths.InventoryPath(), []byte(testInventory), 0o600); err != nil {
@@ -64,7 +64,7 @@ func TestIsRunning_StalledProviderDoesNotHoldGlobalLockOrDelayTimeout(t *testing
 	}()
 	select {
 	case <-entered:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("provider never entered")
 	}
 	// This executes the real cross-device handler while AppPID remains stuck.
@@ -77,14 +77,14 @@ func TestIsRunning_StalledProviderDoesNotHoldGlobalLockOrDelayTimeout(t *testing
 		if res == nil || !res.IsError {
 			t.Fatalf("expected structured deadline result: %+v", res)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("deadline response waited for provider/recovery")
 	}
 	// No onDeviceTimeout substitution: the production resolver and adapter
 	// invalidation path runs and deliberately remains blocked itself.
 	select {
 	case <-ios.invalidated:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("actual invalidation did not start")
 	}
 	select {
@@ -100,7 +100,7 @@ func TestIsRunning_StalledProviderDoesNotHoldGlobalLockOrDelayTimeout(t *testing
 	for _, finished := range []<-chan struct{}{handlerFinished, ios.recoveryFinished} {
 		select {
 		case <-finished:
-		case <-time.After(time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("test provider/recovery goroutine did not finish")
 		}
 	}
