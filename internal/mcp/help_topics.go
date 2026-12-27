@@ -225,8 +225,9 @@ incomplete and installed again. One daemon writes a data directory's
 orders, pending actions and install record; a second daemon on the same
 directory runs without them and says so in its log. If a pending action is about to install the same
 app on the device, the order waits for it and then finds the ledger
-updated. A failed install is reported to the thread/webhook and shown
-under 'failed' in 'order list'. A failure on the way to the device (a
+updated. The thread is told when an install fails or has been held back
+for hours, not when it works: 'order list' shows that, and --webhook-url
+gets it. A failed install is shown under 'failed' in 'order list'. A failure on the way to the device (a
 session or tunnel that timed out, a connection that dropped) is retried
 while the device stays connected, after 30 s, 2 min, then every 5 min,
 and 'order list' says "failed, retrying at HH:MM"; it is reported once.

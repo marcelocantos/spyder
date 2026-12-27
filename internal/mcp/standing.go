@@ -269,7 +269,14 @@ func (h *Handler) reportStanding(ctx context.Context, r standing.Report) error {
 	if r.State == standing.ReportStarved {
 		h.publishNotification(notify.Event{Event: "order.starved", DeviceID: r.Device.ID, Data: map[string]string{"order": r.Order.ID, "bundle_id": r.Order.BundleID, "reason": r.Error, "deferred_since": r.DeferredSince.Format(time.RFC3339), "holding": r.Holding}})
 	}
-	if r.Order.T3Thread != "" {
+	// A message costs the agent on that thread a turn, and an update that
+	// worked asks nothing of it: `spyder order list` shows it. An agent that
+	// waits for one build on one device uses a pending action, which reports
+	// done.
+	if r.State == standing.StateInstalled && r.WebhookURL == "" {
+		return standing.ErrNobodyTold
+	}
+	if r.Order.T3Thread != "" && r.State != standing.StateInstalled {
 		if err := t3ThreadSend(r.Order.T3Thread, standingMessage(r)); err != nil {
 			errs = append(errs, err)
 		}
@@ -295,19 +302,13 @@ func standingMessage(r standing.Report) string {
 		return fmt.Sprintf("spyder: standing order %s has held %s on %s (%s) back since %s (%s): %s\nSpyder never installs over an app that is recording or playing, or over a lease, by itself. If that session is stuck, end it (close the app, release the lease) and the install follows at the next check.",
 			r.Order.ID, what, r.Device.Alias, filepath.Base(r.Build.Path), r.DeferredSince.Format("15:04"), time.Since(r.DeferredSince).Round(time.Second), r.Error)
 	}
-	if r.State == standing.StateFailed {
-		next := "Spyder retries when the device next connects, when a newer build appears, or after 24 hours."
-		if !r.RetryAt.IsZero() {
-			next = "The connection to the device failed, not the build: it is retried at " + r.RetryAt.Format("15:04") + " while the device stays connected."
-		}
-		return fmt.Sprintf("spyder: standing order %s could not update %s on %s (%s): %s\n%s",
-			r.Order.ID, what, r.Device.Alias, filepath.Base(r.Build.Path), r.Error, next)
+	next := "Spyder retries when the device next connects, when a newer build appears, or after 24 hours."
+	if !r.RetryAt.IsZero() {
+		next = "The connection to the device failed, not the build: it is retried at " + r.RetryAt.Format("15:04") + " while the device stays connected."
 	}
-	msg := fmt.Sprintf("spyder: standing order %s updated %s on %s to %s.", r.Order.ID, what, r.Device.Alias, filepath.Base(r.Build.Path))
-	if r.Output != "" {
-		msg += "\n\nOutput:\n" + r.Output
-	}
-	return msg
+	next += " A later success is not reported here; `spyder order list` shows it."
+	return fmt.Sprintf("spyder: standing order %s could not update %s on %s (%s): %s\n%s",
+		r.Order.ID, what, r.Device.Alias, filepath.Base(r.Build.Path), r.Error, next)
 }
 
 func postStandingWebhook(ctx context.Context, r standing.Report) error {
@@ -476,7 +477,7 @@ func (h *Handler) handleOrderRemove(args map[string]any) (*mcpgo.CallToolResult,
 func standingDefinitions() []mcpgo.Tool {
 	return []mcpgo.Tool{
 		mcpgo.NewTool("order_add",
-			mcpgo.WithDescription("Register a standing order (🎯T315): keep app `bundle_id` at its latest build on exactly the named `devices`. Spyder checks it whenever one of those devices becomes usable (connected, authorised, booted, unlocked) and, while it stays usable, looks for a newer build every 30 s (in the build's files, not on the device), so a build an agent just made reaches the device with no pending action and no plug-in. Once the device itself has confirmed it holds the newest build, spyder stops asking it anything (each question wakes a phone's radio) until a new build appears, the device reconnects, spyder's install record changes, a lease on it ends, or 3 hours pass. The latest build is the newest match of `glob` by build time, and it installs only when the device is older: both platforms compare versions first (Android versionCode, iOS CFBundleVersion), then Android checks for an exact single-APK SHA-256 match before comparing build age against the device's install time and iOS against the build spyder last installed there. It never downgrades (with no record and no comparable version it does not install, and says so), installs each build once (Android only: an app that keeps a spyder-busy file and says in it that its own updater has committed an install is left to finish it, and the order then finds the build on the device and says \"already on version N\"), re-checks the device, the build and the owner's presence under the device's gate immediately before replacing the app, installs only while the owner is away (when=idle, the Android default; iOS orders must say when=usable), and a failed install is reported to `t3_thread` / `webhook_url` and retried when the device next connects. Devices are named explicitly, never by platform or pattern: a device not listed is never touched. One order covers one platform and one app per device; an active pending action that installs the same app on the device goes first. Survives daemon restarts; list with `orders`, remove with `order_remove`."),
+			mcpgo.WithDescription("Register a standing order (🎯T315): keep app `bundle_id` at its latest build on exactly the named `devices`. Spyder checks it whenever one of those devices becomes usable (connected, authorised, booted, unlocked) and, while it stays usable, looks for a newer build every 30 s (in the build's files, not on the device), so a build an agent just made reaches the device with no pending action and no plug-in. Once the device itself has confirmed it holds the newest build, spyder stops asking it anything (each question wakes a phone's radio) until a new build appears, the device reconnects, spyder's install record changes, a lease on it ends, or 3 hours pass. The latest build is the newest match of `glob` by build time, and it installs only when the device is older: both platforms compare versions first (Android versionCode, iOS CFBundleVersion), then Android checks for an exact single-APK SHA-256 match before comparing build age against the device's install time and iOS against the build spyder last installed there. It never downgrades (with no record and no comparable version it does not install, and says so), installs each build once (Android only: an app that keeps a spyder-busy file and says in it that its own updater has committed an install is left to finish it, and the order then finds the build on the device and says \"already on version N\"), re-checks the device, the build and the owner's presence under the device's gate immediately before replacing the app, installs only while the owner is away (when=idle, the Android default; iOS orders must say when=usable), and a failed install, or one held back for hours, is reported to `t3_thread` / `webhook_url`, and a failed one retried when the device next connects. Devices are named explicitly, never by platform or pattern: a device not listed is never touched. One order covers one platform and one app per device; an active pending action that installs the same app on the device goes first. Survives daemon restarts; list with `orders`, remove with `order_remove`."),
 			mcpgo.WithString("bundle_id", mcpgo.Required(), mcpgo.Description("App bundle id / Android package")),
 			mcpgo.WithArray("devices", mcpgo.Required(), mcpgo.Description("Inventory aliases of the devices to keep updated; the complete list"), mcpgo.Items(map[string]any{"type": "string"})),
 			mcpgo.WithString("glob", mcpgo.Description("Absolute pattern for the build (.apk or .app); `*` matches within one path segment. The newest match by build time wins")),
@@ -487,7 +488,7 @@ func standingDefinitions() []mcpgo.Tool {
 			mcpgo.WithString("warn_action", mcpgo.Description("Before installing over a running app, broadcast this dotted action name to the app's own package (am broadcast -a <action> -p <bundle_id>) so it can save state or play a sound, then wait warn_seconds. Android only: iOS has no way to signal an app before an install, so the install goes ahead without a warning. Skipped when the app is not running")),
 			mcpgo.WithNumber("warn_seconds", mcpgo.Description("How long to wait after the warning before installing (default 1.5, at most 10)")),
 			mcpgo.WithString("name", mcpgo.Description("Short label used in reports")),
-			mcpgo.WithString("t3_thread", mcpgo.Description("T3 thread id to report installs and failures to")),
+			mcpgo.WithString("t3_thread", mcpgo.Description("T3 thread id to tell when an update fails or is held back for hours. A successful update is not told to it (`orders` shows it, and a webhook_url gets it): to hear of one build reaching one device use pending_add")),
 			mcpgo.WithString("webhook_url", mcpgo.Description("Webhook to POST outcomes to (HTTPS, or loopback HTTP); never listed back"))),
 		mcpgo.NewTool("orders", mcpgo.WithDescription("List standing orders with, per device, what the last check found: waiting for the device, blocked (why), up to date, deferred to a pending action, installing, installed, failed (with the error) or no build found; plus observed device evidence when available, when it was last checked (checked_at advances on every check, about every 30 s, so a stale time means a stuck order) and when the device itself last answered (verified_at, which can be hours old on an order that is up to date), the build considered, installs so far and whether the report was delivered.")),
 		mcpgo.NewTool("order_remove", mcpgo.WithDescription("Remove a standing order. What it already installed stays installed."),

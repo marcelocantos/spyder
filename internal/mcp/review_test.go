@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1688,6 +1690,35 @@ func TestFailureMessageStatesOnlyItsOwnRetryPolicy(t *testing.T) {
 	}
 	if !strings.Contains(transient, "retried at 15:04") || strings.Contains(transient, "next connects") {
 		t.Fatalf("a transient failure's message: %q", transient)
+	}
+}
+
+// 26 Dec 2026: 23 "updated" messages in a day reached one agent's thread, and
+// 18 of them got no more than an acknowledgement. The thread hears of what
+// did not work; the webhook, which costs nobody a turn, of both.
+func TestAStandingOrdersThreadIsToldOnlyWhatDidNotWork(t *testing.T) {
+	var sent []string
+	old := t3ThreadSend
+	t3ThreadSend = func(_, msg string) error { sent = append(sent, msg); return nil }
+	t.Cleanup(func() { t3ThreadSend = old })
+	posts := 0
+	hook := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { posts++ }))
+	defer hook.Close()
+	h := &Handler{}
+	r := standing.Report{Order: standing.Order{ID: "so-x", BundleID: appName, T3Thread: "thread-1"}, Device: standing.DeviceRef{Alias: "Fold"}, Build: standing.Build{Path: "/b/app.apk"}, State: standing.StateInstalled}
+	if err := h.reportStanding(context.Background(), r); !errors.Is(err, standing.ErrNobodyTold) || len(sent) != 0 {
+		t.Fatalf("an update that worked: %v, sent %q", err, sent)
+	}
+	r.WebhookURL = hook.URL
+	if err := h.reportStanding(context.Background(), r); err != nil || len(sent) != 0 || posts != 1 {
+		t.Fatalf("with a webhook: %v, sent %q, %d posts", err, sent, posts)
+	}
+	r.State, r.Error = standing.StateFailed, "INSTALL_FAILED_INSUFFICIENT_STORAGE"
+	if err := h.reportStanding(context.Background(), r); err != nil || len(sent) != 1 || posts != 2 {
+		t.Fatalf("a failure: %v, sent %q, %d posts", err, sent, posts)
+	}
+	if !strings.Contains(sent[0], "INSUFFICIENT_STORAGE") || !strings.Contains(sent[0], "order list") {
+		t.Fatalf("the failure's message: %q", sent[0])
 	}
 }
 

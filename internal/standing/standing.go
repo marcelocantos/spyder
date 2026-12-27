@@ -293,8 +293,13 @@ var ErrRemoved = errors.New("the standing order was removed")
 // the device.
 type Confirm func(ctx context.Context) error
 
-// Report is delivered to the order's thread and/or webhook when an
-// install succeeded or failed. Nothing is reported for a no-op.
+// ErrNobodyTold is what Args.Report returns for a report that goes to
+// nobody: the order's status says it, and does not say it was reported.
+var ErrNobodyTold = errors.New("nobody is told of this")
+
+// Report is delivered when an install succeeded or failed: to the order's
+// webhook always, to its thread unless it succeeded. Nothing is reported for
+// a no-op.
 type Report struct {
 	// RetryAt is when a failure of the connection is retried on the same
 	// connection. Other failures wait for a reconnect, a newer build or
@@ -1398,6 +1403,9 @@ func (m *Manager) deliver(ctx context.Context, id string, d DeviceRef, rep Repor
 	for attempt := range reportAttempts {
 		if err = m.args.Report(ctx, rep); err == nil {
 			break
+		}
+		if errors.Is(err, ErrNobodyTold) {
+			return
 		}
 		slog.Warn("standing order: report failed", "order", id, "attempt", attempt+1, "error", err)
 		if attempt == reportAttempts-1 {

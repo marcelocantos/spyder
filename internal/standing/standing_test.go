@@ -232,6 +232,28 @@ func order(devs ...DeviceRef) Request {
 	return Request{BundleID: "com.example.app", Devices: devs, Source: Source{Glob: "/b/app-*.apk"}, Launch: true, T3Thread: "thread-1"}
 }
 
+// A success nobody is told of is sent once, not retried, and is not listed as
+// reported or as a report that failed.
+func TestAReportToNobodyIsNotRetriedOrCalledReported(t *testing.T) {
+	w := newWorld()
+	w.set(func() { w.connected["FOLD"], w.usable["FOLD"] = true, true })
+	args := w.args(filepath.Join(t.TempDir(), "orders.json"))
+	tries := 0
+	args.Report = func(context.Context, Report) error { tries++; return ErrNobodyTold }
+	m, err := Open(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := m.Add(order(fold))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.deliver(context.Background(), o.ID, fold, Report{Order: o, Device: fold, State: StateInstalled})
+	if st := m.List()[0].Status["Fold"]; tries != 1 || st.Reported || st.ReportError != "" {
+		t.Fatalf("%d tries, status %+v", tries, st)
+	}
+}
+
 func TestInstallsOnceThenNothingOnReconnect(t *testing.T) {
 	w := newWorld()
 	w.set(func() { w.connected["FOLD"], w.usable["FOLD"] = true, true })
