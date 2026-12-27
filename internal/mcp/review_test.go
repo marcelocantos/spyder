@@ -1717,6 +1717,10 @@ func TestAStandingOrdersThreadIsToldOnlyWhatDidNotWork(t *testing.T) {
 	if err := h.reportStanding(context.Background(), r); err != nil || len(sent) != 1 || posts != 2 {
 		t.Fatalf("a failure: %v, sent %q, %d posts", err, sent, posts)
 	}
+	r.State, r.Holding, r.Error, r.DeferredSince = standing.ReportStarved, standing.StateDeferred, "the app is recording", time.Now().Add(-6*time.Hour)
+	if err := h.reportStanding(context.Background(), r); err != nil || len(sent) != 2 || !strings.Contains(sent[1], "the app is recording") {
+		t.Fatalf("held back for hours: %v, sent %q", err, sent)
+	}
 	if !strings.Contains(sent[0], "INSUFFICIENT_STORAGE") || !strings.Contains(sent[0], "order list") {
 		t.Fatalf("the failure's message: %q", sent[0])
 	}
