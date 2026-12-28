@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/marcelocantos/spyder/internal/paths"
 )
 
 func TestLoadSkeletonBundled(t *testing.T) {
@@ -41,6 +43,8 @@ func TestListContainsSkeleton(t *testing.T) {
 }
 
 func TestUserOverride(t *testing.T) {
+	// Never the real ~/.spyder.
+	t.Setenv(paths.DataDirEnv, t.TempDir())
 	dir := ScriptsDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)

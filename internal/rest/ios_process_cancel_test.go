@@ -41,7 +41,11 @@ func (r *restProcessRead) ListProcesses() ([]appservice.Process, error) {
 
 type noRestProcesses struct{}
 
-func (noRestProcesses) ListProcesses() ([]appservice.Process, error) { return nil, nil }
+// A running device always has processes; an empty list would mean the device
+// cannot be read.
+func (noRestProcesses) ListProcesses() ([]appservice.Process, error) {
+	return []appservice.Process{{Pid: 1, Path: "/sbin/launchd"}}, nil
+}
 
 func TestRESTIOSProcessCancellation_AfterSocketWrite(t *testing.T) {
 	testhome.Data(t, t.TempDir())
