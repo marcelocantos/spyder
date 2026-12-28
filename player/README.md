@@ -94,7 +94,9 @@ When the stream wire changes, update **both**:
 are ASCII `SP2x` and must stay identical on both sides. From the repo
 root, `make check-wire` runs that oracle, then `make -C player
 check-blobstore` (compressed blobs, the durable cache, corruption, and
-the SP2R resync on a cache miss), then `make -C player check-perf`
+the SP2R resync on a cache miss), then `make -C player check-replay`
+(image updates and append offsets after a failed decode), then
+`make -C player check-perf`
 (the performance-attribution oracle), then `make -C player
 check-audio-playout` (the streamed-audio playout schedule: late drops,
 re-lag, trim and sync target after a Wi-Fi stall), then `make -C player
