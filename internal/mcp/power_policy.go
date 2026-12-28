@@ -61,6 +61,9 @@ const claimPIDWait = 2 * time.Second
 // later: only if this launch started it. Launching an app that is already
 // running brings someone else's instance forward.
 type launchClaim struct {
+	// ctx is what the launch is made under, so that it can say which
+	// process it started.
+	ctx context.Context
 	// readBefore notes what is running. Call it after the launch's own
 	// preparation and as close to the launch as possible: an app opened
 	// by hand meanwhile must be seen.
@@ -77,12 +80,13 @@ func (h *Handler) claimLaunch(ctx context.Context, adapter device.Adapter, id, b
 	// The lease of the request: whoever takes the device while the app
 	// is opening did not launch it.
 	held := h.currentLease(id)
+	ctx, started := device.WithLaunchedPID(ctx)
 	readBefore := func(ctx context.Context) {
 		if !desktopTarget(id) {
 			before, beforeErr = device.AppPIDContext(ctx, adapter, id, bundleID)
 		}
 	}
-	return &launchClaim{readBefore: readBefore, launched: func() {
+	return &launchClaim{ctx: ctx, readBefore: readBefore, launched: func() {
 		now := time.Now()
 		h.mu.Lock()
 		h.launchTimes[launchKey{deviceID: id, bundleID: bundleID}] = now
@@ -97,12 +101,22 @@ func (h *Handler) claimLaunch(ctx context.Context, adapter device.Adapter, id, b
 		if appReadsGone(beforeErr, bundleID) && !device.PIDUnknown(beforeErr, pid) {
 			before, beforeErr = 0, nil
 		}
+		// Unreadable is recorded as "": the stop then goes by PID alone.
+		boot, bootErr := bootID(ctx, adapter, id)
+		if bootErr != nil {
+			slog.Info("power: no boot id for launch", "device", id, "bundle", bundleID, "error", bootErr)
+		}
+		// The earlier claim is the same process only if it was made on
+		// this boot: a PID is reused after a reboot.
+		claimed := pid == prior.PID && (prior.Boot == "" || prior.Boot == boot)
 		var why string
 		switch {
 		case err != nil || pid <= 0:
 			why = "no process was seen after the launch"
-		case pid == prior.PID && held.is(prior.lease()):
-		case pid == prior.PID:
+		case started.Load() > 0 && int64(pid) != started.Load():
+			why = "the process seen is not the one the launch started"
+		case claimed && held.is(prior.lease()):
+		case claimed:
 			// Left over from an earlier lease. Its record stays with no
 			// holder: bringing it forward does not make it this one's.
 			return
@@ -115,11 +129,6 @@ func (h *Handler) claimLaunch(ctx context.Context, adapter device.Adapter, id, b
 			h.launched.Forget(id, bundleID)
 			slog.Info("power: will not stop this app when idle", "device", id, "bundle", bundleID, "reason", why)
 			return
-		}
-		// Unreadable is recorded as "": the stop then goes by PID alone.
-		boot, err := bootID(ctx, adapter, id)
-		if err != nil {
-			slog.Info("power: no boot id for launch", "device", id, "bundle", bundleID, "error", err)
 		}
 		h.launched.Note(id, bundleID, launchEntry{LaunchedAt: now, PID: pid, Boot: boot, Holder: held.Owner, LeaseAt: held.Since})
 	}}

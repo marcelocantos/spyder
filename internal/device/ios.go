@@ -1284,13 +1284,15 @@ func (a *IOSAdapter) StageLaunch(ctx context.Context, id, bundleID string, env m
 	return Staged{
 		cleanup: func() { l.Release(); endLease() },
 		commit: func(ctx context.Context) error {
+			var pid int
 			var err error
 			if Unattended(ctx) {
-				_, err = launchAppserviceContext(ctx, id, l.Conn, bundleID, args, envArg, appserviceLaunchRetryDelays)
+				pid, err = launchAppserviceContext(ctx, id, l.Conn, bundleID, args, envArg, appserviceLaunchRetryDelays)
 			} else {
-				_, err = launchViaAppservice(ctx, id, l.Conn, bundleID, args, envArg)
+				pid, err = launchViaAppservice(ctx, id, l.Conn, bundleID, args, envArg)
 			}
 			if err == nil {
+				ReportLaunchedPID(ctx, pid)
 				return nil
 			}
 			if notInstalled(err) {
@@ -1309,7 +1311,10 @@ func (c *command) launchDTX(p *permit, pc *instruments.ProcessControl, bundle st
 	if err := c.consume(p); err != nil {
 		return err
 	}
-	_, err := pc.LaunchAppWithArgs(bundle, args, env, nil)
+	pid, err := pc.LaunchAppWithArgs(bundle, args, env, nil)
+	if err == nil {
+		ReportLaunchedPID(c.ctx, int(pid))
+	}
 	return err
 }
 

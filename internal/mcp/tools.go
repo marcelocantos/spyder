@@ -831,6 +831,7 @@ func (h *Handler) launchOn(ctx context.Context, a *launchArgs) error {
 	var claim *launchClaim
 	if !device.Unattended(ctx) {
 		claim = h.claimLaunch(ctx, adapter, id, bundleID)
+		ctx = claim.ctx
 	}
 	err := device.Mutate(ctx, id, "launch", a.Final, func(pctx context.Context) (device.Staged, error) {
 		// The launch's preparation: the app channel (and its USB

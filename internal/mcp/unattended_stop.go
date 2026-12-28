@@ -96,7 +96,7 @@ func (h *Handler) stopTracked(a *stopArgs) error {
 		defer release()
 	}
 	ctx = device.WithUnattended(ctx)
-	var stopped, failures []string
+	var stopped, failures, signalled []string
 	var left []error
 	stop := func(candidate launchedApp) {
 		bundle := candidate.BundleID
@@ -125,11 +125,20 @@ func (h *Handler) stopTracked(a *stopArgs) error {
 			if candidate.entry.PID == 0 {
 				return &notOurs{"spyder did not record which process it started"}
 			}
-			// The sound probe is the slowest and goes first. The process is
-			// identified last, so that nothing slow comes between knowing
-			// it is spyder's and signalling it.
+			// The sound probe is the slowest and goes first, then the boot
+			// id. The process is identified last, so that nothing slow
+			// comes between knowing it is spyder's and signalling it.
 			if why := h.appSounding(ctx, adapter, platform, id, bundle); why != "" {
 				return &stepSkipped{why}
+			}
+			if boot := candidate.entry.Boot; boot != "" {
+				now, err := bootID(ctx, adapter, resolved)
+				switch {
+				case err != nil:
+					return &stepSkipped{"cannot tell whether the device has rebooted since the launch: " + err.Error()}
+				case now != boot:
+					return &notOurs{"the device has rebooted since spyder started it"}
+				}
 			}
 			if why := h.appInUse(ctx, adapter, id, bundle); why != "" {
 				return &stepSkipped{why}
@@ -142,15 +151,6 @@ func (h *Handler) stopTracked(a *stopArgs) error {
 				return &stepSkipped{"cannot read the app's process: " + err.Error()}
 			case pid != candidate.entry.PID:
 				return &notOurs{"someone else started the running instance"}
-			}
-			if boot := candidate.entry.Boot; boot != "" {
-				now, err := bootID(ctx, adapter, resolved)
-				switch {
-				case err != nil:
-					return &stepSkipped{"cannot tell whether the device has rebooted since the launch: " + err.Error()}
-				case now != boot:
-					return &notOurs{"the device has rebooted since spyder started it"}
-				}
 			}
 			// The probes take time, and the device may have been leased
 			// or the app relaunched while they ran.
@@ -169,13 +169,23 @@ func (h *Handler) stopTracked(a *stopArgs) error {
 			if err := guard(ctx); err != nil {
 				return err
 			}
+			// A stop that cannot be written down could be sent again after
+			// a restart.
+			if err := h.launched.stopSent(id, bundle); err != nil {
+				if !a.Emergency {
+					return &stepSkipped{"cannot record the stop: " + err.Error()}
+				}
+				slog.Warn("power: stop not recorded", "device", id, "bundle", bundle, "error", err)
+			}
 			sent = true
-			h.launched.stopSent(id, bundle)
 			return nil
 		}
 		err := device.Mutate(ctx, id, "terminate", permit, func(ctx context.Context) (device.Staged, error) {
 			return device.Staged{}, device.TerminateAppContext(ctx, adapter, resolved, bundle)
 		})
+		if sent {
+			signalled = append(signalled, bundle)
+		}
 		var other *notOurs
 		var skipped *stepSkipped
 		switch {
@@ -188,7 +198,7 @@ func (h *Handler) stopTracked(a *stopArgs) error {
 				left = append(left, fmt.Errorf("%w: %s: %s", agent.ErrLeftRunning, bundle, other.why))
 			}
 			return
-		case errors.As(err, &skipped):
+		case errors.As(err, &skipped) && !sent:
 			// Nothing was sent. The record stays for a later sweep.
 			if h.launched.noteKept(id, bundle, skipped.why) {
 				slog.Info("power: not stopping app", "device", id, "bundle", bundle, "reason", skipped.why)
@@ -223,7 +233,7 @@ func (h *Handler) stopTracked(a *stopArgs) error {
 			switch {
 			case err != nil:
 				failures = append(failures, "foreground: "+err.Error())
-			case pkg != "" && !containsString(stopped, pkg):
+			case pkg != "" && !containsString(signalled, pkg):
 				stop(launchedApp{DeviceID: id, BundleID: pkg})
 			}
 		}

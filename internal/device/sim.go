@@ -285,7 +285,10 @@ func (a *SimulatorAdapter) LaunchApp(id, bundleID string, env map[string]string)
 }
 func (a *SimulatorAdapter) StageLaunch(ctx context.Context, id, bundle string, env map[string]string) (Staged, error) {
 	return Staged{commit: func(ctx context.Context) error {
-		_, err := simChange(ctx, env, "launch", id, bundle)
+		out, err := simChange(ctx, env, "launch", id, bundle)
+		if err == nil {
+			ReportLaunchedPID(ctx, parseSimLaunchPID(string(out)))
+		}
 		return err
 	}}, CheckStage(ctx, "simulator launch")
 }
@@ -299,6 +302,26 @@ func (a *SimulatorAdapter) TerminateAppContext(ctx context.Context, id, bundleID
 			return fmt.Errorf("%s is not running", bundleID)
 		}
 		return err
+	}
+	// simctl exits 0 once it has asked, whether or not the app went.
+	gone, err := awaitExit(ctx, simExitWait, func() (bool, error) {
+		probe, cancel := context.WithTimeout(ctx, simExitWait)
+		defer cancel()
+		out, err := runSimctl(probe, "spawn", id, "launchctl", "list")
+		if err != nil {
+			return false, fmt.Errorf("simctl launchctl list: %w", err)
+		}
+		if !strings.HasPrefix(string(out), "PID") {
+			return false, fmt.Errorf("simctl launchctl list: unexpected answer %q", truncate(string(out), 80))
+		}
+		_, running := parseSimLaunchctlPID(string(out), bundleID)
+		return !running, nil
+	})
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w: terminate of %s was sent, but its exit could not be confirmed: %w", ErrStillRunning, bundleID, err)
+	case !gone:
+		return fmt.Errorf("%w: %s survived terminate", ErrStillRunning, bundleID)
 	}
 	return nil
 }

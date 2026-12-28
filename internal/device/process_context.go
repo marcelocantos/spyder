@@ -237,6 +237,7 @@ const (
 	// unattended stop's last check and its signal.
 	unattendedKillWait = 2 * time.Second
 	androidExitWait    = 3 * time.Second
+	simExitWait        = 3 * time.Second
 	exitPoll           = 250 * time.Millisecond
 )
 

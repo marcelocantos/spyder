@@ -228,6 +228,7 @@ func (h *Handler) handleEnsureSessionContext(ctx context.Context, args map[strin
 			return res
 		}
 		claim := h.claimLaunch(ctx, adapter, id, bundleID)
+		ctx := claim.ctx
 		launchEnded := goios.LifecyclePhase(ctx, "ensure.launch", "device_id", id)
 		grantPlayerPermissions(ctx, adapter, id, bundleID)
 		claim.readBefore(ctx)

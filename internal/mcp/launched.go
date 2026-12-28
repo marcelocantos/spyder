@@ -202,18 +202,24 @@ func (r *launchRegistry) Forget(deviceID, bundleID string) {
 }
 
 // stopSent saves the file without an app that is about to be signalled.
-// The record stays in memory until the stop's outcome is known.
-func (r *launchRegistry) stopSent(deviceID, bundleID string) {
+// The record stays in memory until the stop's outcome is known. An error
+// means the file still has it.
+func (r *launchRegistry) stopSent(deviceID, bundleID string) error {
 	if r == nil {
-		return
+		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.stopping == nil {
 		r.stopping = map[[2]string]bool{}
 	}
-	r.stopping[[2]string{deviceID, bundleID}] = true
-	r.saveLocked()
+	key := [2]string{deviceID, bundleID}
+	r.stopping[key] = true
+	err := r.saveLocked()
+	if err != nil {
+		delete(r.stopping, key)
+	}
+	return err
 }
 
 // Touch marks a device as in use. It is not saved: losing a few
@@ -286,10 +292,17 @@ func (r *launchRegistry) Devices() []string {
 	return out
 }
 
-func (r *launchRegistry) saveLocked() {
+// saveLocked writes the file. A failure is logged here; only stopSent
+// has to act on it.
+func (r *launchRegistry) saveLocked() (err error) {
 	if r.path == "" {
-		return
+		return nil
 	}
+	defer func() {
+		if err != nil {
+			slog.Warn("launch registry: save failed", "path", r.path, "error", err)
+		}
+	}()
 	saved := r.apps
 	if len(r.stopping) > 0 {
 		saved = map[string]map[string]launchEntry{}
@@ -307,20 +320,16 @@ func (r *launchRegistry) saveLocked() {
 	}
 	data, err := json.MarshalIndent(saved, "", "  ")
 	if err != nil {
-		return
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(r.path), 0o700); err != nil {
-		slog.Warn("launch registry: mkdir failed", "error", err)
-		return
+		return err
 	}
 	tmp := r.path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		slog.Warn("launch registry: write failed", "error", err)
-		return
+		return err
 	}
-	if err := os.Rename(tmp, r.path); err != nil {
-		slog.Warn("launch registry: rename failed", "error", err)
-	}
+	return os.Rename(tmp, r.path)
 }
 
 func (r *launchRegistry) tracked(id, bundle string) launchEntry {

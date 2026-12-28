@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -436,10 +437,16 @@ func TestUnattendedStop_RestartMidStopDoesNotRepeat(t *testing.T) {
 // bootAdapter is a device that says which boot it is on.
 type bootAdapter struct {
 	*activityAdapter
-	boot *string
+	boot   *string
+	during *func() // runs once, while a boot id is being read
 }
 
 func (a bootAdapter) BootID(context.Context, string) (string, error) {
+	if a.during != nil && *a.during != nil {
+		run := *a.during
+		*a.during = nil
+		run()
+	}
 	if *a.boot == "" {
 		return "", errors.New("boot id unreadable")
 	}
@@ -455,7 +462,7 @@ func TestUnattendedStop_RecycledPIDAfterRebootIsLeftAlone(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			h, ad, p := newProcessHandler(t)
 			boot := "one"
-			h.android = bootAdapter{ad, &boot}
+			h.android = bootAdapter{activityAdapter: ad, boot: &boot}
 			acquire(t, h, "agent")
 			launchFor(t, h, "agent")
 			boot = c.after
@@ -486,5 +493,100 @@ func TestUnattendedStop_UnreadableListKeepsTheRecord(t *testing.T) {
 	h.stopApps(pad, []string{appName}, "critical", true)
 	if h.launched.tracked(pad, appName) == (launchEntry{}) {
 		t.Fatal("the record was dropped, as if the app had been stopped")
+	}
+}
+
+// The owner reopened the app while the device's boot id was being read.
+func TestUnattendedStop_ReopenedDuringTheBootRead(t *testing.T) {
+	h, ad, p := newProcessHandler(t)
+	boot := "one"
+	var during func()
+	h.android = bootAdapter{activityAdapter: ad, boot: &boot, during: &during}
+	acquire(t, h, "agent")
+	launchFor(t, h, "agent")
+	during = func() { p.quit(); p.start() }
+	release(t, h, "agent")
+	time.Sleep(200 * time.Millisecond)
+	if got := p.sent(); got != 0 {
+		t.Fatalf("stops sent = %d to an instance opened by hand", got)
+	}
+}
+
+// After a reboot the owner's instance has the recorded PID, and the
+// holder brings it forward again: the earlier claim does not cover it.
+func TestUnattendedStop_RelaunchAfterRebootClaimsNothing(t *testing.T) {
+	h, ad, p := newProcessHandler(t)
+	boot := "one"
+	h.android = bootAdapter{activityAdapter: ad, boot: &boot}
+	acquire(t, h, "agent")
+	launchFor(t, h, "agent")
+	boot = "two"
+	launchFor(t, h, "agent")
+	release(t, h, "agent")
+	time.Sleep(200 * time.Millisecond)
+	if got := p.sent(); got != 0 {
+		t.Fatalf("stops sent = %d to an instance from another boot", got)
+	}
+}
+
+// The launch's own process died and another took its place before spyder
+// looked.
+func TestUnattendedStop_ProcessTheLaunchDidNotStart(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		started int
+		want    int // the recorded PID
+	}{{"another process", 42, 0}, {"the launch's own", 1001, 1001}} {
+		t.Run(c.name, func(t *testing.T) {
+			h, _, p := newProcessHandler(t)
+			claim := h.claimLaunch(t.Context(), h.android, "LABSERIAL", appName)
+			claim.readBefore(claim.ctx)
+			device.ReportLaunchedPID(claim.ctx, c.started)
+			p.start()
+			claim.launched()
+			if got := h.launched.tracked("LABSERIAL", appName).PID; got != c.want {
+				t.Fatalf("recorded pid = %d, want %d", got, c.want)
+			}
+		})
+	}
+}
+
+// A stop that cannot be written down is not sent: a restart would find
+// the record and send it again. A critical battery overrides.
+func TestUnattendedStop_UnsavedStopIsNotSent(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		emergency bool
+		want      int
+	}{{"routine", false, 0}, {"critical battery", true, 1}} {
+		t.Run(c.name, func(t *testing.T) {
+			h, _, p := newProcessHandler(t)
+			path := filepath.Join(t.TempDir(), "launched.json")
+			h.SetLaunchRegistryPath(path)
+			launchFor(t, h, "")
+			if err := os.Mkdir(path+".tmp", 0o700); err != nil { // the write fails
+				t.Fatal(err)
+			}
+			h.stopApps("LABSERIAL", []string{appName}, "test", c.emergency)
+			if got := p.sent(); got != c.want {
+				t.Fatalf("stops sent = %d, want %d", got, c.want)
+			}
+		})
+	}
+}
+
+// foregroundAdapter says which third-party app is in front.
+type foregroundAdapter struct{ *activityAdapter }
+
+func (foregroundAdapter) ThirdPartyForeground(string) (string, error) { return appName, nil }
+
+func TestUnattendedStop_CriticalBatterySignalsASurvivorOnce(t *testing.T) {
+	h, ad, p := newProcessHandler(t)
+	h.android = foregroundAdapter{ad}
+	launchFor(t, h, "")
+	p.ignores = true
+	h.stopApps("LABSERIAL", []string{appName}, "critical", true)
+	if got := p.sent(); got != 1 {
+		t.Fatalf("stops sent = %d, want 1", got)
 	}
 }
