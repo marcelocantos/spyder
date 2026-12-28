@@ -529,6 +529,36 @@ func TestUnattendedStop_RelaunchAfterRebootClaimsNothing(t *testing.T) {
 	}
 }
 
+// A boot id that cannot be read neither hands a claim to another boot nor
+// loses it on the same one.
+func TestUnattendedStop_RelaunchWithAnUnreadableBootID(t *testing.T) {
+	for _, c := range []struct {
+		name                string
+		first, second, last string
+		want                int
+	}{
+		{"first read failed", "", "two", "two", 0},
+		{"second read failed", "one", "", "one", 1},
+		{"second read failed, then a reboot", "one", "", "two", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, ad, p := newProcessHandler(t)
+			boot := c.first
+			h.android = bootAdapter{activityAdapter: ad, boot: &boot}
+			acquire(t, h, "agent")
+			launchFor(t, h, "agent")
+			boot = c.second
+			launchFor(t, h, "agent")
+			boot = c.last
+			release(t, h, "agent")
+			time.Sleep(200 * time.Millisecond)
+			if got := p.sent(); got != c.want {
+				t.Fatalf("stops sent = %d, want %d", got, c.want)
+			}
+		})
+	}
+}
+
 // The launch's own process died and another took its place before spyder
 // looked.
 func TestUnattendedStop_ProcessTheLaunchDidNotStart(t *testing.T) {

@@ -101,20 +101,27 @@ func (h *Handler) claimLaunch(ctx context.Context, adapter device.Adapter, id, b
 		if appReadsGone(beforeErr, bundleID) && !device.PIDUnknown(beforeErr, pid) {
 			before, beforeErr = 0, nil
 		}
-		// Unreadable is recorded as "": the stop then goes by PID alone.
+		// "" where the platform has no boot id, and where it could not
+		// be read; a claim so recorded is stopped by PID alone.
 		boot, bootErr := bootID(ctx, adapter, id)
 		if bootErr != nil {
 			slog.Info("power: no boot id for launch", "device", id, "bundle", bundleID, "error", bootErr)
 		}
 		// The earlier claim is the same process only if it was made on
 		// this boot: a PID is reused after a reboot.
-		claimed := pid == prior.PID && (prior.Boot == "" || prior.Boot == boot)
+		// A claim made without a boot id therefore does not carry over
+		// to a launch that can read one.
+		claimed := pid == prior.PID && prior.Boot == boot
 		var why string
 		switch {
 		case err != nil || pid <= 0:
 			why = "no process was seen after the launch"
 		case started.Load() > 0 && int64(pid) != started.Load():
 			why = "the process seen is not the one the launch started"
+		case pid == prior.PID && pid == before && boot == "" && prior.Boot != "":
+			// The boot id cannot be read just now. The earlier record
+			// stays as it was: its stop checks the boot.
+			return
 		case claimed && held.is(prior.lease()):
 		case claimed:
 			// Left over from an earlier lease. Its record stays with no
