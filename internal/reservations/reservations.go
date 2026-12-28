@@ -48,10 +48,12 @@ type Reservation struct {
 	// lease on someone's behalf releases exactly that lease with
 	// ReleaseExact, never a renewal made since.
 	Gen uint64 `json:"gen,omitempty"`
-	// EndedOwner and EndedGen, on a settling hold, name the lease whose
-	// end it is cleaning up after.
-	EndedOwner string `json:"ended_owner,omitempty"`
-	EndedGen   uint64 `json:"ended_gen,omitempty"`
+	// EndedOwner, EndedSince and EndedGen, on a settling hold, name the
+	// lease whose end it is cleaning up after. EndedSince is that lease's
+	// CreatedAt.
+	EndedOwner string    `json:"ended_owner,omitempty"`
+	EndedSince time.Time `json:"ended_since,omitzero"`
+	EndedGen   uint64    `json:"ended_gen,omitempty"`
 }
 
 // SettlingOwner holds a device between one lease ending and the next
@@ -346,6 +348,7 @@ func (s *Store) endLocked(key string, r Reservation, kind string) {
 			CreatedAt:  now,
 			Gen:        s.gen,
 			EndedOwner: r.Owner,
+			EndedSince: r.CreatedAt,
 			EndedGen:   r.Gen,
 		}
 		s.changedLocked(kind, r)

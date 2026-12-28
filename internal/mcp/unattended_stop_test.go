@@ -10,7 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/danielpaulus/go-ios/ios/appservice"
+
 	"github.com/marcelocantos/spyder/internal/battery"
+	"github.com/marcelocantos/spyder/internal/device"
 )
 
 // processTable is a device's one app process, for the stub adapter. A
@@ -56,7 +59,7 @@ func newProcessHandler(t *testing.T) (*Handler, *activityAdapter, *processTable)
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		if p.pid == 0 {
-			return 0, fmt.Errorf("app %s not running", bundle)
+			return 0, fmt.Errorf("app not running: %s", bundle)
 		}
 		return p.pid, nil
 	}
@@ -256,5 +259,107 @@ func TestUnattendedStop_SameOwnerAgainDoesNotInherit(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if got := p.sent(); got != 0 {
 		t.Fatalf("stops sent = %d by a lease that launched nothing", got)
+	}
+}
+
+// The process seen after the launch was in the list beforehand, without
+// a path: it may have been running all along.
+func TestUnattendedStop_UnidentifiedProcessBeforeLaunchIsNotOurs(t *testing.T) {
+	h, ad, p := newProcessHandler(t)
+	const exe = "/var/containers/Bundle/Application/X/Game.app/Game"
+	lookups := 0
+	ad.stubAdapter.appPID = func(id, bundle string) (int, error) {
+		lookups++
+		path := exe
+		if lookups == 1 {
+			path = ""
+		}
+		return device.NewIOSProcessProbeAdapter(device.IOSProcessProbe{
+			InstalledExecutable: func(string, string) (string, error) { return exe, nil },
+			MajorVersion:        func(string) (int, error) { return 27, nil },
+			Acquire: func(string) (device.IOSProcessListConn, func(), error) {
+				return processList{{Pid: 1, Path: "/sbin/launchd"}, {Pid: 42, Path: path}}, func() {}, nil
+			},
+			Invalidate: func(string) {},
+		}).AppPID(id, bundle)
+	}
+	acquire(t, h, "agent")
+	launchFor(t, h, "agent")
+	release(t, h, "agent")
+	time.Sleep(200 * time.Millisecond)
+	if got := p.sent(); got != 0 {
+		t.Fatalf("stops sent = %d to a process that may not be ours", got)
+	}
+}
+
+type processList []appservice.Process
+
+func (l processList) ListProcesses() ([]appservice.Process, error) { return l, nil }
+
+// Whoever takes the device while the app is opening did not launch it.
+func TestUnattendedStop_LeaseTakenDuringTheLaunchDoesNotOwnIt(t *testing.T) {
+	h, ad, p := newProcessHandler(t)
+	launch := ad.stubAdapter.launchApp
+	ad.stubAdapter.launchApp = func(id, bundle string, env map[string]string) error {
+		acquire(t, h, "someone")
+		return launch(id, bundle, env)
+	}
+	launchFor(t, h, "")
+	release(t, h, "someone")
+	time.Sleep(200 * time.Millisecond)
+	if got := p.sent(); got != 0 {
+		t.Fatalf("stops sent = %d by a lease that did not launch the app", got)
+	}
+}
+
+// A lease that expired while the daemon was down was never settled: its
+// record stays, and the name alone must not hand it to the next lease.
+func TestUnattendedStop_UnsettledRecordIsNotInheritedByName(t *testing.T) {
+	h, _, p := newProcessHandler(t)
+	p.start()
+	h.launched.Note("LABSERIAL", appName, launchEntry{LaunchedAt: time.Now().Add(-time.Hour), PID: p.pid, Holder: "agent"})
+	acquire(t, h, "agent")
+	release(t, h, "agent")
+	time.Sleep(200 * time.Millisecond)
+	if got := p.sent(); got != 0 {
+		t.Fatalf("stops sent = %d by a later lease of the same name", got)
+	}
+}
+
+// An unconfirmed stop is a failure whatever words it carries.
+func TestUnattendedStop_UnconfirmedStopIsNotSuccess(t *testing.T) {
+	h, ad, _ := newProcessHandler(t)
+	acquire(t, h, "agent")
+	launchFor(t, h, "agent")
+	ad.stubAdapter.terminateApp = func(string, string) error {
+		return fmt.Errorf("%w: adb: daemon not running", device.ErrStillRunning)
+	}
+	if err := h.stopIdleApp("LABSERIAL", appName); err == nil {
+		t.Fatal("agent_idle reported an unconfirmed stop as done")
+	}
+}
+
+// A locked screen says nothing about a recording or a playback.
+func TestUnattendedStop_SoundingAppIsLeftAlone(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		set  func(*activityAdapter)
+	}{
+		{"playing", func(a *activityAdapter) { a.sound(appName, device.AudioPlaying) }},
+		{"recording", func(a *activityAdapter) { a.sound(appName, device.AudioRecording) }},
+		{"cannot say", func(a *activityAdapter) { a.sound(appName, device.AudioUnknown) }},
+		{"probe fails", func(a *activityAdapter) { a.audioErr = errors.New("adb went away") }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, ad, p := newProcessHandler(t)
+			acquire(t, h, "agent")
+			launchFor(t, h, "agent")
+			c.set(ad)
+			release(t, h, "agent")
+			time.Sleep(200 * time.Millisecond)
+			if got := p.sent(); got != 0 {
+				t.Fatalf("stops sent = %d", got)
+			}
+		})
 	}
 }

@@ -74,6 +74,33 @@ func (h *Handler) appInUse(ctx context.Context, adapter device.Adapter, id, bund
 	return ""
 }
 
+// appSounding says why stopping bundle could cut off a recording or
+// playback, or "". A locked screen says nothing about either. A silent
+// app is free to stop. Where spyder cannot tell it assumes use, except
+// on an iOS lab device, whose platform can rarely say and which is
+// never stopped unless it is locked.
+func (h *Handler) appSounding(ctx context.Context, adapter device.Adapter, platform, id, bundle string) string {
+	p, ok := adapter.(device.AudioProber)
+	if !ok {
+		return ""
+	}
+	strict := platform == "android" || h.isPersonal(id)
+	ctx, cancel := context.WithTimeout(ctx, activityTimeout)
+	defer cancel()
+	uses, err := p.AudioInUse(ctx, id, []string{bundle})
+	switch {
+	case err != nil:
+		return "cannot tell whether it is recording or playing: " + err.Error()
+	case len(uses) != 1:
+		return "cannot tell whether it is recording or playing"
+	case uses[0].Busy():
+		return bundle + " is " + uses[0].Kind
+	case strict && uses[0].Kind != device.AudioSilent:
+		return "cannot tell whether it is recording or playing: " + uses[0].Detail
+	}
+	return ""
+}
+
 // audioBlocker says why replacing an owner app now could cut off the
 // owner, or "": one of them is recording or playing, or spyder cannot
 // tell. The owner's apps are the order's own (bundles) and every app a

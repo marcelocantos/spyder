@@ -488,7 +488,10 @@ func findRepoRoot() (string, error) {
 	}
 }
 
-// liveEffects adds the app stop the daemon supplies in production.
+// liveEffects adds an app stop. It stops the app unconditionally, which
+// is right only because these tests stop what they launched themselves.
+// The daemon's ownership and in-use rules (mcp/unattended_stop.go) are
+// not exercised here.
 func liveEffects(host *AutomationHost, ios *IOSAdapter) agent.Effects {
 	e := host.Effects()
 	e.StopAUT = func(id, bundle string) error {

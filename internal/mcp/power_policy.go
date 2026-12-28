@@ -65,11 +65,11 @@ const claimPIDWait = 2 * time.Second
 func (h *Handler) claimLaunch(ctx context.Context, adapter device.Adapter, id, bundleID string) (launched func()) {
 	var before int
 	var beforeErr error
+	// Read before the launch: whoever takes the device while the app is
+	// opening did not launch it.
+	held := h.currentLease(id)
 	if !desktopTarget(id) {
 		before, beforeErr = device.AppPIDContext(ctx, adapter, id, bundleID)
-		if beforeErr != nil && !device.PIDUnknown(beforeErr) && strings.Contains(beforeErr.Error(), "not running") {
-			before, beforeErr = 0, nil
-		}
 	}
 	return func() {
 		now := time.Now()
@@ -81,12 +81,16 @@ func (h *Handler) claimLaunch(ctx context.Context, adapter device.Adapter, id, b
 		}
 		pid, err := waitForAppPIDContext(ctx, adapter, id, bundleID, claimPIDWait)
 		prior := h.launched.tracked(id, bundleID)
-		holder := h.launchHolder(id)
+		// "Not running" before the launch counts only if that answer
+		// also rules out the process now seen.
+		if appGone(beforeErr, bundleID) && !device.PIDUnknown(beforeErr, pid) {
+			before, beforeErr = 0, nil
+		}
 		var why string
 		switch {
 		case err != nil || pid <= 0:
 			why = "no process was seen after the launch"
-		case pid == prior.PID && holder == prior.Holder:
+		case pid == prior.PID && held.is(prior.lease()):
 		case pid == prior.PID:
 			// Left over from an earlier lease. Its record stays with no
 			// holder: bringing it forward does not make it this one's.
@@ -101,20 +105,20 @@ func (h *Handler) claimLaunch(ctx context.Context, adapter device.Adapter, id, b
 			slog.Info("power: will not stop this app when idle", "device", id, "bundle", bundleID, "reason", why)
 			return
 		}
-		h.launched.Note(id, bundleID, launchEntry{LaunchedAt: now, PID: pid, Holder: holder})
+		h.launched.Note(id, bundleID, launchEntry{LaunchedAt: now, PID: pid, Holder: held.Owner, LeaseAt: held.Since})
 	}
 }
 
-// launchHolder is who holds the device, or "". A settling hold is
-// spyder cleaning up, not a holder.
-func (h *Handler) launchHolder(id string) string {
+// currentLease is the lease on the device, or the zero lease. A settling
+// hold is spyder cleaning up, not a holder.
+func (h *Handler) currentLease(id string) lease {
 	if h.reservations == nil {
-		return ""
+		return lease{}
 	}
 	if r, ok := h.reservations.Get(h.canonicalDevice(id)); ok && !r.IsSettling() {
-		return r.Owner
+		return lease{Owner: r.Owner, Since: r.CreatedAt}
 	}
-	return ""
+	return lease{}
 }
 
 // deviceIDForRef maps an alias or id to the platform id the adapters

@@ -658,9 +658,10 @@ func (h *Handler) settleDevice(dev string) []string {
 	}
 
 	// Only what was launched under the lease that ended.
+	was := lease{Owner: hold.EndedOwner, Since: hold.EndedSince}
 	var ended []launchedApp
 	for _, app := range h.launched.candidates(id, h.launched.OnDevice(id)) {
-		if app.entry.Holder == r.Owner {
+		if app.entry.lease().is(was) {
 			ended = append(ended, app)
 		}
 	}
@@ -668,7 +669,6 @@ func (h *Handler) settleDevice(dev string) []string {
 		// What it could not stop is logged, and the idle sweep has
 		// whatever was left in use.
 		_ = h.stopTracked(&stopArgs{ID: id, Apps: ended, Reason: "lease ended: " + r.Owner})
-		h.launched.Disown(id, r.Owner)
 	}
 	if active && h.stayAwakeManaged(id) {
 		ctx, cancel := context.WithTimeout(context.Background(), stayAwakeTimeout)

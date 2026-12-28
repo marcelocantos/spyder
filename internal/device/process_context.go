@@ -233,8 +233,11 @@ var ErrStillRunning = errors.New("app is still running")
 const (
 	iosExitWait       = 5 * time.Second
 	iosForcedExitWait = 3 * time.Second
-	androidExitWait   = 3 * time.Second
-	exitPoll          = 250 * time.Millisecond
+	// unattendedKillWait bounds the queue for the connection between an
+	// unattended stop's last check and its signal.
+	unattendedKillWait = 2 * time.Second
+	androidExitWait    = 3 * time.Second
+	exitPoll           = 250 * time.Millisecond
 )
 
 // awaitExit asks gone until it says yes or wait has passed. An error

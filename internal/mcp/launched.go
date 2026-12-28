@@ -39,9 +39,24 @@ type launchEntry struct {
 	// was started by someone else and is left alone. 0 (a record made
 	// before PIDs were kept) is never stopped.
 	PID int `json:"pid,omitempty"`
-	// Holder is who held the device at the launch, "" for nobody.
-	Holder string `json:"holder,omitempty"`
+	// Holder is who held the device at the launch, "" for nobody, and
+	// LeaseAt when they took it.
+	Holder  string    `json:"holder,omitempty"`
+	LeaseAt time.Time `json:"lease_at,omitzero"`
 }
+
+// lease identifies one acquisition of a device: the holder's name and
+// when they took it. A renewal keeps the time. Taking the device again
+// under the same name does not, so it inherits nothing, however the
+// earlier lease ended (released, or expired while the daemon was down).
+type lease struct {
+	Owner string
+	Since time.Time
+}
+
+func (l lease) is(o lease) bool { return l.Owner == o.Owner && l.Since.Equal(o.Since) }
+
+func (e launchEntry) lease() lease { return lease{Owner: e.Holder, Since: e.LeaseAt} }
 
 type launchedApp struct {
 	entry    launchEntry
@@ -138,27 +153,6 @@ func (r *launchRegistry) Note(deviceID, bundleID string, e launchEntry) {
 	r.apps[deviceID][bundleID] = e
 	delete(r.kept, [2]string{deviceID, bundleID})
 	r.saveLocked()
-}
-
-// Disown ends a lease's claim on what it launched and could not be
-// stopped: a later lease under the same name does not inherit it.
-func (r *launchRegistry) Disown(deviceID, holder string) {
-	if r == nil || holder == "" {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	changed := false
-	for b, e := range r.apps[deviceID] {
-		if e.Holder == holder {
-			e.Holder = ""
-			r.apps[deviceID][b] = e
-			changed = true
-		}
-	}
-	if changed {
-		r.saveLocked()
-	}
 }
 
 // noteKept records why an app was left running and reports whether that

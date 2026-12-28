@@ -1514,8 +1514,9 @@ func (h *Handler) handleRelease(args map[string]any) (*mcpgo.CallToolResult, err
 	id := h.deviceIDForRef(dev)
 	leftRunning := h.launched.OnDevice(id)
 	var mine []string
+	held := h.currentLease(dev)
 	for _, b := range leftRunning {
-		if h.launched.tracked(id, b).Holder == owner {
+		if held.Owner == owner && h.launched.tracked(id, b).lease().is(held) {
 			mine = append(mine, b)
 		}
 	}
@@ -2589,7 +2590,7 @@ func (h *Handler) deployAppLockedContext(ctx context.Context, args map[string]an
 	h.waitUntilNotRunningContext(ctx, adapter, id, bundleID, 2*time.Second)
 	if termErr := device.TerminateAppContext(ctx, adapter, id, bundleID); termErr != nil {
 		switch {
-		case errors.Is(termErr, device.ErrStillRunning):
+		case errors.Is(termErr, device.ErrStillRunning), device.PIDUnknown(termErr, 0):
 			// An install replaces a running app, and the new pid is
 			// verified below: a launcher or keyboard that restarts as
 			// soon as it is stopped can still be deployed.
@@ -2762,7 +2763,9 @@ func (h *Handler) waitUntilNotRunningContext(ctx context.Context, adapter device
 // real failure that merely mentions "not running" (a tunnel, a runner)
 // still fails.
 func appGone(err error, bundleID string) bool {
-	if err == nil {
+	// A stop that was sent and not confirmed, and a probe that failed,
+	// may both carry those words.
+	if err == nil || errors.Is(err, device.ErrStillRunning) || device.PIDUnknown(err, 0) {
 		return false
 	}
 	msg := err.Error()
@@ -2770,7 +2773,7 @@ func appGone(err error, bundleID string) bool {
 }
 
 func isNotRunningError(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, device.ErrStillRunning) || device.PIDUnknown(err, 0) {
 		return false
 	}
 	s := strings.ToLower(err.Error())

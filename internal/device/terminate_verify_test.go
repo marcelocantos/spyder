@@ -13,6 +13,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/danielpaulus/go-ios/ios"
+	"github.com/danielpaulus/go-ios/ios/appservice"
+
+	"github.com/marcelocantos/spyder/internal/goios"
 )
 
 // isExitProbe recognises the question Android's terminate asks after a
@@ -137,9 +142,76 @@ func TestAndroidAppPID_FailedProbeIsNotAbsence(t *testing.T) {
 			})
 			defer restore()
 			_, err := NewAndroidAdapter().AppPIDContext(t.Context(), "S", "com.example.app")
-			if err == nil || PIDUnknown(err) != c.unknown {
-				t.Errorf("err = %v, unknown = %v, want %v", err, PIDUnknown(err), c.unknown)
+			if err == nil || PIDUnknown(err, 0) != c.unknown {
+				t.Errorf("err = %v, unknown = %v, want %v", err, PIDUnknown(err, 0), c.unknown)
 			}
 		})
+	}
+}
+
+// The lookup before a terminate that reads an empty list has found
+// nothing out, and must not report the app stopped.
+func TestIOSTerminate_EmptyListIsNotAlreadyStopped(t *testing.T) {
+	err := identityProbe(nil).TerminateAppContext(manualRequest(), "dut", TestBouncingBallBundleID)
+	if err == nil {
+		t.Fatal("an empty process list was reported as a stopped app")
+	}
+}
+
+// coreDeviceFallback is an adapter whose devicectl fails, leaving the
+// app running, so terminate goes on to the appservice kill. The fake
+// xcrun only exits; nothing is signalled.
+func coreDeviceFallback(t *testing.T) *IOSAdapter {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "xcrun"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	a := identityProbe([]appservice.Process{{Pid: 42, Path: "/var/containers/Bundle/Application/EXPECTED/StockCars.app/StockCars"}})
+	a.asPool = goios.NewServicePool(socketResolver{}, func(ios.DeviceEntry) (*appservice.Connection, error) {
+		return &appservice.Connection{}, nil
+	}, func(*appservice.Connection) error { return nil }, time.Minute)
+	return a
+}
+
+// devicectl may have delivered its signal although it failed, so a
+// refusal of the fallback does not leave the stop to be tried again.
+func TestIOSTerminate_UnattendedStopIsFinalOnceDevicectlWasAsked(t *testing.T) {
+	a := coreDeviceFallback(t)
+	refused := errors.New("the app is in use now")
+	asked := 0
+	ctx := WithUnattended(t.Context())
+	err := Mutate(ctx, "dut", "terminate", func(context.Context) error {
+		if asked++; asked > 1 { // the entry permit is devicectl's
+			return refused
+		}
+		return nil
+	}, func(ctx context.Context) (Staged, error) {
+		return Staged{}, a.TerminateAppContext(ctx, "dut", "com.example.app")
+	})
+	if !errors.Is(err, ErrStillRunning) {
+		t.Fatalf("err = %v, want one that ends the stop", err)
+	}
+}
+
+// A kill that has to queue for the connection would be sent on an answer
+// about the device that is no longer fresh.
+func TestIOSTerminate_UnattendedKillDoesNotWaitOutItsPermit(t *testing.T) {
+	a := coreDeviceFallback(t)
+	release := make(chan struct{})
+	defer close(release)
+	a.asPool = goios.NewServicePool(socketResolver{}, func(ios.DeviceEntry) (*appservice.Connection, error) {
+		<-release
+		return nil, errors.New("fake: no connection")
+	}, func(*appservice.Connection) error { return nil }, time.Minute)
+	ctx, cancel := context.WithTimeout(WithUnattended(t.Context()), 4*unattendedKillWait)
+	defer cancel()
+	start := time.Now()
+	err := Mutate(ctx, "dut", "terminate", func(context.Context) error { return nil }, func(ctx context.Context) (Staged, error) {
+		return Staged{}, a.TerminateAppContext(ctx, "dut", "com.example.app")
+	})
+	if took := time.Since(start); err == nil || took > 2*unattendedKillWait {
+		t.Fatalf("err = %v after %v, want the kill abandoned", err, took)
 	}
 }

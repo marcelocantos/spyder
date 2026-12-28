@@ -85,6 +85,15 @@ func (h *Handler) stopTracked(a *stopArgs) error {
 	var left []error
 	stop := func(candidate launchedApp) {
 		bundle := candidate.BundleID
+		leased := func() string {
+			if why := h.leaseChanged(id, a.Holder); why != "" {
+				return why
+			}
+			if a.Holder != "" && !candidate.entry.lease().is(h.currentLease(id)) {
+				return "it was not launched under the current lease"
+			}
+			return ""
+		}
 		guard := func(ctx context.Context) error {
 			if a.Emergency {
 				return ctx.Err()
@@ -92,7 +101,7 @@ func (h *Handler) stopTracked(a *stopArgs) error {
 			if candidate.entry.LaunchedAt.IsZero() || h.launched.tracked(id, bundle) != candidate.entry {
 				return &stepSkipped{"launch or activity changed"}
 			}
-			if why := h.leaseChanged(id, a.Holder); why != "" {
+			if why := leased(); why != "" {
 				return &stepSkipped{why}
 			}
 			if h.inventory != nil && len(h.inventory.ClaimsOf(id)) > 1 {
@@ -103,7 +112,7 @@ func (h *Handler) stopTracked(a *stopArgs) error {
 			}
 			pid, err := device.AppPIDContext(ctx, adapter, resolved, bundle)
 			switch {
-			case err != nil && !device.PIDUnknown(err) && strings.Contains(err.Error(), "not running"):
+			case appGone(err, bundle) && !device.PIDUnknown(err, candidate.entry.PID):
 				return &notOurs{""}
 			case err != nil:
 				return &stepSkipped{"cannot read the app's process: " + err.Error()}
@@ -113,12 +122,15 @@ func (h *Handler) stopTracked(a *stopArgs) error {
 			if why := h.appInUse(ctx, adapter, id, bundle); why != "" {
 				return &stepSkipped{why}
 			}
+			if why := h.appSounding(ctx, adapter, platform, id, bundle); why != "" {
+				return &stepSkipped{why}
+			}
 			// The probes take time, and the device may have been leased
 			// or the app relaunched while they ran.
 			if h.launched.tracked(id, bundle) != candidate.entry {
 				return &stepSkipped{"launch or activity changed"}
 			}
-			if why := h.leaseChanged(id, a.Holder); why != "" {
+			if why := leased(); why != "" {
 				return &stepSkipped{why}
 			}
 			return ctx.Err()
@@ -152,7 +164,7 @@ func (h *Handler) stopTracked(a *stopArgs) error {
 			return
 		}
 		h.launched.Forget(id, bundle)
-		if err != nil && (device.PIDUnknown(err) || !strings.Contains(err.Error(), "not running")) {
+		if err != nil && !appGone(err, bundle) {
 			slog.Warn("power: failed to stop app; not trying again", "device", id, "bundle", bundle, "error", err)
 			failures = append(failures, bundle+": "+err.Error())
 			left = append(left, fmt.Errorf("stop %s: %w", bundle, err))
@@ -189,13 +201,14 @@ func (h *Handler) stopTracked(a *stopArgs) error {
 // for the app under test to be stopped. An app spyder did not start for
 // this holder is not stopped.
 func (h *Handler) stopIdleApp(id, bundle string) error {
-	holder := h.launchHolder(id)
+	held := h.currentLease(id)
+	holder := held.Owner
 	entry := h.launched.tracked(id, bundle)
 	var why string
 	switch {
 	case entry.LaunchedAt.IsZero():
 		why = "spyder did not start it"
-	case holder == "" || entry.Holder != holder:
+	case holder == "" || !entry.lease().is(held):
 		why = "it was not launched under the current lease"
 	default:
 		return h.stopTracked(&stopArgs{ID: id, Apps: []launchedApp{{DeviceID: id, BundleID: bundle, entry: entry}},

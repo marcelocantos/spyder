@@ -1596,7 +1596,7 @@ func (a *IOSAdapter) TerminateAppContext(ctx context.Context, id, bundleID strin
 	pid, err := a.AppPIDContext(ctx, id, bundleID)
 	if err != nil {
 		// "app not running" is the no-op success: nothing to terminate.
-		if strings.HasPrefix(err.Error(), "app not running") {
+		if strings.HasPrefix(err.Error(), "app not running") && !PIDUnknown(err, 0) {
 			return nil
 		}
 		return err
@@ -1622,7 +1622,13 @@ func (a *IOSAdapter) TerminateAppContext(ctx context.Context, id, bundleID strin
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	_, major, sErr := a.goios.SessionWithVersionContext(ctx, id)
+	var major int
+	var sErr error
+	if a.pidProbe != nil && a.pidProbe.MajorVersion != nil {
+		major, sErr = a.pidProbe.MajorVersion(id)
+	} else {
+		_, major, sErr = a.goios.SessionWithVersionContext(ctx, id)
+	}
 	if sErr != nil {
 		return fmt.Errorf("terminate %s on %s: %w", bundleID, id, sErr)
 	}
@@ -1685,6 +1691,15 @@ func (a *IOSAdapter) TerminateAppContext(ctx context.Context, id, bundleID strin
 				return nil
 			})
 		}
+		// The signal may have reached the app. Whatever stops the
+		// fallback, an unattended stop is not tried again.
+		if Unattended(ctx) {
+			defer func() {
+				if resultErr != nil && !errors.Is(resultErr, ErrStillRunning) {
+					resultErr = fmt.Errorf("%w: terminate %s (pid %d) on %s: devicectl failed (%v), then: %w", ErrStillRunning, bundleID, pid, id, termErr, resultErr)
+				}
+			}()
+		}
 		current, pidErr := a.AppPIDContext(ctx, id, bundleID)
 		exited, pidErr := iosExited(current, pidErr, pid)
 		if pidErr != nil {
@@ -1712,9 +1727,18 @@ func (a *IOSAdapter) TerminateAppContext(ctx context.Context, id, bundleID strin
 	}
 	// The lease is given back before the exit is confirmed, which needs it.
 	kill := func() error {
-		lease, err := a.appserviceLease(ctx, ctx, id)
+		// The permit answers for the device as it was when it was
+		// granted. An unattended kill that has to queue for the
+		// connection is not sent on that stale answer.
+		open := ctx
+		if Unattended(ctx) {
+			var cancel context.CancelFunc
+			open, cancel = context.WithTimeout(ctx, unattendedKillWait)
+			defer cancel()
+		}
+		lease, err := a.appserviceLease(open, ctx, id)
 		if err != nil {
-			if ctx.Err() == nil {
+			if open.Err() == nil {
 				a.goios.InvalidateSession(id)
 			}
 			return fmt.Errorf("appservice on %s: %w", id, err)
@@ -1813,7 +1837,14 @@ type iosNotMatched struct {
 	empty bool
 }
 
-func (e *iosNotMatched) Error() string { return "app not running: " + e.bundleID }
+// Error marks an empty list, which no booted device has, as unconfirmed.
+// A caller about to report a stop asks PIDUnknown.
+func (e *iosNotMatched) Error() string {
+	if e.empty {
+		return "app not running: " + e.bundleID + " (unconfirmed: empty process list)"
+	}
+	return "app not running: " + e.bundleID
+}
 
 // iosExited reads an AppPID answer as "is process pid no longer the
 // app's". A list that could not identify pid does not say it went.
@@ -1832,11 +1863,14 @@ func iosExited(current int, err error, pid int) (bool, error) {
 	return false, err
 }
 
-// PIDUnknown reports an AppPID error that says nothing about whether
-// the app is running, despite reading "not running".
-func PIDUnknown(err error) bool {
+// PIDUnknown reports an AppPID error that does not say process pid of
+// the app has gone: the probe failed, the process list was empty, or it
+// held pid without saying what that process is. pid 0 asks about no
+// process in particular.
+func PIDUnknown(err error, pid int) bool {
 	var unmatched *iosNotMatched
-	return errors.Is(err, errPIDUnread) || errors.As(err, &unmatched) && unmatched.empty
+	return errors.Is(err, errPIDUnread) ||
+		errors.As(err, &unmatched) && (unmatched.empty || pid > 0 && slices.Contains(unmatched.unidentified, pid))
 }
 
 // errPIDUnread is a process probe that failed, which says nothing about
