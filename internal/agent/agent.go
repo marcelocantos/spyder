@@ -71,6 +71,10 @@ var ErrConsent = errors.New("apple UI automation consent is required")
 // ErrConsent. The launch counts as one attempt however long it waits.
 var ErrConsentPending = fmt.Errorf("%w: launch is waiting for approval on the device", ErrConsent)
 
+// ErrLeftRunning is returned by StopAUT for an app it deliberately did
+// not stop: someone else started it, or someone may be using it.
+var ErrLeftRunning = errors.New("app left running")
+
 // Runner is the identity of the on-device XCTest agent.
 type Runner struct {
 	BundleID   string `json:"bundle_id"`
@@ -95,12 +99,14 @@ type Snapshot struct {
 	RunnerHealthy bool      `json:"runner_healthy"`
 	AUTBundle     string    `json:"aut_bundle,omitempty"`
 	AUTRunning    bool      `json:"aut_running"`
-	LeaseHeld     bool      `json:"lease_held"`
-	HostSession   bool      `json:"host_session"`
-	Owner         string    `json:"owner,omitempty"`
-	Ready         bool      `json:"ready"`
-	BootID        string    `json:"boot_id,omitempty"`
-	Consent       *Consent  `json:"consent,omitempty"`
+	// AUTNote says why the last Idle left the app under test running.
+	AUTNote     string   `json:"aut_note,omitempty"`
+	LeaseHeld   bool     `json:"lease_held"`
+	HostSession bool     `json:"host_session"`
+	Owner       string   `json:"owner,omitempty"`
+	Ready       bool     `json:"ready"`
+	BootID      string   `json:"boot_id,omitempty"`
+	Consent     *Consent `json:"consent,omitempty"`
 	// Recovery describes how to request a new prompt after the old one ended.
 	Recovery string `json:"recovery,omitempty"`
 	// ConsentPending is true while a live, owned launch waits on the
@@ -155,8 +161,10 @@ type Observation struct {
 
 // Effects are the only side effects supervision performs.
 type Effects struct {
-	Launch          func(deviceID string) (pid int, err error)
-	Install         func(deviceID string) (installGen string, err error)
+	Launch  func(deviceID string) (pid int, err error)
+	Install func(deviceID string) (installGen string, err error)
+	// StopAUT stops the app under test. It returns ErrLeftRunning for
+	// one it must not stop.
 	StopAUT         func(deviceID, bundle string) error
 	DropHostSession func(deviceID string) error
 	DropLease       func(deviceID string) error
@@ -201,11 +209,13 @@ type Supervisor struct {
 }
 
 type machine struct {
-	id         string
-	condition  Condition
-	runner     Runner
-	healthy    bool
-	autBundle  string
+	id        string
+	condition Condition
+	runner    Runner
+	healthy   bool
+	autBundle string
+	// autNote is why the last Idle left the app under test running.
+	autNote    string
 	autRunning bool
 	lease      bool
 	host       bool
@@ -324,6 +334,7 @@ func (m *machine) snapshot(relaunched, reinstalled bool) Snapshot {
 		Runner:         m.runner,
 		RunnerHealthy:  m.healthy,
 		AUTBundle:      m.autBundle,
+		AUTNote:        m.autNote,
 		AUTRunning:     m.autRunning,
 		LeaseHeld:      m.lease,
 		HostSession:    m.host,
@@ -415,6 +426,7 @@ func (s *Supervisor) ensureInLane(deviceID, owner string) (snap Snapshot, err er
 	defer func() { m.newRequest = false }()
 	m.owner = owner
 	m.idle = false
+	m.autNote = ""
 	m.launchFor = owner
 	defer func() { m.launchFor = "" }()
 	snap, err = s.advance(m, obs, true)
@@ -466,7 +478,9 @@ func (s *Supervisor) tickInLane(deviceID string) (snap Snapshot, err error) {
 		return snap, nil
 	}
 	if m.idle {
-		snap, err = s.idleLocked(m)
+		// The app was Idle's one chance to stop. A pass that repeated
+		// it would kill whatever someone has opened since.
+		snap, err = s.idleLocked(m, false)
 		return snap, err
 	}
 	return snap, nil
@@ -497,13 +511,17 @@ func (s *Supervisor) idleInLane(deviceID, owner string) (snap Snapshot, err erro
 	if obsErr == nil {
 		s.absorb(m, obs)
 	}
-	snap, err = s.idleLocked(m)
+	snap, err = s.idleLocked(m, true)
 	return snap, err
 }
 
-func (s *Supervisor) idleLocked(m *machine) (Snapshot, error) {
+func (s *Supervisor) idleLocked(m *machine, stopAUT bool) (Snapshot, error) {
 	m.idle = true
-	bundle := m.autBundle
+	bundle := ""
+	if stopAUT {
+		bundle = m.autBundle
+		m.autNote = ""
+	}
 	id := m.id
 	s.mu.Unlock()
 	var stopErr, hostErr, leaseErr error
@@ -517,7 +535,11 @@ func (s *Supervisor) idleLocked(m *machine) (Snapshot, error) {
 		leaseErr = s.effects.DropLease(id)
 	}
 	s.mu.Lock()
-	if stopErr == nil {
+	switch {
+	case errors.Is(stopErr, ErrLeftRunning):
+		// Not a failure to go idle; the caller is told why.
+		m.autNote, stopErr = stopErr.Error(), nil
+	case stopErr == nil && stopAUT:
 		m.autRunning = false
 	}
 	if hostErr == nil {

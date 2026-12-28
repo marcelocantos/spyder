@@ -104,6 +104,10 @@ device; the supervisor never installs or reinstalls it.
   reservation lost during the probe cannot start or stop anything.
 - **Idle keeps the runner.** `agent_idle` stops the app under test and
   drops leases and host sessions, but leaves a healthy runner running.
+  The app is stopped once, at the request, and only under the unattended
+  stop rule (spyder launched it under this lease, nobody is using the
+  device); the supervisor's later ticks never stop it again, and
+  `aut_note` says why an app was left running.
 - **Clean shutdown.** The daemon leaves established DeviceKit hosts running
   for its successor. It stops pending launches and AlertRunner in parallel.
 - **Go-ios startup serialization.** DeviceKit launch holds the per-device

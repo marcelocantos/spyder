@@ -77,7 +77,13 @@ func TestSimulatorPullUsesOnlyDataContainer(t *testing.T) {
 
 func TestUnmarkedCommandCannotAuthorizeItself(t *testing.T) {
 	sent := 0
-	restore := SetAndroidAdbForTest(func(context.Context, ...string) ([]byte, []byte, error) { sent++; return nil, nil, nil })
+	restore := SetAndroidAdbForTest(func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		if isExitProbe(args) {
+			return []byte("NOT_RUNNING\n"), nil, nil
+		}
+		sent++
+		return nil, nil, nil
+	})
 	defer restore()
 	a := NewAndroidAdapter()
 	for _, ctx := range []context.Context{t.Context(), WithInteractive(WithUnattended(t.Context())), WithUnattended(WithInteractive(t.Context()))} {

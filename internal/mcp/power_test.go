@@ -132,7 +132,7 @@ func TestLaunchRegistry_IdleAndTouch(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "launched.json")
 	r := newLaunchRegistry(path)
 	t0 := time.Now()
-	r.Note("dev", "com.game", t0)
+	r.Note("dev", "com.game", ran(t0))
 	if got := r.Idle(t0.Add(idleStopAfter-time.Second), idleStopAfter); len(got) != 0 {
 		t.Fatalf("idle too early: %v", got)
 	}
@@ -152,13 +152,13 @@ func TestLaunchRegistry_IdleAndTouch(t *testing.T) {
 		t.Fatalf("forget: %v", got)
 	}
 	var nilReg *launchRegistry
-	nilReg.Note("d", "b", t0) // nil-safe
+	nilReg.Note("d", "b", ran(t0)) // nil-safe
 }
 
 func TestSweepIdle_LeaseKeepsAppsRunning(t *testing.T) {
 	h, s := newHandlerWithReservations(t, nil, nil)
 	t0 := time.Now()
-	h.launched.Note("R58TESTLEASE", "com.game", t0.Add(-time.Hour))
+	h.launched.Note("R58TESTLEASE", "com.game", ran(t0.Add(-time.Hour)))
 	if _, err := s.Acquire("R58TESTLEASE", "lab", time.Hour, ""); err != nil {
 		t.Fatal(err)
 	}

@@ -89,7 +89,7 @@ func TestIdleSubmissions_Live(t *testing.T) {
 		t.Fatal(err)
 	}
 	await(func(act device.Activity) bool { return act.AtHome() })
-	h.launched.Note(id, bundle, time.Now().Add(-time.Hour))
+	h.launched.Note(id, bundle, ran(time.Now().Add(-time.Hour)))
 	release := sync.OnceFunc(holdGate(t, h, "Lab"))
 	defer release()
 	done := make(chan struct{})

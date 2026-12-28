@@ -15,15 +15,19 @@ import (
 	"time"
 )
 
-// launchRegistry remembers which apps spyder launched on which device,
-// so the idle policy can stop them when nobody is using the device
-// (🎯T194.2). It is saved to disk so a daemon restart does not forget a
-// game left running. Apps spyder did not launch are never in it.
+// launchRegistry remembers which processes spyder started on which
+// device, so the idle policy can stop them when nobody is using the
+// device (🎯T194.2). It is saved to disk so a daemon restart does not
+// forget a game left running. A process spyder did not start is never
+// spyder's to stop.
 type launchRegistry struct {
 	mu   sync.Mutex
 	path string // "" keeps it in memory (tests)
 	// apps maps device id → bundle id → entry.
 	apps map[string]map[string]launchEntry
+	// kept is why each app was last left running, so the reason is
+	// logged when it changes and not at every sweep.
+	kept map[[2]string]string
 }
 
 type launchEntry struct {
@@ -31,6 +35,12 @@ type launchEntry struct {
 	// LastActive is the last time the device was leased or named by a
 	// verb. The idle policy measures idleness from it.
 	LastActive time.Time `json:"last_active"`
+	// PID is the process spyder started. A process with any other id
+	// was started by someone else and is left alone. 0 (a record made
+	// before PIDs were kept) is never stopped.
+	PID int `json:"pid,omitempty"`
+	// Holder is who held the device at the launch, "" for nobody.
+	Holder string `json:"holder,omitempty"`
 }
 
 type launchedApp struct {
@@ -112,8 +122,8 @@ func (r *launchRegistry) ForgetDevice(deviceID string) {
 	r.saveLocked()
 }
 
-// Note records a launch.
-func (r *launchRegistry) Note(deviceID, bundleID string, now time.Time) {
+// Note records a process spyder started.
+func (r *launchRegistry) Note(deviceID, bundleID string, e launchEntry) {
 	if r == nil || desktopTarget(deviceID) {
 		return
 	}
@@ -122,8 +132,31 @@ func (r *launchRegistry) Note(deviceID, bundleID string, now time.Time) {
 	if r.apps[deviceID] == nil {
 		r.apps[deviceID] = map[string]launchEntry{}
 	}
-	r.apps[deviceID][bundleID] = launchEntry{LaunchedAt: now, LastActive: now}
+	if e.LastActive.IsZero() {
+		e.LastActive = e.LaunchedAt
+	}
+	r.apps[deviceID][bundleID] = e
+	delete(r.kept, [2]string{deviceID, bundleID})
 	r.saveLocked()
+}
+
+// noteKept records why an app was left running and reports whether that
+// is news.
+func (r *launchRegistry) noteKept(deviceID, bundleID, why string) bool {
+	if r == nil {
+		return true
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := [2]string{deviceID, bundleID}
+	if r.kept[key] == why {
+		return false
+	}
+	if r.kept == nil {
+		r.kept = map[[2]string]string{}
+	}
+	r.kept[key] = why
+	return true
 }
 
 // Forget drops an app that has been stopped.
@@ -137,6 +170,7 @@ func (r *launchRegistry) Forget(deviceID, bundleID string) {
 		return
 	}
 	delete(r.apps[deviceID], bundleID)
+	delete(r.kept, [2]string{deviceID, bundleID})
 	if len(r.apps[deviceID]) == 0 {
 		delete(r.apps, deviceID)
 	}

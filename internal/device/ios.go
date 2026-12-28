@@ -174,6 +174,11 @@ type IOSProcessProbe struct {
 	// Kill, when set, handles terminate after the pid lookup. Hermetic
 	// probes have no devicectl or appservice pool. Production leaves it nil.
 	Kill func(id, bundle string, pid int) error
+	// ForceKill is the SIGKILL that follows a Kill the app ignored.
+	ForceKill func(id, bundleID string, pid int) error
+	// ExitWait bounds each wait for a signalled process to exit.
+	// Zero means the production bounds.
+	ExitWait time.Duration
 }
 
 // NewIOSProcessProbeAdapter makes an AppPID/TerminateApp test adapter without
@@ -1600,7 +1605,19 @@ func (a *IOSAdapter) TerminateAppContext(ctx context.Context, id, bundleID strin
 		if err := checkAdapterCommand(ctx, id, "terminate"); err != nil {
 			return err
 		}
-		return a.pidProbe.Kill(id, bundleID, pid)
+		if err := a.pidProbe.Kill(id, bundleID, pid); err != nil {
+			return err
+		}
+		var force func() error
+		if a.pidProbe.ForceKill != nil {
+			force = func() error {
+				if err := checkAdapterCommand(ctx, id, "terminate"); err != nil {
+					return err
+				}
+				return a.pidProbe.ForceKill(id, bundleID, pid)
+			}
+		}
+		return a.confirmExit(ctx, id, bundleID, pid, force)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1636,7 +1653,7 @@ func (a *IOSAdapter) TerminateAppContext(ctx context.Context, id, bundleID strin
 		if err := c.killDTX(p, pc, pid); err != nil {
 			return fmt.Errorf("terminate %s (pid %d) on %s: %w", bundleID, pid, id, err)
 		}
-		return nil
+		return a.confirmExit(ctx, id, bundleID, pid, nil)
 	}
 	// Prefer CoreDevice's graceful termination for normal application teardown
 	// and resource cleanup when Xcode is available. Keep go-ios SIGKILL as
@@ -1653,8 +1670,20 @@ func (a *IOSAdapter) TerminateAppContext(ctx context.Context, id, bundleID strin
 		_, stderr, termErr := c.terminate(p, pid)
 		ended(termErr)
 		if termErr == nil {
-			slog.Info("iOS app terminated gracefully", "device", id, "bundle_id", bundleID, "pid", pid)
-			return nil
+			// devicectl reports that the signal was sent, not that the
+			// app exited: an app that ignores SIGTERM (SDL) keeps its
+			// pid and only loses its window.
+			return a.confirmExit(ctx, id, bundleID, pid, func() error {
+				p, err := c.authorize()
+				if err != nil {
+					return err
+				}
+				_, stderr, err := c.forceTerminate(p, pid)
+				if err != nil {
+					return fmt.Errorf("%w: %s", err, truncate(string(stderr), 200))
+				}
+				return nil
+			})
 		}
 		current, pidErr := a.AppPIDContext(ctx, id, bundleID)
 		if pidErr != nil {
@@ -1699,7 +1728,60 @@ func (a *IOSAdapter) TerminateAppContext(ctx context.Context, id, bundleID strin
 		}
 		return fmt.Errorf("terminate %s (pid %d) on %s: %w", bundleID, pid, id, err)
 	}
+	return a.confirmExit(ctx, id, bundleID, pid, nil)
+}
+
+// confirmExit is the only way an iOS terminate succeeds: the process it
+// signalled is no longer the app's. force, when the first signal could
+// be ignored, is tried once. A process still there is ErrStillRunning.
+func (a *IOSAdapter) confirmExit(ctx context.Context, id, bundleID string, pid int, force func() error) error {
+	graceful, forced := iosExitWait, iosForcedExitWait
+	if a.pidProbe != nil && a.pidProbe.ExitWait > 0 {
+		graceful, forced = a.pidProbe.ExitWait, a.pidProbe.ExitWait
+	}
+	stillThere := func(wait time.Duration) (bool, error) {
+		gone, err := awaitExit(ctx, wait, func() (bool, error) {
+			current, err := a.AppPIDContext(ctx, id, bundleID)
+			switch {
+			case err != nil && strings.HasPrefix(err.Error(), "app not running"):
+				return true, nil
+			case err != nil:
+				return false, err
+			}
+			return current != pid, nil
+		})
+		if err != nil {
+			return false, fmt.Errorf("%w: terminate %s (pid %d) on %s was sent, but its exit could not be confirmed: %w", ErrStillRunning, bundleID, pid, id, err)
+		}
+		return !gone, nil
+	}
+	alive, err := stillThere(graceful)
+	if err != nil {
+		return err
+	}
+	signal := "terminate"
+	if alive && force != nil {
+		slog.Warn("iOS app ignored terminate; sending SIGKILL", "device", id, "bundle_id", bundleID, "pid", pid)
+		signal = "kill"
+		if err := force(); err != nil {
+			return fmt.Errorf("%w: %s (pid %d) on %s ignored terminate and could not be killed: %w", ErrStillRunning, bundleID, pid, id, err)
+		}
+		if alive, err = stillThere(forced); err != nil {
+			return err
+		}
+	}
+	if alive {
+		return fmt.Errorf("%w: %s (pid %d) on %s did not exit", ErrStillRunning, bundleID, pid, id)
+	}
+	slog.Info("iOS app exited", "device", id, "bundle_id", bundleID, "pid", pid, "signal", signal)
 	return nil
+}
+
+func (c *command) forceTerminate(p *permit, pid int) ([]byte, []byte, error) {
+	if err := c.consume(p); err != nil {
+		return nil, nil, err
+	}
+	return runDevicectlContext(c.ctx, "device", "process", "terminate", "--device", c.id, "--pid", fmt.Sprintf("%d", pid), "--kill")
 }
 
 func (c *command) killDTX(p *permit, pc *instruments.ProcessControl, pid int) error {

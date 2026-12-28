@@ -68,6 +68,8 @@ func (h *Handler) appInUse(ctx context.Context, adapter device.Adapter, id, bund
 		return "the screen is on and unlocked and the device did not say what is in front"
 	case personal && act.InUse():
 		return "this is a personal device and its screen is on and unlocked"
+	case act.InUse() && act.InputIdleKnown && act.InputIdle < idleInstallAfter:
+		return fmt.Sprintf("the screen is on and it was touched in the last %s", idleInstallAfter)
 	}
 	return ""
 }

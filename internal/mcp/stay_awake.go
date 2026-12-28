@@ -657,8 +657,17 @@ func (h *Handler) settleDevice(dev string) []string {
 		h.playerForwards.cleanup(canonical)
 	}
 
-	if bundles := h.launched.OnDevice(id); len(bundles) > 0 {
-		h.stopTracked(id, h.launched.candidates(id, bundles), "lease ended: "+r.Owner, false)
+	// Only what was launched under the lease that ended.
+	var ended []launchedApp
+	for _, app := range h.launched.candidates(id, h.launched.OnDevice(id)) {
+		if app.entry.Holder == r.Owner {
+			ended = append(ended, app)
+		}
+	}
+	if len(ended) > 0 {
+		// What it could not stop is logged, and the idle sweep has
+		// whatever was left in use.
+		_ = h.stopTracked(&stopArgs{ID: id, Apps: ended, Reason: "lease ended: " + r.Owner})
 	}
 	if active && h.stayAwakeManaged(id) {
 		ctx, cancel := context.WithTimeout(context.Background(), stayAwakeTimeout)

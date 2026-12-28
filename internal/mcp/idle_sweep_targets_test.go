@@ -47,7 +47,7 @@ func TestSweepIdle_DeletedSimulatorForgotten(t *testing.T) {
 	h, ad := newInUseHandler(t)
 	stubKnownSims(t, []string{existingSim}, nil)
 	now := time.Now()
-	h.launched.Note(deletedSim, appName, now.Add(-time.Hour))
+	h.launched.Note(deletedSim, appName, ran(now.Add(-time.Hour)))
 	synctest.Test(t, func(t *testing.T) {
 		h.sweepIdle(now, nil)
 		synctest.Wait()
@@ -65,7 +65,7 @@ func TestSweepIdle_SimulatorListFailureForgetsNothing(t *testing.T) {
 	h, _ := newInUseHandler(t)
 	stubKnownSims(t, nil, errors.New("simctl: boom"))
 	now := time.Now()
-	h.launched.Note(deletedSim, appName, now.Add(-time.Hour))
+	h.launched.Note(deletedSim, appName, ran(now.Add(-time.Hour)))
 	synctest.Test(t, func(t *testing.T) {
 		h.sweepIdle(now, nil)
 		synctest.Wait()
@@ -80,7 +80,7 @@ func TestSweepIdle_ShutdownSimulatorKept(t *testing.T) {
 	h, _ := newInUseHandler(t)
 	stubKnownSims(t, []string{existingSim}, nil)
 	now := time.Now()
-	h.launched.Note(existingSim, appName, now.Add(-time.Hour))
+	h.launched.Note(existingSim, appName, ran(now.Add(-time.Hour)))
 	synctest.Test(t, func(t *testing.T) {
 		h.sweepIdle(now, nil)
 		synctest.Wait()
@@ -107,7 +107,7 @@ func TestSweepIdle_AbsentPhysicalDeviceSkippedNotForgotten(t *testing.T) {
 			}
 			h.ios = &activityAdapter{stubAdapter: &stubAdapter{list: list, terminateApp: ad.stubAdapter.terminateApp}}
 			now := time.Now()
-			h.launched.Note(id, appName, now.Add(-time.Hour))
+			h.launched.Note(id, appName, ran(now.Add(-time.Hour)))
 			synctest.Test(t, func(t *testing.T) {
 				h.sweepIdle(now, nil)
 				synctest.Wait()
@@ -145,7 +145,7 @@ func TestLaunchRegistry_DesktopEntriesExcludedAndDropped(t *testing.T) {
 	if got := newLaunchRegistry(path).Devices(); len(got) != 1 || got[0] != "LABSERIAL" {
 		t.Fatalf("drop not saved: %v", got)
 	}
-	r.Note(desktopExe, desktopApp, time.Now())
+	r.Note(desktopExe, desktopApp, ran(time.Now()))
 	if got := r.OnDevice(desktopExe); len(got) != 0 {
 		t.Fatalf("desktop launch recorded: %v", got)
 	}

@@ -5,7 +5,6 @@ package mcp
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -18,7 +17,6 @@ import (
 
 	"github.com/marcelocantos/spyder/internal/battery"
 	"github.com/marcelocantos/spyder/internal/device"
-	"github.com/marcelocantos/spyder/internal/inventory"
 	"github.com/marcelocantos/spyder/internal/notify"
 )
 
@@ -55,14 +53,63 @@ func (h *Handler) SetLaunchRegistryPath(path string) {
 	h.launched = newLaunchRegistry(path)
 }
 
-// recordLaunch notes a launch for since=launch log queries and for the
-// idle policy.
-func (h *Handler) recordLaunch(id, bundleID string) {
-	now := time.Now()
-	h.mu.Lock()
-	h.launchTimes[launchKey{deviceID: id, bundleID: bundleID}] = now
-	h.mu.Unlock()
-	h.launched.Note(id, bundleID, now)
+// claimPIDWait is how long a launch may take to show its process.
+const claimPIDWait = 2 * time.Second
+
+// claimLaunch brackets a launch: call it before launching, and call
+// what it returns once the launch has succeeded. That notes the launch
+// for since=launch log queries, and claims the process for the idle
+// policy only if this launch started it: launching an app that is
+// already running brings someone else's instance forward, and that one
+// is not spyder's to stop.
+func (h *Handler) claimLaunch(ctx context.Context, adapter device.Adapter, id, bundleID string) (launched func()) {
+	var before int
+	var beforeErr error
+	if !desktopTarget(id) {
+		before, beforeErr = device.AppPIDContext(ctx, adapter, id, bundleID)
+		if beforeErr != nil && strings.Contains(beforeErr.Error(), "not running") {
+			before, beforeErr = 0, nil
+		}
+	}
+	return func() {
+		now := time.Now()
+		h.mu.Lock()
+		h.launchTimes[launchKey{deviceID: id, bundleID: bundleID}] = now
+		h.mu.Unlock()
+		if desktopTarget(id) {
+			return
+		}
+		pid, err := waitForAppPIDContext(ctx, adapter, id, bundleID, claimPIDWait)
+		ours := h.launched.tracked(id, bundleID).PID
+		var why string
+		switch {
+		case err != nil || pid <= 0:
+			why = "no process was seen after the launch"
+		case pid == ours:
+		case beforeErr != nil:
+			why = "cannot tell whether it was running before the launch: " + beforeErr.Error()
+		case pid == before:
+			why = "it was already running before the launch"
+		}
+		if why != "" {
+			h.launched.Forget(id, bundleID)
+			slog.Info("power: will not stop this app when idle", "device", id, "bundle", bundleID, "reason", why)
+			return
+		}
+		h.launched.Note(id, bundleID, launchEntry{LaunchedAt: now, PID: pid, Holder: h.launchHolder(id)})
+	}
+}
+
+// launchHolder is who holds the device, or "". A settling hold is
+// spyder cleaning up, not a holder.
+func (h *Handler) launchHolder(id string) string {
+	if h.reservations == nil {
+		return ""
+	}
+	if r, ok := h.reservations.Get(h.canonicalDevice(id)); ok && !r.IsSettling() {
+		return r.Owner
+	}
+	return ""
 }
 
 // deviceIDForRef maps an alias or id to the platform id the adapters
@@ -280,102 +327,9 @@ func (h *Handler) sweepIdle(now time.Time, samples []battery.Sample) {
 		}
 		// A stop has a shorter deadline than one sweep interval. Keep
 		// the original activity stamp through the final guard.
-		go h.stopTracked(id, bundles, fmt.Sprintf("idle: no lease or spyder use for %s", idleStopAfter), false)
+		args := &stopArgs{ID: id, Apps: bundles, Reason: fmt.Sprintf("idle: no lease or spyder use for %s", idleStopAfter)}
+		go func() { _ = h.stopTracked(args) }()
 	}
-}
-
-// stopApps stops the given apps on a device and, when foreground is set
-// on Android, a third-party app in the foreground. It publishes
-// power.stepped_in with what it stopped.
-func (h *Handler) stopApps(id string, bundles []string, reason string, foreground bool) {
-	h.stopTracked(id, h.launched.candidates(id, bundles), reason, foreground)
-}
-
-func (h *Handler) stopTracked(id string, bundles []launchedApp, reason string, foreground bool) {
-	h.mu.Lock()
-	adapter, platform, resolved, err := h.resolveAdapter(id)
-	h.mu.Unlock()
-	if err != nil {
-		slog.Warn("power: stop apps: device not resolved", "device", id, "error", err)
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), stopAppsTimeout)
-	defer cancel()
-
-	if resolved != id || (platform == "android" && !inventory.StableAndroidID(id)) {
-		slog.Warn("power: unstable device identity", "id", id)
-		return
-	}
-	// A critical drain is a one-shot emergency. An install can
-	// hold the lifecycle gate longer than the entire stop deadline.
-	if !foreground {
-		release, err := h.lockDevice(ctx, platform, id)
-		if err != nil {
-			slog.Warn("power: device busy", "device", id, "error", err)
-			return
-		}
-		defer release()
-	}
-	ctx = device.WithUnattended(ctx)
-	var stopped, failures []string
-	stop := func(candidate launchedApp) {
-		bundle := candidate.BundleID
-		guard := func(ctx context.Context) error {
-			if foreground {
-				return ctx.Err()
-			} // critical battery only
-			if why := h.appInUse(ctx, adapter, id, bundle); why != "" {
-				return &stepSkipped{why}
-			}
-			if why := h.leaseChanged(id, ""); why != "" {
-				return &stepSkipped{why}
-			}
-			if candidate.entry.LaunchedAt.IsZero() || h.launched.tracked(id, bundle) != candidate.entry {
-				return &stepSkipped{"launch or activity changed"}
-			}
-			if h.inventory != nil && len(h.inventory.ClaimsOf(id)) > 1 {
-				return &stepSkipped{"ambiguous device id"}
-			}
-			return ctx.Err()
-		}
-		err := device.Mutate(ctx, id, "terminate", guard, func(ctx context.Context) (device.Staged, error) {
-			return device.Staged{}, device.TerminateAppContext(ctx, adapter, resolved, bundle)
-		})
-		var skipped *stepSkipped
-		if errors.As(err, &skipped) {
-			slog.Info("power: not stopping app", "device", id, "bundle", bundle, "reason", skipped.why)
-			return
-		}
-		if err != nil && !strings.Contains(err.Error(), "not running") {
-			failures = append(failures, bundle+": "+err.Error())
-			return
-		}
-		h.launched.Forget(id, bundle)
-		stopped = append(stopped, bundle)
-	}
-	for _, b := range bundles {
-		stop(b)
-	}
-	if foreground && platform == "android" {
-		if a, ok := adapter.(interface {
-			ThirdPartyForeground(string) (string, error)
-		}); ok {
-			pkg, err := a.ThirdPartyForeground(resolved)
-			switch {
-			case err != nil:
-				failures = append(failures, "foreground: "+err.Error())
-			case pkg != "" && !containsString(stopped, pkg):
-				stop(launchedApp{DeviceID: id, BundleID: pkg})
-			}
-		}
-	}
-	if len(stopped) == 0 && len(failures) == 0 {
-		return
-	}
-	slog.Info("power: stopped apps", "device", id, "reason", reason, "stopped", stopped, "errors", failures)
-	h.publishNotification(notify.Event{Event: "power.stepped_in", DeviceID: id, Data: map[string]string{
-		"reason": reason, "stopped": strings.Join(stopped, ","), "errors": strings.Join(failures, "; "),
-	}})
 }
 
 func containsString(list []string, s string) bool {

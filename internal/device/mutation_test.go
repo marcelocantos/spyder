@@ -20,6 +20,9 @@ import (
 func TestUnattendedChangesOnlyInsideMutate(t *testing.T) {
 	var sent []string
 	restore := SetAndroidAdbForTest(func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		if isExitProbe(args) {
+			return []byte("NOT_RUNNING\n"), nil, nil
+		}
 		sent = append(sent, strings.Join(args, " "))
 		return []byte("Success\n"), nil, nil
 	})

@@ -5,6 +5,7 @@ package device
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -222,4 +223,36 @@ func checkAdapterCommand(ctx context.Context, id, op string) error {
 		return err
 	}
 	return c.consume(p)
+}
+
+// ErrStillRunning says a terminate was sent and the process did not
+// exit, or its exit could not be confirmed.
+var ErrStillRunning = errors.New("app is still running")
+
+// How long a signalled app has to exit, and how often it is asked.
+const (
+	iosExitWait       = 5 * time.Second
+	iosForcedExitWait = 3 * time.Second
+	androidExitWait   = 3 * time.Second
+	exitPoll          = 250 * time.Millisecond
+)
+
+// awaitExit asks gone until it says yes or wait has passed. An error
+// from gone ends the wait: nothing is known about the process.
+func awaitExit(ctx context.Context, wait time.Duration, gone func() (bool, error)) (bool, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		done, err := gone()
+		if err != nil || done {
+			return done, err
+		}
+		if time.Now().After(deadline) {
+			return false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(exitPoll):
+		}
+	}
 }

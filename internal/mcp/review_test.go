@@ -1805,7 +1805,7 @@ func TestIdleStopWaitsAndRechecks(t *testing.T) {
 			h, ad := newInUseHandler(t)
 			const id = "LABSERIAL"
 			ad.set(asleep, nil)
-			h.launched.Note(id, appName, time.Now().Add(-time.Hour))
+			h.launched.Note(id, appName, ran(time.Now().Add(-time.Hour)))
 			release := holdGate(t, h, "Lab")
 			done := make(chan struct{})
 			go func() { defer close(done); h.stopApps(id, []string{appName}, "idle", false) }()
@@ -1818,7 +1818,7 @@ func TestIdleStopWaitsAndRechecks(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "new launch":
-				h.launched.Note(id, appName, time.Now())
+				h.launched.Note(id, appName, ran(time.Now()))
 			case "handed over":
 				h.launched.Forget(id, appName)
 			case "activity":

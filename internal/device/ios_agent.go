@@ -148,11 +148,12 @@ func NewAutomationHost(ios *IOSAdapter) *AutomationHost {
 }
 
 // Effects are the side effects the supervisor is allowed to perform.
+// StopAUT is not among them: whether an app may be stopped turns on who
+// launched it and who holds the device, which the daemon knows.
 func (h *AutomationHost) Effects() agent.Effects {
 	return agent.Effects{
 		Launch:          h.Launch,
 		Install:         h.Install,
-		StopAUT:         h.StopAUT,
 		DropHostSession: h.DropHostSession,
 		DropLease:       h.DropLease,
 		ResetConsent:    h.ResetConsent,
@@ -1114,34 +1115,6 @@ func (h *AutomationHost) Install(id string) (string, error) {
 	h.mu.Unlock()
 	_, gen, err = h.installed(id)
 	return gen, err
-}
-
-// agentStopAttempts is the bounded retry when a process-list read sticks
-// during idle. The second call runs only after the first context cancel
-// has closed that DTX connection.
-const agentStopAttempts = 2
-
-// StopAUT terminates the app under test and leaves the runner alone.
-// The bundle launch_app recorded wins over the supervisor's last
-// observation so idle stops that app even when the machine has not
-// probed since the launch.
-func (h *AutomationHost) StopAUT(id, bundle string) error {
-	if noted := h.autBundle(id); noted != "" {
-		bundle = noted
-	}
-	if bundle == "" || isAgentBundle(bundle) {
-		return nil
-	}
-	var err error
-	for attempt := 0; attempt < agentStopAttempts; attempt++ {
-		ctx, cancel := context.WithTimeout(manualRequest(), agentProbeBudget)
-		err = h.IOS.TerminateAppContext(ctx, id, bundle)
-		cancel()
-		if err == nil {
-			return nil
-		}
-	}
-	return err
 }
 
 // DropHostSession closes client build/test sessions. It does not cancel

@@ -31,9 +31,11 @@ func (h *Handler) AttachIOSAgent(resv *reservations.Store, iosBin string) {
 	} else if host.DeviceKit != nil {
 		slog.Info("resident agent backend", "backend", "devicekit", "devices", os.Getenv(device.EnvIOSAgentDevices), "ios", iosBin)
 	}
+	effects := host.Effects()
+	effects.StopAUT = h.stopIdleApp
 	sup := agent.NewSupervisor(&agent.SupervisorArgs{
 		RunnerBundleFor: host.RunnerBundleFor,
-		Effects:         host.Effects(),
+		Effects:         effects,
 		Probe:           host.Probe,
 		OnSnapshot:      func(snap agent.Snapshot) { h.noteAgent(snap) },
 		OwnerOf: func(id string) (string, bool) {
@@ -298,7 +300,7 @@ func agentDefinitions() []mcpgo.Tool {
 			mcpgo.WithString("device", mcpgo.Required(), mcpgo.Description("Device alias or UDID")),
 		),
 		mcpgo.NewTool("agent_idle",
-			mcpgo.WithDescription("Stop the app under test and drop the build/Unity lease and any host xcodebuild or client testmanagerd session (🎯T163). A healthy runner stays up: idle never ends the resident agent. Requires the per-device owner."),
+			mcpgo.WithDescription("Stop the app under test and drop the build/Unity lease and any host xcodebuild or client testmanagerd session (🎯T163). The app is stopped once, and only if spyder launched it under your lease and nobody is using the device; otherwise aut_note says why it was left running (terminate_app is the explicit stop). A healthy runner stays up: idle never ends the resident agent. Requires the per-device owner."),
 			mcpgo.WithString("device", mcpgo.Required(), mcpgo.Description("Device alias or UDID")),
 			mcpgo.WithString("owner", mcpgo.Required(), mcpgo.Description("Reservation owner")),
 		),

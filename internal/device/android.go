@@ -516,6 +516,27 @@ func (a *AndroidAdapter) TerminateAppContext(ctx context.Context, id, bundleID s
 	if err != nil {
 		return fmt.Errorf("adb force-stop: %w\n%s", err, truncate(string(stderr), 200))
 	}
+	// force-stop exits 0 whether or not the app went. pidof behind a
+	// shell test tells "not running" apart from an adb that failed.
+	gone, err := awaitExit(ctx, androidExitWait, func() (bool, error) {
+		out, stderr, err := adbProbe(ctx, "-s", id, "shell", `pidof `+bundleID+` >/dev/null && echo RUNNING || echo NOT_RUNNING`)
+		if err != nil {
+			return false, fmt.Errorf("adb: %s", truncate(strings.TrimSpace(string(stderr)+" "+err.Error()), 160))
+		}
+		switch strings.TrimSpace(string(out)) {
+		case "NOT_RUNNING":
+			return true, nil
+		case "RUNNING":
+			return false, nil
+		}
+		return false, fmt.Errorf("unexpected answer %q", truncate(string(out), 80))
+	})
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w: force-stop of %s was sent, but its exit could not be confirmed: %w", ErrStillRunning, bundleID, err)
+	case !gone:
+		return fmt.Errorf("%w: %s survived force-stop", ErrStillRunning, bundleID)
+	}
 	return nil
 }
 

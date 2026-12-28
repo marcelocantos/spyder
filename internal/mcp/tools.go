@@ -826,6 +826,12 @@ type launchArgs struct {
 func (h *Handler) launchOn(ctx context.Context, a *launchArgs) error {
 	adapter, id, bundleID := a.Adapter, a.ID, a.BundleID
 	var rollback func(bool)
+	// An unattended launch is never stopped when idle, so nothing is
+	// claimed for it.
+	var claim func()
+	if !device.Unattended(ctx) {
+		claim = h.claimLaunch(ctx, adapter, id, bundleID)
+	}
 	err := device.Mutate(ctx, id, "launch", a.Final, func(pctx context.Context) (device.Staged, error) {
 		// The launch's preparation: the app channel (and its USB
 		// reverse), the player's permissions, then the adapter's own
@@ -848,12 +854,12 @@ func (h *Handler) launchOn(ctx context.Context, a *launchArgs) error {
 		return err
 	}
 	h.noteLaunchedAUT(id, bundleID)
-	if device.Unattended(ctx) {
+	if claim == nil {
 		h.mu.Lock()
 		h.launchTimes[launchKey{deviceID: id, bundleID: bundleID}] = time.Now()
 		h.mu.Unlock()
 	} else {
-		h.recordLaunch(id, bundleID)
+		claim()
 	}
 	return nil
 }
@@ -2583,8 +2589,13 @@ func (h *Handler) deployAppLockedContext(ctx context.Context, args map[string]an
 	h.softQuitRunningAppContext(ctx, id, bundleID)
 	h.waitUntilNotRunningContext(ctx, adapter, id, bundleID, 2*time.Second)
 	if termErr := device.TerminateAppContext(ctx, adapter, id, bundleID); termErr != nil {
-		// Only propagate if the error is not "not running" or "not found".
-		if !isNotRunningError(termErr) {
+		switch {
+		case errors.Is(termErr, device.ErrStillRunning):
+			// An install replaces a running app, and the new pid is
+			// verified below: a launcher or keyboard that restarts as
+			// soon as it is stopped can still be deployed.
+			slog.Warn("deploy_app: app survived the stop; installing over it", "device", id, "bundle", bundleID, "error", termErr)
+		case !isNotRunningError(termErr):
 			return fail("deploy_app: terminate %s on %s: %v", bundleID, dev, termErr)
 		}
 	}

@@ -26,6 +26,10 @@ const inUseInventory = `[
   {"alias": "Pad", "platform": "ios", "ios_uuid": "00008103-001122334455667A", "attrs": {"availability": "personal-daily"}}
 ]`
 
+// ran is the record of an app spyder started: the stub adapters report
+// it as process 1234.
+func ran(at time.Time) launchEntry { return launchEntry{LaunchedAt: at, PID: 1234} }
+
 // activityAdapter is a stub adapter that says what its people are doing
 // and records what it was asked to stop.
 type activityAdapter struct {
@@ -144,7 +148,7 @@ func TestStopApps_NeverStopsAnAppInUse(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			h, ad := newInUseHandler(t)
 			ad.set(c.act, c.err)
-			h.launched.Note(c.device, appName, time.Now().Add(-time.Hour))
+			h.launched.Note(c.device, appName, ran(time.Now().Add(-time.Hour)))
 			h.stopApps(c.device, []string{appName}, "test", c.battery)
 			if got := slices.Contains(ad.stoppedApps(), appName); got != c.wantStopped {
 				t.Fatalf("stopped = %v, want %v", got, c.wantStopped)
@@ -158,7 +162,7 @@ func TestStopApps_NeverStopsAnAppInUse(t *testing.T) {
 func TestLeaseReleaseAndIdleSweepSpareTheAppInUse(t *testing.T) {
 	h, ad := newInUseHandler(t)
 	ad.set(awake, nil)
-	h.launched.Note("FOLDSERIAL", appName, time.Now().Add(-time.Hour))
+	h.launched.Note("FOLDSERIAL", appName, ran(time.Now().Add(-time.Hour)))
 	if _, err := h.reservations.Acquire("Fold", "hw-ptt", time.Hour, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +307,7 @@ func idleFor(a device.Activity, d time.Duration) device.Activity {
 func TestBatteryEmergencyDoesNotWaitForDeploy(t *testing.T) {
 	h, ad := newInUseHandler(t)
 	ad.set(withForeground(awake, appName), nil)
-	h.launched.Note("LABSERIAL", appName, time.Now())
+	h.launched.Note("LABSERIAL", appName, ran(time.Now()))
 	release := holdGate(t, h, "Lab")
 	defer release()
 	done := make(chan struct{})
@@ -360,7 +364,7 @@ func TestIdleSweepLeavesUnsampledPersonalDeviceAlone(t *testing.T) {
 	h, ad := newInUseHandler(t)
 	ad.set(asleep, nil)
 	now := time.Now()
-	h.launched.Note("FOLDSERIAL", appName, now.Add(-time.Hour))
+	h.launched.Note("FOLDSERIAL", appName, ran(now.Add(-time.Hour)))
 	synctest.Test(t, func(t *testing.T) {
 		h.sweepIdle(now, nil)
 		synctest.Wait()

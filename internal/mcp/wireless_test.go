@@ -43,6 +43,7 @@ case "$*" in
  '-t 7 shell pm list packages -3') echo package:com.example.wifi;;
  '-s PHONE shell pm list packages -3') grep -q '^PHONE device' "$SPYDER_DATA_DIR/devices" || exit 1; echo package:com.example.usb;;
  '-t 7 shell am force-stop com.example.app') exit 0;;
+ *' shell pidof com.example.app >/dev/null && echo RUNNING || echo NOT_RUNNING') echo NOT_RUNNING;;
  '-t 7 shell case '*spyder-wireless-identity-mismatch*'getprop ro.build.id') echo TESTBUILD;;
  '-t 7 shell case '*spyder-wireless-identity-mismatch*'getprop ro.build.version.release') echo 16;;
  '-t 7 shell case '*spyder-wireless-identity-mismatch*'dumpsys package com.example.wifi') echo 'Package [com.example.wifi]'; echo ' versionName=2.0';;
@@ -164,7 +165,7 @@ esac
 	})
 	t.Run("automatic power policy", func(t *testing.T) {
 		write("log", "")
-		h.stopTracked("PHONE", nil, "critical", true)
+		h.stopApps("PHONE", nil, "critical", true)
 		_, _ = h.stateForBattery("PHONE")
 		log, _ := os.ReadFile(filepath.Join(dir, "log"))
 		if !strings.Contains(string(log), "-s PHONE shell dumpsys activity") || !strings.Contains(string(log), "-s PHONE shell dumpsys battery") || strings.Contains(string(log), "-t 7") {

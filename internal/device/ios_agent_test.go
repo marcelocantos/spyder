@@ -233,36 +233,18 @@ func TestLaunch_DoesNotKillLiveHold(t *testing.T) {
 	}
 }
 
-// Idle's terminate must carry a deadline and retry a stuck process list
-// instead of pinning the supervisor on context.Background.
-func TestStopAUT_RetriesStuckLookup(t *testing.T) {
-	calls := 0
-	ios := NewIOSProcessProbeAdapter(IOSProcessProbe{
-		InstalledExecutable: func(string, string) (string, error) { return runnerProbeExe, nil },
-		MajorVersion:        func(string) (int, error) { return 27, nil },
-		AcquireContext: func(ctx context.Context, _ string) (IOSProcessListConn, func(), func(), error) {
-			calls++
-			if _, ok := ctx.Deadline(); !ok {
-				t.Errorf("StopAUT passed a context with no deadline")
-			}
-			if calls == 1 {
-				return nil, func() {}, func() {}, context.DeadlineExceeded
-			}
-			return identityProcesses{}, func() {}, func() {}, nil
-		},
-		Invalidate: func(string) {},
-	})
-	host := NewAutomationHost(ios)
-	if err := host.StopAUT("dut", TestBouncingBallBundleID); err != nil {
-		t.Fatal(err)
-	}
-	if calls != 2 {
-		t.Fatalf("calls=%d", calls)
-	}
-}
-
 const stockcarsBundle = "com.minicades.stockcars"
 const stockcarsExe = "/var/containers/Bundle/Application/GAME/StockCars.app/StockCars"
+
+// withStop is the host's effects with a StopAUT that terminates what it
+// is given, as the daemon's does once it has decided it may.
+func withStop(host *AutomationHost) agent.Effects {
+	effects := host.Effects()
+	effects.StopAUT = func(id, bundle string) error {
+		return host.IOS.TerminateAppContext(manualRequest(), id, bundle)
+	}
+	return effects
+}
 
 // Idle must stop the bundle launch_app recorded, not the BouncingBall fixture.
 func TestIdle_StopsLaunchedBundleNotFixture(t *testing.T) {
@@ -280,10 +262,11 @@ func TestIdle_StopsLaunchedBundleNotFixture(t *testing.T) {
 		},
 		MajorVersion: func(string) (int, error) { return 27, nil },
 		Acquire: func(string) (IOSProcessListConn, func(), error) {
-			return identityProcesses{
-				{Pid: 42, Path: runnerProbeExe},
-				{Pid: 77, Path: stockcarsExe},
-			}, func() {}, nil
+			running := identityProcesses{{Pid: 42, Path: runnerProbeExe}}
+			if len(killed) == 0 {
+				running = append(running, identityProcesses{{Pid: 77, Path: stockcarsExe}}...)
+			}
+			return running, func() {}, nil
 		},
 		Kill: func(_, bundle string, pid int) error {
 			killed = append(killed, fmt.Sprintf("%s:%d", bundle, pid))
@@ -296,7 +279,7 @@ func TestIdle_StopsLaunchedBundleNotFixture(t *testing.T) {
 		t.Fatalf("production AUT default %q", host.AUT)
 	}
 	sup := agent.NewSupervisor(&agent.SupervisorArgs{
-		Effects: host.Effects(),
+		Effects: withStop(host),
 		Probe:   host.Probe,
 		OwnerOf: func(string) (string, bool) { return "alice", true },
 	})
