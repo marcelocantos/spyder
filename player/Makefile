@@ -326,6 +326,13 @@ check-sigpipe: tools/check-sigpipe.cpp src/Signal.cpp include/player/Signal.h
 	    -o $(BUILD_DIR)/check-sigpipe
 	$(BUILD_DIR)/check-sigpipe
 
+# Replay through sokol's validating dummy backend, with no window or device.
+.PHONY: check-replay
+check-replay: $(BUILD_DIR)/vendor/src/lz4.o
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(DEFS) tools/check-replay.cpp \
+	    src/SokolReplay.cpp src/CmdStream.cpp src/CmdStreamSg.cpp $< -o $(BUILD_DIR)/check-replay
+	$(BUILD_DIR)/check-replay
+
 # Blob codec + durable cache oracle (ge 🎯T204.9 / 🎯T128.5).
 check-blobstore: tools/check-blobstore.cpp src/BlobStore.cpp src/CmdStream.cpp \
 		include/player/BlobStore.h include/player/CmdStream.h include/wire/Protocol.h \

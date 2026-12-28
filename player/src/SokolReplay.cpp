@@ -62,6 +62,7 @@ void SokolReplay::reset() {
         for (auto& kv : images_)    sg_destroy_image(kv.second);
         for (auto& kv : buffers_)   sg_destroy_buffer(kv.second);
     }
+    warnedUnknownUpload_ = false;
     pipelines_.clear();
     shaders_.clear();
     views_.clear();
@@ -72,6 +73,17 @@ void SokolReplay::reset() {
     pendingBufUpdates_.clear();
     bufUpdatedThisFrame_.clear();
     pendingImgUpdates_.clear();
+    imgUpdatedThisFrame_.clear();
+}
+
+// The append cursor and update limits belong to a sokol frame, which
+// can span packets. Advance them and forget their wire state together.
+void SokolReplay::commitFrame() {
+    sg_commit();
+    perfgpu::afterCommit();
+    appendOffsetRemap_.clear();
+    bufUpdatedThisFrame_.clear();
+    imgUpdatedThisFrame_.clear();
 }
 
 void SokolReplay::flushPendingBuffer(uint32_t srvId) {
@@ -85,7 +97,49 @@ void SokolReplay::flushPendingBuffer(uint32_t srvId) {
     pendingBufUpdates_.erase(pit);
 }
 
-void SokolReplay::flushPendingUpdates() {
+bool SokolReplay::updateImage(uint32_t id, const sg_image_data& data) {
+    auto it = images_.find(id);
+    if (it == images_.end()) return true;  // Discard stale uploads like buffers.
+    sg_image& image = it->second;
+    if (!imgUpdatedThisFrame_.insert(id).second) {
+        // Older recorders can restore and then overwrite one wire image
+        // across passes. Keep the earlier draw's storage intact. Only
+        // texture views can reference a dynamic or stream image.
+        auto desc = sg_query_image_desc(image);
+        sg_image fresh = sg_make_image(desc);
+        if (sg_query_image_state(fresh) != SG_RESOURCESTATE_VALID) {
+            sg_destroy_image(fresh);
+            return false;
+        }
+        // Stage the replacement so a pool allocation failure cannot leave
+        // half the bindings pointing at a destroyed image.
+        std::vector<std::pair<sg_view*, sg_view>> replacements;
+        for (auto& [viewId, view] : views_) {
+            if (sg_query_view_type(view) != SG_VIEWTYPE_TEXTURE ||
+                sg_query_view_image(view).id != image.id) continue;
+            auto vd = sg_query_view_desc(view);
+            vd.texture.image = fresh;
+            sg_view next = sg_make_view(vd);
+            if (sg_query_view_state(next) != SG_RESOURCESTATE_VALID) {
+                sg_destroy_view(next);
+                for (auto& pair : replacements) sg_destroy_view(pair.second);
+                sg_destroy_image(fresh);
+                return false;
+            }
+            replacements.emplace_back(&view, next);
+        }
+        for (auto& [old, next] : replacements) {
+            sg_destroy_view(*old);
+            *old = next;
+        }
+        sg_destroy_image(image);
+        image = fresh;
+    }
+    sg_update_image(image, data);
+    return true;
+}
+
+bool SokolReplay::flushPendingUpdates() {
     for (auto pit = pendingBufUpdates_.begin(); pit != pendingBufUpdates_.end();) {
         if (bufUpdatedThisFrame_.contains(pit->first)) {
             ++pit;  // already updated this sokol frame; apply after the commit
@@ -98,17 +152,18 @@ void SokolReplay::flushPendingUpdates() {
         pit = pendingBufUpdates_.erase(pit);
     }
     for (auto& kv : pendingImgUpdates_) {
-        if (auto it = images_.find(kv.first); it != images_.end() && !kv.second.empty()) {
+        if (!kv.second.empty()) {
             sg_image_data data{};
             for (size_t i = 0; i < kv.second.size() && i < SG_MAX_MIPMAPS; ++i) {
                 if (!kv.second[i].empty()) {
                     data.mip_levels[i] = sg_range{kv.second[i].data(), kv.second[i].size()};
                 }
             }
-            sg_update_image(it->second, &data);
+            if (!updateImage(kv.first, data)) return false;
         }
     }
     pendingImgUpdates_.clear();
+    return true;
 }
 
 bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
@@ -116,7 +171,7 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
                          bool applyDraws,
                          FrameInfo& outInfo) {
     outInfo = FrameInfo{};
-    if (!cache_ || !sg_isvalid() || sp2sPayload.empty()) return false;
+    if (!cache_ || !sg_isvalid()) return false;
 
     struct Ctx {
         SokolReplay* self = nullptr;
@@ -136,7 +191,7 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
     ctx.isGles = (sg_query_backend() == SG_BACKEND_GLES3);
 
     cmdstream::Reader reader(cache_);
-    const bool ok = reader.decode(
+    const bool ok = !sp2sPayload.empty() && reader.decode(
         sp2sPayload,
         [](cmdstream::Op op, cmdstream::Reader::Cursor& c, void* user) -> bool {
             using namespace cmdstream;
@@ -144,6 +199,13 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
             auto* self = cx->self;
             ++cx->info->opCount;
 
+            auto skipUnknownUpload = [self](const char* kind, uint32_t id) {
+                if (!self->warnedUnknownUpload_) {
+                    SPDLOG_WARN("SokolReplay: skipping upload for unknown {} {} (further warnings suppressed)", kind, id);
+                    self->warnedUnknownUpload_ = true;
+                }
+                return true;
+            };
             switch (op) {
             case Op::Blob:
             case Op::BlobRef:
@@ -184,12 +246,14 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
                     return false;
                 }
                 self->buffers_[id] = h;
+                self->bufUpdatedThisFrame_.erase(id);
                 self->pendingBufUpdates_.erase(id);
                 return true;
             }
             case Op::SgDestroyBuffer: {
                 const uint32_t id = c.u32();
                 if (!c.ok) return false;
+                self->bufUpdatedThisFrame_.erase(id);
                 self->pendingBufUpdates_.erase(id);
                 if (auto it = self->buffers_.find(id); it != self->buffers_.end()) {
                     sg_destroy_buffer(it->second);
@@ -201,6 +265,7 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
                 uint32_t id = 0;
                 std::span<const uint8_t> data;
                 if (!readSgUpdateBuffer(c, id, data)) return false;
+                if (!self->buffers_.contains(id)) return skipUnknownUpload("buffer", id);
                 if (!data.empty()) {
                     self->pendingBufUpdates_[id].assign(data.begin(), data.end());
                 }
@@ -215,7 +280,7 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
                     if (auto it = self->buffers_.find(id); it != self->buffers_.end() && !data.empty()) {
                         const int actualOff = sg_append_buffer(
                             it->second, sg_range{data.data(), data.size()});
-                        self->appendOffsetRemap_[appendKey(id, expectedOff)] = actualOff;
+                        self->appendOffsetRemap_[appendKey(it->second.id, expectedOff)] = actualOff;
                     }
                 }
                 return true;
@@ -252,12 +317,14 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
                     return false;
                 }
                 self->images_[id] = h;
+                self->imgUpdatedThisFrame_.erase(id);
                 self->pendingImgUpdates_.erase(id);
                 return true;
             }
             case Op::SgDestroyImage: {
                 const uint32_t id = c.u32();
                 if (!c.ok) return false;
+                self->imgUpdatedThisFrame_.erase(id);
                 self->pendingImgUpdates_.erase(id);
                 if (auto it = self->images_.find(id); it != self->images_.end()) {
                     sg_destroy_image(it->second);
@@ -269,11 +336,15 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
                 uint32_t id = 0;
                 sg_image_data data{};
                 if (!readSgUpdateImage(c, id, data)) return false;
+                // Legacy recorders could emit uploads without a corresponding make.
+                if (!self->images_.contains(id)) return skipUnknownUpload("image", id);
                 std::vector<std::vector<uint8_t>> mips;
                 int maxMip = 0;
                 for (int i = 0; i < SG_MAX_MIPMAPS; ++i) {
                     if (data.mip_levels[i].ptr && data.mip_levels[i].size > 0) maxMip = i + 1;
                 }
+                if (!maxMip) return true;
+                if (cx->inAnyPass) return self->updateImage(id, data);
                 mips.resize(static_cast<size_t>(maxMip));
                 for (int i = 0; i < maxMip; ++i) {
                     if (data.mip_levels[i].ptr && data.mip_levels[i].size > 0) {
@@ -425,7 +496,7 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
                 DecodedPass dp;
                 if (!readSgBeginPass(c, dp)) return false;
                 if (!cx->applyDraws) return true;
-                self->flushPendingUpdates();
+                if (!self->flushPendingUpdates()) return false;
                 sg_pass p{};
                 p.compute = dp.compute;
                 p.action = dp.action;
@@ -477,12 +548,9 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
             case Op::SgCommit:
                 if (cx->applyDraws) {
                     perfgpu::beforeCommit();  // 🎯T220 (GPU load + timer end)
-                    sg_commit();
-                    perfgpu::afterCommit();
-                    self->bufUpdatedThisFrame_.clear();
+                    self->commitFrame();
                     cx->info->committed = true;
                 }
-                self->appendOffsetRemap_.clear();
                 return true;
 
             case Op::SgApplyViewport: {
@@ -546,7 +614,7 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
                             auto it = self->buffers_.find(srvId);
                             if (it == self->buffers_.end()) return false;
                             if (auto ait = self->appendOffsetRemap_.find(
-                                    appendKey(srvId, b.vertex_buffer_offsets[i]));
+                                    appendKey(it->second.id, b.vertex_buffer_offsets[i]));
                                 ait != self->appendOffsetRemap_.end()) {
                                 b.vertex_buffer_offsets[i] = ait->second;
                             }
@@ -559,7 +627,7 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
                         auto it = self->buffers_.find(srvId);
                         if (it == self->buffers_.end()) return false;
                         if (auto ait = self->appendOffsetRemap_.find(
-                                appendKey(srvId, b.index_buffer_offset));
+                                appendKey(it->second.id, b.index_buffer_offset));
                             ait != self->appendOffsetRemap_.end()) {
                             b.index_buffer_offset = ait->second;
                         }
@@ -615,17 +683,12 @@ bool SokolReplay::replay(std::span<const uint8_t> sp2sPayload,
     if (!ok) {
         SPDLOG_ERROR("SokolReplay: SP2S decode/replay failed (seq={} ops={})",
                      outInfo.seq, outInfo.opCount);
-        // A packet that fails mid-pass (e.g. a BlobRef the cache could not
-        // resolve — ge 🎯T204.9 asks the server to resend) must not leave the
-        // sokol pass open: the next packet's sg_begin_pass would assert.
-        // Close it so the stream recovers when the resync frame arrives.
-        if (ctx.applyDraws && ctx.inAnyPass) {
-            sg_end_pass();
-            if (ctx.inSwapchainPass) {
-                sg_commit();
-                perfgpu::afterCommit();  // 🎯T220
-                bufUpdatedThisFrame_.clear();
-            }
+        // A failed packet may stop before the first pass or between
+        // passes. Clearing offsets alone leaves sokol's cursor advanced.
+        if (ctx.inAnyPass) sg_end_pass();
+        if (ctx.inAnyPass || !appendOffsetRemap_.empty() ||
+            !bufUpdatedThisFrame_.empty() || !imgUpdatedThisFrame_.empty()) {
+            commitFrame();
         }
     }
     return ok;

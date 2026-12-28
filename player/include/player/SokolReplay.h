@@ -55,7 +55,7 @@ private:
     std::unordered_map<uint32_t, sg_view> views_;
     std::unordered_map<uint32_t, sg_shader> shaders_;
     std::unordered_map<uint32_t, sg_pipeline> pipelines_;
-    // Per-frame remap for sg_append_buffer(bufId, expectedOffset -> localOffset).
+    // Key by local buffer generation and wire offset, so a remake starts clean.
     std::unordered_map<uint64_t, int32_t> appendOffsetRemap_;
     // Coalesced buffer/image updates across multi-packet pump batches so
     // sg_update_buffer / sg_update_image is never called twice per sokol frame.
@@ -66,7 +66,11 @@ private:
     // rather than failing VALIDATE_UPDATEBUF_ONCE.
     std::unordered_set<uint32_t> bufUpdatedThisFrame_;
     std::unordered_map<uint32_t, std::vector<std::vector<uint8_t>>> pendingImgUpdates_;
-    void flushPendingUpdates();
+    std::unordered_set<uint32_t> imgUpdatedThisFrame_;
+    bool warnedUnknownUpload_ = false;
+    bool updateImage(uint32_t id, const sg_image_data& data);
+    bool flushPendingUpdates();
+    void commitFrame();
     // Apply a queued update for one buffer now (before it is bound), so the
     // frame that updates and then draws with a buffer sees its new contents.
     void flushPendingBuffer(uint32_t srvId);

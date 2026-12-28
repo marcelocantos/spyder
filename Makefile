@@ -53,6 +53,7 @@ player-web:
 check-wire:
 	$(MAKE) -C player check-wire
 	$(MAKE) -C player check-blobstore
+	$(MAKE) -C player check-replay
 	$(MAKE) -C player check-perf
 	$(MAKE) -C player check-audio-playout
 	$(MAKE) -C player check-pigeon-framing
