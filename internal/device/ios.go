@@ -1864,13 +1864,22 @@ func iosExited(current int, err error, pid int) (bool, error) {
 }
 
 // PIDUnknown reports an AppPID error that does not say process pid of
-// the app has gone: the probe failed, the process list was empty, or it
-// held pid without saying what that process is. pid 0 asks about no
-// process in particular.
+// the app is gone: the probe failed, the list was empty, or pid is one of
+// its unreadable entries. With pid 0 (the app by name) any unreadable
+// entry might be the app.
 func PIDUnknown(err error, pid int) bool {
 	var unmatched *iosNotMatched
-	return errors.Is(err, errPIDUnread) ||
-		errors.As(err, &unmatched) && (unmatched.empty || pid > 0 && slices.Contains(unmatched.unidentified, pid))
+	switch {
+	case errors.Is(err, errPIDUnread):
+		return true
+	case !errors.As(err, &unmatched):
+		return false
+	case unmatched.empty:
+		return true
+	case pid > 0:
+		return slices.Contains(unmatched.unidentified, pid)
+	}
+	return len(unmatched.unidentified) > 0
 }
 
 // errPIDUnread is a process probe that failed, which says nothing about

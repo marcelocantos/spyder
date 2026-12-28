@@ -215,3 +215,12 @@ func TestIOSTerminate_UnattendedKillDoesNotWaitOutItsPermit(t *testing.T) {
 		t.Fatalf("err = %v after %v, want the kill abandoned", err, took)
 	}
 }
+
+// An entry with no path might be the app, so finding the app by name in
+// such a list has found nothing out.
+func TestIOSTerminate_UnreadableProcessIsNotAlreadyStopped(t *testing.T) {
+	a := identityProbe([]appservice.Process{{Pid: 1, Path: "/sbin/launchd"}, {Pid: 42}})
+	if err := a.TerminateAppContext(manualRequest(), "dut", TestBouncingBallBundleID); err == nil {
+		t.Fatal("a list with an unreadable process was reported as a stopped app")
+	}
+}

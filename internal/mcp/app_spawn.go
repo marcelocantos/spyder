@@ -160,10 +160,11 @@ func (h *Handler) spawnOnDevice(ctx context.Context, dev, bundleID string, args 
 	}
 	grantPlayerPermissions(ctx, adapter, id, bundleID)
 	claim := h.claimLaunch(ctx, adapter, id, bundleID)
+	claim.readBefore(ctx)
 	if err := device.LaunchAppContext(ctx, adapter, id, bundleID, env); err != nil {
 		return toolErr("app_spawn %s on %s: %v", bundleID, dev, err)
 	}
-	claim()
+	claim.launched()
 
 	s, err := h.waitForKeyedSession(id, bundleID, spawnDeviceWait)
 	if err != nil {

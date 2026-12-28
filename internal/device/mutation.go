@@ -492,7 +492,7 @@ func allowedProbe(a []string) bool {
 	}
 	last := a[len(a)-1]
 	switch a[1] {
-	case androidForegroundScript + "; " + androidActivityScript, androidUsableScript, androidAudioScript, `echo "boot_completed=$(getprop sys.boot_completed)"`:
+	case androidForegroundScript + "; " + androidActivityScript, androidUsableScript, androidAudioScript, androidBootIDScript, `echo "boot_completed=$(getprop sys.boot_completed)"`:
 		return len(a) == 2
 	case "ls":
 		return len(a) == 3 && strings.HasPrefix(last, "/sdcard/Android/obb/") && validPackageName(strings.TrimPrefix(last, "/sdcard/Android/obb/"))

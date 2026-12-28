@@ -5,6 +5,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -56,22 +57,32 @@ func (h *Handler) SetLaunchRegistryPath(path string) {
 // claimPIDWait is how long a launch may take to show its process.
 const claimPIDWait = 2 * time.Second
 
-// claimLaunch brackets a launch: call it before launching, and call
-// what it returns once the launch has succeeded. That notes the launch
-// for since=launch log queries, and claims the process for the idle
-// policy only if this launch started it: launching an app that is
-// already running brings someone else's instance forward, and that one
-// is not spyder's to stop.
-func (h *Handler) claimLaunch(ctx context.Context, adapter device.Adapter, id, bundleID string) (launched func()) {
+// launchClaim decides whether a launch's process is spyder's to stop
+// later: only if this launch started it. Launching an app that is already
+// running brings someone else's instance forward.
+type launchClaim struct {
+	// readBefore notes what is running. Call it after the launch's own
+	// preparation and as close to the launch as possible: an app opened
+	// by hand meanwhile must be seen.
+	readBefore func(context.Context)
+	// launched is called once the launch has succeeded. It also notes
+	// the launch for since=launch log queries.
+	launched func()
+}
+
+// claimLaunch starts a claim. Call it before preparing the launch.
+func (h *Handler) claimLaunch(ctx context.Context, adapter device.Adapter, id, bundleID string) *launchClaim {
 	var before int
-	var beforeErr error
-	// Read before the launch: whoever takes the device while the app is
-	// opening did not launch it.
+	beforeErr := errors.New("the app was not looked for before the launch")
+	// The lease of the request: whoever takes the device while the app
+	// is opening did not launch it.
 	held := h.currentLease(id)
-	if !desktopTarget(id) {
-		before, beforeErr = device.AppPIDContext(ctx, adapter, id, bundleID)
+	readBefore := func(ctx context.Context) {
+		if !desktopTarget(id) {
+			before, beforeErr = device.AppPIDContext(ctx, adapter, id, bundleID)
+		}
 	}
-	return func() {
+	return &launchClaim{readBefore: readBefore, launched: func() {
 		now := time.Now()
 		h.mu.Lock()
 		h.launchTimes[launchKey{deviceID: id, bundleID: bundleID}] = now
@@ -83,7 +94,7 @@ func (h *Handler) claimLaunch(ctx context.Context, adapter device.Adapter, id, b
 		prior := h.launched.tracked(id, bundleID)
 		// "Not running" before the launch counts only if that answer
 		// also rules out the process now seen.
-		if appGone(beforeErr, bundleID) && !device.PIDUnknown(beforeErr, pid) {
+		if appReadsGone(beforeErr, bundleID) && !device.PIDUnknown(beforeErr, pid) {
 			before, beforeErr = 0, nil
 		}
 		var why string
@@ -105,8 +116,13 @@ func (h *Handler) claimLaunch(ctx context.Context, adapter device.Adapter, id, b
 			slog.Info("power: will not stop this app when idle", "device", id, "bundle", bundleID, "reason", why)
 			return
 		}
-		h.launched.Note(id, bundleID, launchEntry{LaunchedAt: now, PID: pid, Holder: held.Owner, LeaseAt: held.Since})
-	}
+		// Unreadable is recorded as "": the stop then goes by PID alone.
+		boot, err := bootID(ctx, adapter, id)
+		if err != nil {
+			slog.Info("power: no boot id for launch", "device", id, "bundle", bundleID, "error", err)
+		}
+		h.launched.Note(id, bundleID, launchEntry{LaunchedAt: now, PID: pid, Boot: boot, Holder: held.Owner, LeaseAt: held.Since})
+	}}
 }
 
 // currentLease is the lease on the device, or the zero lease. A settling

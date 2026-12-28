@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -384,10 +385,14 @@ func probeApp(ios *IOSAdapter, udid, bundle string, attempts int) (int, error) {
 	return pid, err
 }
 
+// terminateBounded stops one of these tests' own fixture apps. A stop
+// that fails shows up in the caller's next check, and is logged here.
 func terminateBounded(ios *IOSAdapter, id, bundle string) {
-	ctx, cancel := context.WithTimeout(context.Background(), agentProbeBudget)
+	ctx, cancel := context.WithTimeout(manualRequest(), agentProbeBudget)
 	defer cancel()
-	_ = ios.TerminateAppContext(ctx, id, bundle)
+	if err := ios.TerminateAppContext(ctx, id, bundle); err != nil {
+		log.Printf("terminate fixture %s on %s: %v", bundle, id, err)
+	}
 }
 
 func appPIDBounded(ios *IOSAdapter, udid, bundle string) (int, error) {

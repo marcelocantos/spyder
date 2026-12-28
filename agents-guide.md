@@ -2387,11 +2387,15 @@ It never sends sleep, power or lock input.
   idle sweep and `agent_idle`:
   - only the process spyder started, by process id. An app that was
     already running when you launched it, or that someone reopened by
-    hand, is left alone (as is anything recorded before process ids were);
+    hand, is left alone (as is anything recorded before process ids were).
+    A process id means nothing after a reboot, so where the platform gives
+    a boot identity a rebooted device's app is left alone too (iOS before
+    17 and simulators give none);
   - not while someone may be using the device: the app is in front, or the
-    screen is on and was touched in the last 2 minutes, or it is a
-    personal device that is unlocked. iOS reports only the lock state, so
-    automation never stops an app on an unlocked iOS device;
+    screen is on and was touched in the last 2 minutes (or the device does
+    not say when it was last touched), or it is a personal device that is
+    unlocked. iOS reports only the lock state, so automation never stops an
+    app on an unlocked iOS device;
   - once. After a stop is sent spyder forgets the app, whatever came of
     it. An app that survives is logged (`failed to stop app; not trying
     again`), never reported as stopped, and never signalled again.

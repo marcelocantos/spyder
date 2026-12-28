@@ -28,6 +28,10 @@ type launchRegistry struct {
 	// kept is why each app was last left running, so the reason is
 	// logged when it changes and not at every sweep.
 	kept map[[2]string]string
+	// stopping are apps a stop is being sent to. They are left out of
+	// the saved file, so a daemon that restarts mid-stop does not send
+	// another.
+	stopping map[[2]string]bool
 }
 
 type launchEntry struct {
@@ -39,6 +43,9 @@ type launchEntry struct {
 	// was started by someone else and is left alone. 0 (a record made
 	// before PIDs were kept) is never stopped.
 	PID int `json:"pid,omitempty"`
+	// Boot is the device's boot id at the launch, "" where the platform
+	// does not say. A PID means nothing on another boot.
+	Boot string `json:"boot,omitempty"`
 	// Holder is who held the device at the launch, "" for nobody, and
 	// LeaseAt when they took it.
 	Holder  string    `json:"holder,omitempty"`
@@ -152,6 +159,7 @@ func (r *launchRegistry) Note(deviceID, bundleID string, e launchEntry) {
 	}
 	r.apps[deviceID][bundleID] = e
 	delete(r.kept, [2]string{deviceID, bundleID})
+	delete(r.stopping, [2]string{deviceID, bundleID})
 	r.saveLocked()
 }
 
@@ -186,9 +194,25 @@ func (r *launchRegistry) Forget(deviceID, bundleID string) {
 	}
 	delete(r.apps[deviceID], bundleID)
 	delete(r.kept, [2]string{deviceID, bundleID})
+	delete(r.stopping, [2]string{deviceID, bundleID})
 	if len(r.apps[deviceID]) == 0 {
 		delete(r.apps, deviceID)
 	}
+	r.saveLocked()
+}
+
+// stopSent saves the file without an app that is about to be signalled.
+// The record stays in memory until the stop's outcome is known.
+func (r *launchRegistry) stopSent(deviceID, bundleID string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopping == nil {
+		r.stopping = map[[2]string]bool{}
+	}
+	r.stopping[[2]string{deviceID, bundleID}] = true
 	r.saveLocked()
 }
 
@@ -266,7 +290,22 @@ func (r *launchRegistry) saveLocked() {
 	if r.path == "" {
 		return
 	}
-	data, err := json.MarshalIndent(r.apps, "", "  ")
+	saved := r.apps
+	if len(r.stopping) > 0 {
+		saved = map[string]map[string]launchEntry{}
+		for device, apps := range r.apps {
+			for bundle, e := range apps {
+				if r.stopping[[2]string{device, bundle}] {
+					continue
+				}
+				if saved[device] == nil {
+					saved[device] = map[string]launchEntry{}
+				}
+				saved[device][bundle] = e
+			}
+		}
+	}
+	data, err := json.MarshalIndent(saved, "", "  ")
 	if err != nil {
 		return
 	}

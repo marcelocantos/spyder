@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/marcelocantos/spyder/internal/agent"
 	"github.com/marcelocantos/spyder/internal/device"
@@ -44,6 +45,20 @@ type stopArgs struct {
 type notOurs struct{ why string }
 
 func (e *notOurs) Error() string { return e.why }
+
+// bootID is the device's boot id, "" from an adapter that has none.
+func bootID(ctx context.Context, adapter device.Adapter, id string) (string, error) {
+	b, ok := adapter.(device.BootIdentifier)
+	if !ok {
+		return "", nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, bootIDWait)
+	defer cancel()
+	return b.BootID(ctx, id)
+}
+
+// bootIDWait bounds one read of a device's boot id.
+const bootIDWait = 5 * time.Second
 
 // stopApps stops the given apps on a device and, in an emergency on
 // Android, a third-party app in the foreground.
@@ -110,20 +125,32 @@ func (h *Handler) stopTracked(a *stopArgs) error {
 			if candidate.entry.PID == 0 {
 				return &notOurs{"spyder did not record which process it started"}
 			}
+			// The sound probe is the slowest and goes first. The process is
+			// identified last, so that nothing slow comes between knowing
+			// it is spyder's and signalling it.
+			if why := h.appSounding(ctx, adapter, platform, id, bundle); why != "" {
+				return &stepSkipped{why}
+			}
+			if why := h.appInUse(ctx, adapter, id, bundle); why != "" {
+				return &stepSkipped{why}
+			}
 			pid, err := device.AppPIDContext(ctx, adapter, resolved, bundle)
 			switch {
-			case appGone(err, bundle) && !device.PIDUnknown(err, candidate.entry.PID):
+			case appReadsGone(err, bundle) && !device.PIDUnknown(err, candidate.entry.PID):
 				return &notOurs{""}
 			case err != nil:
 				return &stepSkipped{"cannot read the app's process: " + err.Error()}
 			case pid != candidate.entry.PID:
 				return &notOurs{"someone else started the running instance"}
 			}
-			if why := h.appInUse(ctx, adapter, id, bundle); why != "" {
-				return &stepSkipped{why}
-			}
-			if why := h.appSounding(ctx, adapter, platform, id, bundle); why != "" {
-				return &stepSkipped{why}
+			if boot := candidate.entry.Boot; boot != "" {
+				now, err := bootID(ctx, adapter, resolved)
+				switch {
+				case err != nil:
+					return &stepSkipped{"cannot tell whether the device has rebooted since the launch: " + err.Error()}
+				case now != boot:
+					return &notOurs{"the device has rebooted since spyder started it"}
+				}
 			}
 			// The probes take time, and the device may have been leased
 			// or the app relaunched while they ran.
@@ -135,9 +162,18 @@ func (h *Handler) stopTracked(a *stopArgs) error {
 			}
 			return ctx.Err()
 		}
+		// sent is set once a command is allowed through: a lookup that
+		// fails or finds nothing has signalled nothing.
 		sent := false
-		err := device.Mutate(ctx, id, "terminate", guard, func(ctx context.Context) (device.Staged, error) {
+		permit := func(ctx context.Context) error {
+			if err := guard(ctx); err != nil {
+				return err
+			}
 			sent = true
+			h.launched.stopSent(id, bundle)
+			return nil
+		}
+		err := device.Mutate(ctx, id, "terminate", permit, func(ctx context.Context) (device.Staged, error) {
 			return device.Staged{}, device.TerminateAppContext(ctx, adapter, resolved, bundle)
 		})
 		var other *notOurs
@@ -161,6 +197,10 @@ func (h *Handler) stopTracked(a *stopArgs) error {
 			return
 		case err != nil && !sent:
 			left = append(left, fmt.Errorf("%w: %s: %w", agent.ErrLeftRunning, bundle, err))
+			return
+		case err == nil && !sent:
+			// Gone already: there was nothing to stop.
+			h.launched.Forget(id, bundle)
 			return
 		}
 		h.launched.Forget(id, bundle)

@@ -4,8 +4,10 @@
 package mcp
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -182,12 +184,17 @@ func TestUnattendedStop_RecentlyTouchedDeviceIsLeftAlone(t *testing.T) {
 	}{
 		{"touched a moment ago", 20 * time.Second, 0},
 		{"untouched for five minutes", 5 * time.Minute, 1},
+		{"the device does not say when", -1, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h, ad, p := newProcessHandler(t)
 			acquire(t, h, "agent")
 			launchFor(t, h, "agent")
-			ad.set(idleFor(withForeground(awake, "com.other"), c.idle), nil)
+			act := withForeground(awake, "com.other")
+			if c.idle >= 0 {
+				act = idleFor(act, c.idle)
+			}
+			ad.set(act, nil)
 			release(t, h, "agent")
 			time.Sleep(200 * time.Millisecond)
 			if got := p.sent(); got != c.want {
@@ -361,5 +368,123 @@ func TestUnattendedStop_SoundingAppIsLeftAlone(t *testing.T) {
 				t.Fatalf("stops sent = %d", got)
 			}
 		})
+	}
+}
+
+// The owner closed spyder's instance and opened the app again while the
+// slow sound probe was out.
+func TestUnattendedStop_ReopenedDuringTheSoundProbe(t *testing.T) {
+	h, ad, p := newProcessHandler(t)
+	acquire(t, h, "agent")
+	launchFor(t, h, "agent")
+	ad.onAudio = func() { p.quit(); p.start() }
+	release(t, h, "agent")
+	time.Sleep(200 * time.Millisecond)
+	if got := p.sent(); got != 0 {
+		t.Fatalf("stops sent = %d to an instance opened by hand", got)
+	}
+}
+
+// preparingAdapter runs a hook during the launch's preparation, where the
+// Android adapter grants the player its permissions.
+type preparingAdapter struct {
+	*activityAdapter
+	during func()
+}
+
+func (a preparingAdapter) GrantPermission(context.Context, string, string, string) error {
+	a.during()
+	return nil
+}
+
+func TestUnattendedStop_OpenedDuringLaunchPreparation(t *testing.T) {
+	h, ad, p := newProcessHandler(t)
+	h.android = preparingAdapter{ad, p.start} // opened by hand
+	acquire(t, h, "agent")
+	args := map[string]any{"device": "Lab", "bundle_id": playerBundleID, "owner": "agent"}
+	if res := dispatchJSON(t, h, "launch_app", args); res.IsError {
+		t.Fatalf("launch_app: %s", resultText(t, &res))
+	}
+	release(t, h, "agent")
+	time.Sleep(200 * time.Millisecond)
+	if got := p.sent(); got != 0 {
+		t.Fatalf("stops sent = %d to an app opened while the launch was being prepared", got)
+	}
+}
+
+// A daemon that restarts while a stop is out reads a file without the
+// app, so it does not send another.
+func TestUnattendedStop_RestartMidStopDoesNotRepeat(t *testing.T) {
+	h, ad, _ := newProcessHandler(t)
+	path := filepath.Join(t.TempDir(), "launched.json")
+	h.SetLaunchRegistryPath(path)
+	launchFor(t, h, "")
+	if newLaunchRegistry(path).tracked("LABSERIAL", appName).PID == 0 {
+		t.Fatal("the launch was not saved")
+	}
+	var saved launchEntry
+	ad.stubAdapter.terminateApp = func(string, string) error {
+		saved = newLaunchRegistry(path).tracked("LABSERIAL", appName)
+		return nil
+	}
+	h.stopApps("LABSERIAL", []string{appName}, "test", false)
+	if saved != (launchEntry{}) {
+		t.Fatalf("a restart during the stop would find %+v and stop it again", saved)
+	}
+}
+
+// bootAdapter is a device that says which boot it is on.
+type bootAdapter struct {
+	*activityAdapter
+	boot *string
+}
+
+func (a bootAdapter) BootID(context.Context, string) (string, error) {
+	if *a.boot == "" {
+		return "", errors.New("boot id unreadable")
+	}
+	return *a.boot, nil
+}
+
+// After a reboot the recorded PID may name anything.
+func TestUnattendedStop_RecycledPIDAfterRebootIsLeftAlone(t *testing.T) {
+	for _, c := range []struct {
+		name, after string
+		want        int
+	}{{"same boot", "one", 1}, {"rebooted", "two", 0}, {"cannot say", "", 0}} {
+		t.Run(c.name, func(t *testing.T) {
+			h, ad, p := newProcessHandler(t)
+			boot := "one"
+			h.android = bootAdapter{ad, &boot}
+			acquire(t, h, "agent")
+			launchFor(t, h, "agent")
+			boot = c.after
+			release(t, h, "agent")
+			time.Sleep(200 * time.Millisecond)
+			if got := p.sent(); got != c.want {
+				t.Fatalf("stops sent = %d, want %d", got, c.want)
+			}
+		})
+	}
+}
+
+// A lookup that cannot tell has stopped nothing: the record stays.
+func TestUnattendedStop_UnreadableListKeepsTheRecord(t *testing.T) {
+	h, _, _ := newProcessHandler(t)
+	const pad = "00008103-001122334455667A"
+	h.ios = device.NewIOSProcessProbeAdapter(device.IOSProcessProbe{
+		InstalledExecutable: func(string, string) (string, error) {
+			return "/var/containers/Bundle/Application/X/Game.app/Game", nil
+		},
+		MajorVersion: func(string) (int, error) { return 27, nil },
+		Acquire: func(string) (device.IOSProcessListConn, func(), error) {
+			return processList{{Pid: 1, Path: "/sbin/launchd"}, {Pid: 1234}}, func() {}, nil
+		},
+		Invalidate: func(string) {},
+	})
+	h.launched.Note(pad, appName, ran(time.Now()))
+	h.stopApps(pad, []string{appName}, "critical", true)
+	if h.launched.tracked(pad, appName) == (launchEntry{}) {
+		t.Fatal("the record was dropped, as if the app had been stopped")
 	}
 }

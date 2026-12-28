@@ -828,7 +828,7 @@ func (h *Handler) launchOn(ctx context.Context, a *launchArgs) error {
 	var rollback func(bool)
 	// An unattended launch is never stopped when idle, so nothing is
 	// claimed for it.
-	var claim func()
+	var claim *launchClaim
 	if !device.Unattended(ctx) {
 		claim = h.claimLaunch(ctx, adapter, id, bundleID)
 	}
@@ -845,6 +845,9 @@ func (h *Handler) launchOn(ctx context.Context, a *launchArgs) error {
 		if err := pctx.Err(); err != nil {
 			return device.Staged{}, fmt.Errorf("launch cancelled while the app channel was being set up: %w", err)
 		}
+		if claim != nil {
+			claim.readBefore(pctx)
+		}
 		return device.StageLaunch(pctx, adapter, id, bundleID, env)
 	})
 	if err != nil {
@@ -859,7 +862,7 @@ func (h *Handler) launchOn(ctx context.Context, a *launchArgs) error {
 		h.launchTimes[launchKey{deviceID: id, bundleID: bundleID}] = time.Now()
 		h.mu.Unlock()
 	} else {
-		claim()
+		claim.launched()
 	}
 	return nil
 }
@@ -2763,9 +2766,15 @@ func (h *Handler) waitUntilNotRunningContext(ctx context.Context, adapter device
 // real failure that merely mentions "not running" (a tunnel, a runner)
 // still fails.
 func appGone(err error, bundleID string) bool {
+	return !device.PIDUnknown(err, 0) && appReadsGone(err, bundleID)
+}
+
+// appReadsGone is appGone's wording test alone, for a caller that holds
+// the PID and asks device.PIDUnknown about that process.
+func appReadsGone(err error, bundleID string) bool {
 	// A stop that was sent and not confirmed, and a probe that failed,
 	// may both carry those words.
-	if err == nil || errors.Is(err, device.ErrStillRunning) || device.PIDUnknown(err, 0) {
+	if err == nil || errors.Is(err, device.ErrStillRunning) {
 		return false
 	}
 	msg := err.Error()

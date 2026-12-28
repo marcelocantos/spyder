@@ -42,9 +42,18 @@ type activityAdapter struct {
 	// listed is silent. audioErr fails the probe.
 	sounding map[string]string
 	audioErr error
+	// onAudio runs once, while the sound probe is out.
+	onAudio func()
 }
 
 func (a *activityAdapter) AudioInUse(_ context.Context, _ string, packages []string) ([]device.AudioUse, error) {
+	a.mu.Lock()
+	during := a.onAudio
+	a.onAudio = nil
+	a.mu.Unlock()
+	if during != nil {
+		during()
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.audioErr != nil {
@@ -135,7 +144,8 @@ func TestStopApps_NeverStopsAnAppInUse(t *testing.T) {
 		wantStopped bool
 	}{
 		{"the foreground app of a lab phone", "LABSERIAL", withForeground(awake, appName), nil, false, false},
-		{"another app is in front on a lab phone", "LABSERIAL", withForeground(awake, "com.other"), nil, false, true},
+		{"another app is in front on a lab phone nobody has touched", "LABSERIAL", idleFor(withForeground(awake, "com.other"), 5*time.Minute), nil, false, true},
+		{"another app is in front on a lab phone someone just touched", "LABSERIAL", idleFor(withForeground(awake, "com.other"), 20*time.Second), nil, false, false},
 		{"nobody at a lab phone", "LABSERIAL", asleep, nil, false, true},
 		{"personal phone, screen on and unlocked", "FOLDSERIAL", awake, nil, false, false},
 		{"personal phone, other app in front", "FOLDSERIAL", withForeground(awake, "com.other"), nil, false, false},

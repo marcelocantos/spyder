@@ -230,6 +230,7 @@ func (h *Handler) handleEnsureSessionContext(ctx context.Context, args map[strin
 		claim := h.claimLaunch(ctx, adapter, id, bundleID)
 		launchEnded := goios.LifecyclePhase(ctx, "ensure.launch", "device_id", id)
 		grantPlayerPermissions(ctx, adapter, id, bundleID)
+		claim.readBefore(ctx)
 		lerr := device.LaunchAppContext(ctx, adapter, id, bundleID, env)
 		launchEnded(lerr)
 		if lerr != nil {
@@ -237,7 +238,7 @@ func (h *Handler) handleEnsureSessionContext(ctx context.Context, args map[strin
 			return res
 		}
 		launched = true
-		claim()
+		claim.launched()
 		var perr error
 		pid, perr = waitForAppPIDContext(ctx, adapter, id, bundleID, 3*time.Second)
 		if perr != nil {
