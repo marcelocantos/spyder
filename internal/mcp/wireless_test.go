@@ -43,7 +43,7 @@ case "$*" in
  '-t 7 shell pm list packages -3') echo package:com.example.wifi;;
  '-s PHONE shell pm list packages -3') grep -q '^PHONE device' "$SPYDER_DATA_DIR/devices" || exit 1; echo package:com.example.usb;;
  '-t 7 shell am force-stop com.example.app') exit 0;;
- *' shell pidof com.example.app >/dev/null && echo RUNNING || echo NOT_RUNNING') echo NOT_RUNNING;;
+ *' shell pidof com.example.app >/dev/null; case '*) echo NOT_RUNNING;;
  '-t 7 shell case '*spyder-wireless-identity-mismatch*'getprop ro.build.id') echo TESTBUILD;;
  '-t 7 shell case '*spyder-wireless-identity-mismatch*'getprop ro.build.version.release') echo 16;;
  '-t 7 shell case '*spyder-wireless-identity-mismatch*'dumpsys package com.example.wifi') echo 'Package [com.example.wifi]'; echo ' versionName=2.0';;

@@ -211,3 +211,50 @@ func TestUnattendedStop_AgentIdleStopsOnlyTheCallersLaunch(t *testing.T) {
 		t.Fatalf("own launch: err=%v stops=%d", err, p.sent())
 	}
 }
+
+// A lease taken while the guard is asking the device about the app wins.
+func TestUnattendedStop_LeaseTakenDuringTheProbes(t *testing.T) {
+	h, ad, p := newProcessHandler(t)
+	launchFor(t, h, "")
+	inner := ad.stubAdapter.appPID
+	var once sync.Once
+	ad.stubAdapter.appPID = func(id, bundle string) (int, error) {
+		once.Do(func() { acquire(t, h, "someone") })
+		return inner(id, bundle)
+	}
+	h.stopApps("LABSERIAL", []string{appName}, "test", false)
+	if got := p.sent(); got != 0 {
+		t.Fatalf("stops sent = %d on a device leased during the probes", got)
+	}
+}
+
+// Bringing an earlier launch's app forward does not make it the new
+// lease's, to stop when that lease ends.
+func TestUnattendedStop_RelaunchDoesNotAdoptAnotherLeasesApp(t *testing.T) {
+	h, _, p := newProcessHandler(t)
+	launchFor(t, h, "")
+	acquire(t, h, "agent")
+	launchFor(t, h, "agent")
+	release(t, h, "agent")
+	time.Sleep(200 * time.Millisecond)
+	if got := p.sent(); got != 0 {
+		t.Fatalf("stops sent = %d for a process an earlier launch started", got)
+	}
+}
+
+// An owner name is reused; a later lease under it is a different lease.
+func TestUnattendedStop_SameOwnerAgainDoesNotInherit(t *testing.T) {
+	h, ad, p := newProcessHandler(t)
+	acquire(t, h, "agent")
+	launchFor(t, h, "agent")
+	ad.set(idleFor(withForeground(awake, "com.other"), time.Second), nil)
+	release(t, h, "agent") // in use: left alone
+	time.Sleep(200 * time.Millisecond)
+	ad.set(asleep, nil)
+	acquire(t, h, "agent")
+	release(t, h, "agent")
+	time.Sleep(200 * time.Millisecond)
+	if got := p.sent(); got != 0 {
+		t.Fatalf("stops sent = %d by a lease that launched nothing", got)
+	}
+}

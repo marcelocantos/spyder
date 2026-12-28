@@ -97,7 +97,7 @@ func runAgentJourney(t *testing.T, udid, other, logPath, shotPath string) {
 	defer host.Shutdown()
 	holder := "session-a"
 	sup := agent.NewSupervisor(&agent.SupervisorArgs{
-		Effects: host.Effects(),
+		Effects: liveEffects(host, ios),
 		Probe:   host.Probe,
 		OwnerOf: func(id string) (string, bool) {
 			if id != udid || holder == "" {
@@ -486,4 +486,13 @@ func findRepoRoot() (string, error) {
 		}
 		dir = parent
 	}
+}
+
+// liveEffects adds the app stop the daemon supplies in production.
+func liveEffects(host *AutomationHost, ios *IOSAdapter) agent.Effects {
+	e := host.Effects()
+	e.StopAUT = func(id, bundle string) error {
+		return TerminateAppContext(manualRequest(), ios, id, bundle)
+	}
+	return e
 }

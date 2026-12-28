@@ -1511,7 +1511,14 @@ func (h *Handler) handleRelease(args map[string]any) (*mcpgo.CallToolResult, err
 	// it. With no apps to stop it is quick, so the release waits for it
 	// and returns with the device handed on; stopping apps can take tens
 	// of seconds, so then it runs from the store observer.
-	leftRunning := h.launched.OnDevice(h.deviceIDForRef(dev))
+	id := h.deviceIDForRef(dev)
+	leftRunning := h.launched.OnDevice(id)
+	var mine []string
+	for _, b := range leftRunning {
+		if h.launched.tracked(id, b).Holder == owner {
+			mine = append(mine, b)
+		}
+	}
 	if err := h.reservations.Release(dev, owner); err != nil {
 		return toolErr("%v", err)
 	}
@@ -1536,18 +1543,10 @@ func (h *Handler) handleRelease(args map[string]any) (*mcpgo.CallToolResult, err
 	if len(notes) > 0 {
 		text += " (" + strings.Join(notes, "; ") + ")"
 	}
-	return toolText(h.stopAfterRelease(dev, owner, text))
-}
-
-// stopAfterRelease says in the release text which apps spyder launched
-// on the device and is stopping (🎯T194.2). The stop itself runs in
-// settleDevice, before the device is handed to anyone else.
-func (h *Handler) stopAfterRelease(dev, owner, text string) string {
-	bundles := h.launched.OnDevice(h.deviceIDForRef(dev))
-	if len(bundles) == 0 {
-		return text
+	if len(mine) > 0 {
+		text += fmt.Sprintf("; stopping %s before handing it on, unless someone is using it", strings.Join(mine, ", "))
 	}
-	return fmt.Sprintf("%s; stopping %s before handing it on", text, strings.Join(bundles, ", "))
+	return toolText(text)
 }
 
 // handleNetwork applies or clears a network condition profile on a device.

@@ -1686,13 +1686,14 @@ func (a *IOSAdapter) TerminateAppContext(ctx context.Context, id, bundleID strin
 			})
 		}
 		current, pidErr := a.AppPIDContext(ctx, id, bundleID)
+		exited, pidErr := iosExited(current, pidErr, pid)
 		if pidErr != nil {
-			if strings.HasPrefix(pidErr.Error(), "app not running") {
-				return nil
-			}
 			return pidErr
 		}
-		if current != pid {
+		if exited && current == 0 {
+			return nil
+		}
+		if current != 0 && current != pid {
 			return fmt.Errorf("refusing fallback termination: %s changed PID", bundleID)
 		}
 		slog.Warn("iOS graceful termination failed; falling back to go-ios SIGKILL",
@@ -1702,31 +1703,37 @@ func (a *IOSAdapter) TerminateAppContext(ctx context.Context, id, bundleID strin
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	lease, err := a.appserviceLease(ctx, ctx, id)
-	if err != nil {
-		if ctx.Err() == nil {
-			a.goios.InvalidateSession(id)
-		}
-		return fmt.Errorf("appservice on %s: %w", id, err)
-	}
-	defer lease.Release()
-	ended := goios.LifecyclePhase(ctx, "terminate.kill_process", "device_id", id)
+	// Authorized before the appservice lease is taken: an unattended
+	// guard reads the process list over that same connection.
 	c := command{ctx, id, "terminate", "appservice terminate"}
 	p, err := c.authorize()
 	if err != nil {
-		ended(err)
 		return err
 	}
-	err = c.kill(p, lease.Conn, pid)
-	ended(err)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	// The lease is given back before the exit is confirmed, which needs it.
+	kill := func() error {
+		lease, err := a.appserviceLease(ctx, ctx, id)
+		if err != nil {
+			if ctx.Err() == nil {
+				a.goios.InvalidateSession(id)
+			}
+			return fmt.Errorf("appservice on %s: %w", id, err)
 		}
-		if ctx.Err() == nil {
+		defer lease.Release()
+		ended := goios.LifecyclePhase(ctx, "terminate.kill_process", "device_id", id)
+		err = c.kill(p, lease.Conn, pid)
+		ended(err)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			lease.Invalidate()
+			return fmt.Errorf("terminate %s (pid %d) on %s: %w", bundleID, pid, id, err)
 		}
-		return fmt.Errorf("terminate %s (pid %d) on %s: %w", bundleID, pid, id, err)
+		return nil
+	}
+	if err := kill(); err != nil {
+		return err
 	}
 	return a.confirmExit(ctx, id, bundleID, pid, nil)
 }
@@ -1742,13 +1749,7 @@ func (a *IOSAdapter) confirmExit(ctx context.Context, id, bundleID string, pid i
 	stillThere := func(wait time.Duration) (bool, error) {
 		gone, err := awaitExit(ctx, wait, func() (bool, error) {
 			current, err := a.AppPIDContext(ctx, id, bundleID)
-			switch {
-			case err != nil && strings.HasPrefix(err.Error(), "app not running"):
-				return true, nil
-			case err != nil:
-				return false, err
-			}
-			return current != pid, nil
+			return iosExited(current, err, pid)
 		})
 		if err != nil {
 			return false, fmt.Errorf("%w: terminate %s (pid %d) on %s was sent, but its exit could not be confirmed: %w", ErrStillRunning, bundleID, pid, id, err)
@@ -1802,6 +1803,45 @@ func (c *command) terminate(p *permit, pid int) ([]byte, []byte, error) {
 	}
 	return runDevicectlContext(c.ctx, "device", "process", "terminate", "--device", c.id, "--pid", fmt.Sprintf("%d", pid))
 }
+
+// iosNotMatched is "app not running" from a process list holding
+// entries that could not be identified, any of which may be the app.
+type iosNotMatched struct {
+	bundleID     string
+	unidentified []int
+	// empty is a list with nothing in it, which no running device has.
+	empty bool
+}
+
+func (e *iosNotMatched) Error() string { return "app not running: " + e.bundleID }
+
+// iosExited reads an AppPID answer as "is process pid no longer the
+// app's". A list that could not identify pid does not say it went.
+func iosExited(current int, err error, pid int) (bool, error) {
+	var unmatched *iosNotMatched
+	switch {
+	case err == nil:
+		return current != pid, nil
+	case errors.As(err, &unmatched) && unmatched.empty:
+		return false, fmt.Errorf("cannot tell whether %s is running: empty process list", unmatched.bundleID)
+	case errors.As(err, &unmatched):
+		return !slices.Contains(unmatched.unidentified, pid), nil
+	case strings.HasPrefix(err.Error(), "app not running"):
+		return true, nil
+	}
+	return false, err
+}
+
+// PIDUnknown reports an AppPID error that says nothing about whether
+// the app is running, despite reading "not running".
+func PIDUnknown(err error) bool {
+	var unmatched *iosNotMatched
+	return errors.Is(err, errPIDUnread) || errors.As(err, &unmatched) && unmatched.empty
+}
+
+// errPIDUnread is a process probe that failed, which says nothing about
+// the app. Its cause may itself read "not running" (adb's own daemon).
+var errPIDUnread = errors.New("cannot read the app's process")
 
 // Only a complete, exact executable lookup can establish absence for
 // unattended installs. Legacy name-only misses retain their public text
@@ -1913,7 +1953,11 @@ func (a *IOSAdapter) AppPIDContext(ctx context.Context, id, bundleID string) (in
 		if err != nil {
 			return 0, fmt.Errorf("list processes on %s: %w", id, err)
 		}
+		unmatched := &iosNotMatched{bundleID: bundleID, empty: len(procs) == 0}
 		for _, p := range procs {
+			if p.RealAppName == "" && p.Name == "" {
+				unmatched.unidentified = append(unmatched.unidentified, int(p.Pid))
+			}
 			// ProcessInfo on the lockdown path doesn't always carry a
 			// full executable path — match on .Name when Path is empty,
 			// falling back to Path when present.
@@ -1924,7 +1968,7 @@ func (a *IOSAdapter) AppPIDContext(ctx context.Context, id, bundleID string) (in
 				return int(p.Pid), nil
 			}
 		}
-		return 0, fmt.Errorf("app not running: %s", bundleID)
+		return 0, unmatched
 	}
 	acquire := func(ctx context.Context, id string) (IOSProcessListConn, func(), func(), error) {
 		lease, err := a.appserviceLease(ctx, ctx, id)
@@ -1980,7 +2024,13 @@ func (a *IOSAdapter) AppPIDContext(ctx context.Context, id, bundleID string) (in
 		if major >= 17 && absent {
 			return 0, fmt.Errorf("%w: %s", errIOSAppStopped, bundleID)
 		}
-		return 0, fmt.Errorf("app not running: %s", bundleID)
+		unmatched := &iosNotMatched{bundleID: bundleID, empty: len(procs) == 0}
+		for _, p := range procs {
+			if _, err := canonicalIOSExecutablePath(p.Path); err != nil {
+				unmatched.unidentified = append(unmatched.unidentified, p.Pid)
+			}
+		}
+		return 0, unmatched
 	}
 	return pid, nil
 }

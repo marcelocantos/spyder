@@ -1069,7 +1069,7 @@ func TestHandleDeployApp_OneShotListProcessesDecodeFailure(t *testing.T) {
 				if launched {
 					return []appservice.Process{{Pid: 99, Path: "/Applications/MyApp.app/MyApp"}}, nil
 				}
-				return nil, nil // not running before install
+				return []appservice.Process{{Pid: 1, Path: "/sbin/launchd"}}, nil // not running before install
 			}}, func() { held = false }, nil
 		},
 		Invalidate: func(id string) {
@@ -1406,7 +1406,7 @@ func TestHandleTerminateApp_OneShotListProcessesDecodeFailure(t *testing.T) {
 				if opened == 0 {
 					return nil, errors.New("listProcesses receive: ReceiveOnServerClientStream: DecodeMessage: failed to decode wrapper")
 				}
-				return nil, nil // app already exited; terminate is an idempotent no-op
+				return []appservice.Process{{Pid: 1, Path: "/sbin/launchd"}}, nil // app already exited; terminate is an idempotent no-op
 			}}, func() { held = false }, nil
 		},
 		Invalidate: func(id string) {

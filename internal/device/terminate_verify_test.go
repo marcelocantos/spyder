@@ -6,6 +6,9 @@ package device
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -15,7 +18,7 @@ import (
 // isExitProbe recognises the question Android's terminate asks after a
 // force-stop.
 func isExitProbe(args []string) bool {
-	return strings.HasSuffix(args[len(args)-1], "echo RUNNING || echo NOT_RUNNING")
+	return strings.HasSuffix(args[len(args)-1], runningProbeAnswer)
 }
 
 // An app that ignores SIGTERM keeps its pid (SDL only loses its
@@ -34,6 +37,8 @@ func TestIOSTerminate_VerifiesExit(t *testing.T) {
 		{"ignores it and is killed", "kill", true, []string{"term", "kill"}, false},
 		{"survives both", "", true, []string{"term", "kill"}, true},
 		{"cannot be killed", "", false, []string{"term"}, true},
+		// A list that reads as empty says nothing about the app.
+		{"process list goes empty", "blank", false, []string{"term"}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var signals []string
@@ -49,9 +54,13 @@ func TestIOSTerminate_VerifiesExit(t *testing.T) {
 				InstalledExecutable: func(string, string) (string, error) { return runnerProbeExe, nil },
 				MajorVersion:        func(string) (int, error) { return 27, nil },
 				Acquire: func(string) (IOSProcessListConn, func(), error) {
-					running := identityProcesses{}
+					// Never empty: a running device always has other processes.
+					running := identityProcesses{{Pid: 1, Path: "/sbin/launchd"}}
 					if alive {
 						running = append(running, identityProcesses{{Pid: 42, Path: runnerProbeExe}}...)
+					}
+					if c.diesOn == "blank" && len(signals) > 0 {
+						running = identityProcesses{}
 					}
 					return running, func() {}, nil
 				},
@@ -63,7 +72,7 @@ func TestIOSTerminate_VerifiesExit(t *testing.T) {
 				probe.ForceKill = signal("kill")
 			}
 			err := NewIOSProcessProbeAdapter(probe).TerminateAppContext(manualRequest(), "dut", TestBouncingBallBundleID)
-			if errors.Is(err, ErrStillRunning) != c.wantErr || (err != nil) != c.wantErr {
+			if c.diesOn != "blank" && errors.Is(err, ErrStillRunning) != c.wantErr || (err != nil) != c.wantErr {
 				t.Errorf("err = %v, want a failure: %v", err, c.wantErr)
 			}
 			if !slices.Equal(signals, c.wantSignals) {
@@ -79,7 +88,7 @@ func TestAndroidTerminate_VerifiesExit(t *testing.T) {
 	for _, c := range []struct {
 		answer  string
 		wantErr bool
-	}{{"NOT_RUNNING", false}, {"RUNNING", true}, {"", true}} {
+	}{{"NOT_RUNNING", false}, {"RUNNING", true}, {"UNKNOWN", true}, {"", true}} {
 		t.Run(c.answer, func(t *testing.T) {
 			stops := 0
 			restore := SetAndroidAdbForTest(func(_ context.Context, args ...string) ([]byte, []byte, error) {
@@ -99,6 +108,37 @@ func TestAndroidTerminate_VerifiesExit(t *testing.T) {
 			}
 			if stops != 1 {
 				t.Errorf("force-stop sent %d times", stops)
+			}
+		})
+	}
+}
+
+// An adb that failed says nothing about the app, even when its own words
+// are "not running".
+func TestAndroidAppPID_FailedProbeIsNotAbsence(t *testing.T) {
+	bin := t.TempDir()
+	// Only there to be found on PATH; the hook answers every call.
+	if err := os.WriteFile(filepath.Join(bin, "adb"), []byte("#!/bin/sh\nexit 99\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	for _, c := range []struct {
+		name    string
+		stderr  string
+		unknown bool
+	}{
+		{"pidof found nothing", "", false},
+		{"adb could not reach its server", "* daemon not running; starting now", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			restore := SetAndroidAdbForTest(func(context.Context, ...string) ([]byte, []byte, error) {
+				// sh stands in for adb's exit status; it touches nothing.
+				return nil, []byte(c.stderr), exec.Command("/bin/sh", "-c", "exit 1").Run()
+			})
+			defer restore()
+			_, err := NewAndroidAdapter().AppPIDContext(t.Context(), "S", "com.example.app")
+			if err == nil || PIDUnknown(err) != c.unknown {
+				t.Errorf("err = %v, unknown = %v, want %v", err, PIDUnknown(err), c.unknown)
 			}
 		})
 	}

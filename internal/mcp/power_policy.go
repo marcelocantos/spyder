@@ -67,7 +67,7 @@ func (h *Handler) claimLaunch(ctx context.Context, adapter device.Adapter, id, b
 	var beforeErr error
 	if !desktopTarget(id) {
 		before, beforeErr = device.AppPIDContext(ctx, adapter, id, bundleID)
-		if beforeErr != nil && strings.Contains(beforeErr.Error(), "not running") {
+		if beforeErr != nil && !device.PIDUnknown(beforeErr) && strings.Contains(beforeErr.Error(), "not running") {
 			before, beforeErr = 0, nil
 		}
 	}
@@ -80,12 +80,17 @@ func (h *Handler) claimLaunch(ctx context.Context, adapter device.Adapter, id, b
 			return
 		}
 		pid, err := waitForAppPIDContext(ctx, adapter, id, bundleID, claimPIDWait)
-		ours := h.launched.tracked(id, bundleID).PID
+		prior := h.launched.tracked(id, bundleID)
+		holder := h.launchHolder(id)
 		var why string
 		switch {
 		case err != nil || pid <= 0:
 			why = "no process was seen after the launch"
-		case pid == ours:
+		case pid == prior.PID && holder == prior.Holder:
+		case pid == prior.PID:
+			// Left over from an earlier lease. Its record stays with no
+			// holder: bringing it forward does not make it this one's.
+			return
 		case beforeErr != nil:
 			why = "cannot tell whether it was running before the launch: " + beforeErr.Error()
 		case pid == before:
@@ -96,7 +101,7 @@ func (h *Handler) claimLaunch(ctx context.Context, adapter device.Adapter, id, b
 			slog.Info("power: will not stop this app when idle", "device", id, "bundle", bundleID, "reason", why)
 			return
 		}
-		h.launched.Note(id, bundleID, launchEntry{LaunchedAt: now, PID: pid, Holder: h.launchHolder(id)})
+		h.launched.Note(id, bundleID, launchEntry{LaunchedAt: now, PID: pid, Holder: holder})
 	}
 }
 

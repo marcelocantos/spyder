@@ -502,6 +502,16 @@ func (a *AndroidAdapter) TerminateApp(id, bundleID string) error {
 	return a.TerminateAppContext(manualRequest(), id, bundleID)
 }
 
+// runningProbeAnswer turns pidof's status into a word. A pidof that
+// could not run is neither answer.
+const runningProbeAnswer = `case $? in 0) echo RUNNING;; 1) echo NOT_RUNNING;; *) echo UNKNOWN;; esac`
+
+// androidRunningProbe is the shell line that asks whether pkg, already
+// checked to be a package name, has a process.
+func androidRunningProbe(pkg string) string {
+	return "pidof " + pkg + " >/dev/null; " + runningProbeAnswer
+}
+
 func (a *AndroidAdapter) TerminateAppContext(ctx context.Context, id, bundleID string) error {
 	if id == "" || bundleID == "" {
 		return errors.New("device id and bundle_id are required")
@@ -519,7 +529,7 @@ func (a *AndroidAdapter) TerminateAppContext(ctx context.Context, id, bundleID s
 	// force-stop exits 0 whether or not the app went. pidof behind a
 	// shell test tells "not running" apart from an adb that failed.
 	gone, err := awaitExit(ctx, androidExitWait, func() (bool, error) {
-		out, stderr, err := adbProbe(ctx, "-s", id, "shell", `pidof `+bundleID+` >/dev/null && echo RUNNING || echo NOT_RUNNING`)
+		out, stderr, err := adbProbe(ctx, "-s", id, "shell", androidRunningProbe(bundleID))
 		if err != nil {
 			return false, fmt.Errorf("adb: %s", truncate(strings.TrimSpace(string(stderr)+" "+err.Error()), 160))
 		}
@@ -1276,7 +1286,14 @@ func (a *AndroidAdapter) AppPIDContext(ctx context.Context, id, bundleID string)
 	if isAndroidDeviceNotConnected(string(stderr)) {
 		return 0, fmt.Errorf("device not connected: %s", id)
 	}
+	// pidof answers "none" with exit 1 and no words. Anything else is an
+	// adb that failed, which says nothing about the app.
 	if err != nil {
+		var exit *exec.ExitError
+		if strings.TrimSpace(string(stderr)) != "" || errors.Is(err, context.DeadlineExceeded) ||
+			(errors.As(err, &exit) && exit.ExitCode() != 1) {
+			return 0, fmt.Errorf("%w: %s: %s", errPIDUnread, bundleID, truncate(strings.TrimSpace(string(stderr)+" "+err.Error()), 160))
+		}
 		return 0, fmt.Errorf("app not running: %s", bundleID)
 	}
 	s := strings.TrimSpace(string(out))

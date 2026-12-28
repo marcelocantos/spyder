@@ -103,7 +103,7 @@ func (h *Handler) stopTracked(a *stopArgs) error {
 			}
 			pid, err := device.AppPIDContext(ctx, adapter, resolved, bundle)
 			switch {
-			case err != nil && strings.Contains(err.Error(), "not running"):
+			case err != nil && !device.PIDUnknown(err) && strings.Contains(err.Error(), "not running"):
 				return &notOurs{""}
 			case err != nil:
 				return &stepSkipped{"cannot read the app's process: " + err.Error()}
@@ -111,6 +111,14 @@ func (h *Handler) stopTracked(a *stopArgs) error {
 				return &notOurs{"someone else started the running instance"}
 			}
 			if why := h.appInUse(ctx, adapter, id, bundle); why != "" {
+				return &stepSkipped{why}
+			}
+			// The probes take time, and the device may have been leased
+			// or the app relaunched while they ran.
+			if h.launched.tracked(id, bundle) != candidate.entry {
+				return &stepSkipped{"launch or activity changed"}
+			}
+			if why := h.leaseChanged(id, a.Holder); why != "" {
 				return &stepSkipped{why}
 			}
 			return ctx.Err()
@@ -144,7 +152,7 @@ func (h *Handler) stopTracked(a *stopArgs) error {
 			return
 		}
 		h.launched.Forget(id, bundle)
-		if err != nil && !strings.Contains(err.Error(), "not running") {
+		if err != nil && (device.PIDUnknown(err) || !strings.Contains(err.Error(), "not running")) {
 			slog.Warn("power: failed to stop app; not trying again", "device", id, "bundle", bundle, "error", err)
 			failures = append(failures, bundle+": "+err.Error())
 			left = append(left, fmt.Errorf("stop %s: %w", bundle, err))

@@ -29,13 +29,17 @@ func StageAndroidWarn(ctx context.Context, id, bundleID, action string, sent *bo
 	if err := CheckStage(ctx, "warning preparation"); err != nil {
 		return Staged{}, err
 	}
-	raw, stderr, err := adbProbe(ctx, "-s", id, "shell", `pidof `+bundleID+` >/dev/null && echo RUNNING || echo NOT_RUNNING`)
+	raw, stderr, err := adbProbe(ctx, "-s", id, "shell", androidRunningProbe(bundleID))
 	if err != nil {
 		return Staged{}, fmt.Errorf("adb: %s", truncate(strings.TrimSpace(string(stderr)+" "+err.Error()), 160))
 	}
-	if !strings.Contains(string(raw), "RUNNING") || strings.Contains(string(raw), "NOT_RUNNING") {
+	switch strings.TrimSpace(string(raw)) {
+	case "RUNNING":
+	case "NOT_RUNNING":
 		*sent, *out = false, "not running"
 		return Staged{}, nil
+	default:
+		return Staged{}, fmt.Errorf("cannot tell whether %s is running: %q", bundleID, truncate(string(raw), 80))
 	}
 	return Staged{commit: func(ctx context.Context) error {
 		raw, stderr, err := mutatingAdb(ctx, "warning broadcast", "-s", id, "shell", "am", "broadcast", "-a", action, "-p", bundleID)

@@ -140,6 +140,27 @@ func (r *launchRegistry) Note(deviceID, bundleID string, e launchEntry) {
 	r.saveLocked()
 }
 
+// Disown ends a lease's claim on what it launched and could not be
+// stopped: a later lease under the same name does not inherit it.
+func (r *launchRegistry) Disown(deviceID, holder string) {
+	if r == nil || holder == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	changed := false
+	for b, e := range r.apps[deviceID] {
+		if e.Holder == holder {
+			e.Holder = ""
+			r.apps[deviceID][b] = e
+			changed = true
+		}
+	}
+	if changed {
+		r.saveLocked()
+	}
+}
+
 // noteKept records why an app was left running and reports whether that
 // is news.
 func (r *launchRegistry) noteKept(deviceID, bundleID, why string) bool {

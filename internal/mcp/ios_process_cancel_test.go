@@ -42,7 +42,11 @@ func (a *cancellableIOSProbe) InvalidateDevice(string) { a.invalidated.Add(1) }
 
 type emptyProcesses struct{}
 
-func (emptyProcesses) ListProcesses() ([]appservice.Process, error) { return nil, nil }
+// A running device always has processes; an empty list would mean the device
+// cannot be read.
+func (emptyProcesses) ListProcesses() ([]appservice.Process, error) {
+	return []appservice.Process{{Pid: 1, Path: "/sbin/launchd"}}, nil
+}
 
 // Activates the actual IOSAdapter.AppPIDContext, native process retry logic,
 // Dispatch cancellation and same-device lifecycle gate. The only substituted

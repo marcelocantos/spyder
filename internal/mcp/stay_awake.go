@@ -668,6 +668,7 @@ func (h *Handler) settleDevice(dev string) []string {
 		// What it could not stop is logged, and the idle sweep has
 		// whatever was left in use.
 		_ = h.stopTracked(&stopArgs{ID: id, Apps: ended, Reason: "lease ended: " + r.Owner})
+		h.launched.Disown(id, r.Owner)
 	}
 	if active && h.stayAwakeManaged(id) {
 		ctx, cancel := context.WithTimeout(context.Background(), stayAwakeTimeout)

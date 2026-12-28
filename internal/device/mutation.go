@@ -517,7 +517,7 @@ func allowedProbe(a []string) bool {
 	if len(a) != 2 {
 		return false
 	}
-	if pkg, _, ok := strings.Cut(strings.TrimPrefix(last, "pidof "), " "); ok && validPackageName(pkg) && last == "pidof "+pkg+" >/dev/null && echo RUNNING || echo NOT_RUNNING" {
+	if pkg, _, ok := strings.Cut(strings.TrimPrefix(last, "pidof "), " "); ok && validPackageName(pkg) && last == androidRunningProbe(pkg) {
 		return true
 	}
 	// The audio probes (AudioInUse): an app's BusyFile and its audio
