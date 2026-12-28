@@ -109,17 +109,20 @@ func (h *Handler) stopTracked(a *stopArgs) error {
 			}
 			return ""
 		}
+		// The battery step-in overrides who holds the device and whether
+		// it is in use, never whose process it is. The one app it stops
+		// with no record is the Android foreground one.
 		guard := func(ctx context.Context) error {
-			if a.Emergency {
+			if a.Emergency && candidate.entry.LaunchedAt.IsZero() {
 				return ctx.Err()
 			}
-			if candidate.entry.LaunchedAt.IsZero() || h.launched.tracked(id, bundle) != candidate.entry {
+			if !a.Emergency && (candidate.entry.LaunchedAt.IsZero() || h.launched.tracked(id, bundle) != candidate.entry) {
 				return &stepSkipped{"launch or activity changed"}
 			}
-			if why := leased(); why != "" {
+			if why := leased(); why != "" && !a.Emergency {
 				return &stepSkipped{why}
 			}
-			if h.inventory != nil && len(h.inventory.ClaimsOf(id)) > 1 {
+			if h.inventory != nil && len(h.inventory.ClaimsOf(id)) > 1 && !a.Emergency {
 				return &stepSkipped{"ambiguous device id"}
 			}
 			if candidate.entry.PID == 0 {
@@ -128,20 +131,25 @@ func (h *Handler) stopTracked(a *stopArgs) error {
 			// The sound probe is the slowest and goes first, then the boot
 			// id. The process is identified last, so that nothing slow
 			// comes between knowing it is spyder's and signalling it.
-			if why := h.appSounding(ctx, adapter, platform, id, bundle); why != "" {
-				return &stepSkipped{why}
-			}
-			if boot := candidate.entry.Boot; boot != "" {
-				now, err := bootID(ctx, adapter, resolved)
-				switch {
-				case err != nil:
-					return &stepSkipped{"cannot tell whether the device has rebooted since the launch: " + err.Error()}
-				case now != boot:
-					return &notOurs{"the device has rebooted since spyder started it"}
+			if !a.Emergency {
+				if why := h.appSounding(ctx, adapter, platform, id, bundle); why != "" {
+					return &stepSkipped{why}
 				}
 			}
-			if why := h.appInUse(ctx, adapter, id, bundle); why != "" {
-				return &stepSkipped{why}
+			// Where there is a boot id, the launch and the stop must both
+			// have read it and agree.
+			now, err := bootID(ctx, adapter, resolved)
+			switch {
+			case errors.Is(err, device.ErrNoBootID):
+			case err != nil:
+				return &stepSkipped{"cannot tell whether the device has rebooted since the launch: " + err.Error()}
+			case now != candidate.entry.Boot:
+				return &notOurs{"it cannot be shown to have been started since the device last booted"}
+			}
+			if !a.Emergency {
+				if why := h.appInUse(ctx, adapter, id, bundle); why != "" {
+					return &stepSkipped{why}
+				}
 			}
 			pid, err := device.AppPIDContext(ctx, adapter, resolved, bundle)
 			switch {
@@ -154,6 +162,9 @@ func (h *Handler) stopTracked(a *stopArgs) error {
 			}
 			// The probes take time, and the device may have been leased
 			// or the app relaunched while they ran.
+			if a.Emergency {
+				return ctx.Err()
+			}
 			if h.launched.tracked(id, bundle) != candidate.entry {
 				return &stepSkipped{"launch or activity changed"}
 			}

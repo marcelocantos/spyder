@@ -102,7 +102,7 @@ func (h *Handler) claimLaunch(ctx context.Context, adapter device.Adapter, id, b
 			before, beforeErr = 0, nil
 		}
 		// "" where the platform has no boot id, and where it could not
-		// be read; a claim so recorded is stopped by PID alone.
+		// be read. The latter is never stopped: see stopTracked.
 		boot, bootErr := bootID(ctx, adapter, id)
 		if bootErr != nil {
 			slog.Info("power: no boot id for launch", "device", id, "bundle", bundleID, "error", bootErr)

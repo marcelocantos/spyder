@@ -437,8 +437,9 @@ func TestUnattendedStop_RestartMidStopDoesNotRepeat(t *testing.T) {
 // bootAdapter is a device that says which boot it is on.
 type bootAdapter struct {
 	*activityAdapter
-	boot   *string
-	during *func() // runs once, while a boot id is being read
+	boot    *string
+	during  *func() // runs once, while a boot id is being read
+	missing error   // the answer when boot is ""
 }
 
 func (a bootAdapter) BootID(context.Context, string) (string, error) {
@@ -448,6 +449,9 @@ func (a bootAdapter) BootID(context.Context, string) (string, error) {
 		run()
 	}
 	if *a.boot == "" {
+		if a.missing != nil {
+			return "", a.missing
+		}
 		return "", errors.New("boot id unreadable")
 	}
 	return *a.boot, nil
@@ -538,6 +542,7 @@ func TestUnattendedStop_RelaunchWithAnUnreadableBootID(t *testing.T) {
 		want                int
 	}{
 		{"first read failed", "", "two", "two", 0},
+		{"both reads failed, then a reboot", "", "", "two", 0},
 		{"second read failed", "one", "", "one", 1},
 		{"second read failed, then a reboot", "one", "", "two", 0},
 	} {
@@ -552,6 +557,65 @@ func TestUnattendedStop_RelaunchWithAnUnreadableBootID(t *testing.T) {
 			boot = c.last
 			release(t, h, "agent")
 			time.Sleep(200 * time.Millisecond)
+			if got := p.sent(); got != c.want {
+				t.Fatalf("stops sent = %d, want %d", got, c.want)
+			}
+		})
+	}
+}
+
+// Without a relaunch: a launch whose boot id could not be read is not
+// stopped, and a platform that has none is stopped by PID.
+func TestUnattendedStop_BootIDAtLaunch(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		none bool
+		want int
+	}{{"read failed", false, 0}, {"the platform has none", true, 1}} {
+		t.Run(c.name, func(t *testing.T) {
+			h, ad, p := newProcessHandler(t)
+			boot := ""
+			a := bootAdapter{activityAdapter: ad, boot: &boot}
+			if c.none {
+				a.missing = device.ErrNoBootID
+			}
+			h.android = a
+			acquire(t, h, "agent")
+			launchFor(t, h, "agent")
+			if !c.none {
+				boot = "one"
+			}
+			release(t, h, "agent")
+			time.Sleep(200 * time.Millisecond)
+			if got := p.sent(); got != c.want {
+				t.Fatalf("stops sent = %d, want %d", got, c.want)
+			}
+		})
+	}
+}
+
+// A critical battery overrides use of the device, not whose process it is.
+func TestUnattendedStop_CriticalBatteryStopsOnlyItsOwnProcess(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		boot  string
+		entry launchEntry
+		want  int
+	}{
+		{"its own", "one", launchEntry{PID: 1001, Boot: "one"}, 1},
+		{"reopened by someone else", "one", launchEntry{PID: 7, Boot: "one"}, 0},
+		{"rebooted", "two", launchEntry{PID: 1001, Boot: "one"}, 0},
+		{"boot unreadable", "", launchEntry{PID: 1001, Boot: "one"}, 0},
+		{"no process recorded", "one", launchEntry{Boot: "one"}, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, ad, p := newProcessHandler(t)
+			boot := c.boot
+			h.android = bootAdapter{activityAdapter: ad, boot: &boot}
+			p.start()
+			c.entry.LaunchedAt = time.Now()
+			h.launched.Note("LABSERIAL", appName, c.entry)
+			h.stopApps("LABSERIAL", []string{appName}, "critical", true)
 			if got := p.sent(); got != c.want {
 				t.Fatalf("stops sent = %d, want %d", got, c.want)
 			}

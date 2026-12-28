@@ -44,7 +44,8 @@ type launchEntry struct {
 	// before PIDs were kept) is never stopped.
 	PID int `json:"pid,omitempty"`
 	// Boot is the device's boot id at the launch, "" where the platform
-	// does not say. A PID means nothing on another boot.
+	// does not say. A PID means nothing on another boot: where there is
+	// a boot id, a record without the current one is never stopped.
 	Boot string `json:"boot,omitempty"`
 	// Holder is who held the device at the launch, "" for nobody, and
 	// LeaseAt when they took it.

@@ -17,6 +17,10 @@ type BootIdentifier interface {
 	BootID(ctx context.Context, id string) (string, error)
 }
 
+// ErrNoBootID says the platform has no boot id to read, as against one
+// that has it and did not answer.
+var ErrNoBootID = errors.New("this platform has no boot id")
+
 // androidBootIDScript prints an id that changes on every boot.
 const androidBootIDScript = "cat /proc/sys/kernel/random/boot_id"
 
@@ -33,11 +37,21 @@ func (a *AndroidAdapter) BootID(ctx context.Context, id string) (string, error) 
 	return boot, nil
 }
 
-// BootID is the RSD BootSessionUUID, which devices older than iOS 17 do
-// not report.
+// BootID is the RSD BootSessionUUID. Simulators and devices older than
+// iOS 17 have none.
 func (a *IOSAdapter) BootID(ctx context.Context, id string) (string, error) {
+	if isSimulatorID(id) {
+		return "", ErrNoBootID
+	}
 	if a == nil || a.goios == nil {
 		return "", errors.New("boot id: no iOS connection")
 	}
-	return a.goios.BootSessionUUID(ctx, id)
+	boot, err := a.goios.BootSessionUUID(ctx, id)
+	if err != nil {
+		if _, major, verr := a.goios.SessionWithVersionContext(ctx, id); verr == nil && major > 0 && major < 17 {
+			return "", ErrNoBootID
+		}
+		return "", err
+	}
+	return boot, nil
 }
