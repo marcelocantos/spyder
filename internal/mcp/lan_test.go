@@ -34,6 +34,11 @@ type lanFakeDevice struct {
 	mu    sync.Mutex
 	bssid string
 	calls []string
+	// bounce is the phone's side of wifi_reconnect's toggle.
+	bounce lanprobe.BounceFake
+	// transport, when set, is the only adb transport that reaches the
+	// phone now, as a phone on wireless debugging alone has.
+	transport func() []string
 }
 
 var lanBeaconCmd = regexp.MustCompile(`echo (spyder-lan [0-9a-f]+);.*nc -u \S+ (\d+)`)
@@ -44,11 +49,19 @@ func (f *lanFakeDevice) adb(_ context.Context, args ...string) ([]byte, error) {
 	f.calls = append(f.calls, cmd)
 	bssid := f.bssid
 	f.mu.Unlock()
+	if f.transport != nil {
+		if want := f.transport(); len(args) < 2 || args[0] != want[0] || args[1] != want[1] {
+			return nil, fmt.Errorf("exit status 1: adb: device '%s' not found", args[1])
+		}
+	}
+	if out, ok := f.bounce.Launch(cmd); ok {
+		return out, nil
+	}
 	switch {
 	case len(args) > 2 && args[2] == "logcat":
 		return nil, nil
 	case strings.Contains(cmd, "cmd wifi status"):
-		return fmt.Appendf(nil, `WifiInfo: SSID: "ORBI95", BSSID: %s, IP: /192.168.1.130, Supplicant state: COMPLETED, RSSI: -44, Frequency: 5180MHz`, bssid), nil
+		return fmt.Appendf([]byte(f.bounce.Journal(cmd)), `WifiInfo: SSID: "ORBI95", BSSID: %s, IP: /192.168.1.130, Supplicant state: COMPLETED, RSSI: -44, Frequency: 5180MHz`, bssid), nil
 	case strings.Contains(cmd, "nc -u"):
 		m := lanBeaconCmd.FindStringSubmatch(cmd)
 		if m == nil {
@@ -60,8 +73,6 @@ func (f *lanFakeDevice) adb(_ context.Context, args ...string) ([]byte, error) {
 		}
 		defer c.Close()
 		_, _ = c.Write([]byte(m[1] + "\n"))
-		return nil, nil
-	case strings.HasPrefix(cmd, "svc wifi"):
 		return nil, nil
 	}
 	return nil, fmt.Errorf("unexpected adb %v", args)
@@ -115,8 +126,14 @@ func TestWiFiReconnectRefusesADeviceAnotherOwnerHolds(t *testing.T) {
 		if body := resultText(t, &r); !strings.Contains(body, "someone-else") {
 			t.Errorf("owner %q: refusal does not name the holder: %s", owner, body)
 		}
+		// Nothing was sent to the device, and the answer says so in the
+		// one way a caller may take as "not touched".
+		var said struct{ Outcome, Error string }
+		if err := json.Unmarshal([]byte(resultText(t, &r)), &said); err != nil || said.Outcome != "refused" || !strings.Contains(said.Error, "someone-else") {
+			t.Errorf("owner %q: refusal is not wifi_reconnect's own answer with outcome refused (%v): %s", owner, err, resultText(t, &r))
+		}
 	}
-	if f.ran("svc wifi") {
+	if f.bounce.Launches() != 0 {
 		t.Fatal("Wi-Fi was toggled on a device another owner holds")
 	}
 
@@ -124,7 +141,7 @@ func TestWiFiReconnectRefusesADeviceAnotherOwnerHolds(t *testing.T) {
 	if r.IsError {
 		t.Fatalf("the holder's wifi_reconnect failed: %s", resultText(t, &r))
 	}
-	if !f.ran("svc wifi disable") || !f.ran("svc wifi enable") {
+	if f.bounce.Launches() != 1 {
 		t.Errorf("the holder's reconnect did not toggle Wi-Fi: %q", f.calls)
 	}
 	var out struct {
@@ -135,6 +152,43 @@ func TestWiFiReconnectRefusesADeviceAnotherOwnerHolds(t *testing.T) {
 	}
 	if out.After.State != lanprobe.StateOK {
 		t.Errorf("after reconnect: state %q, want ok", out.After.State)
+	}
+}
+
+// A phone on wireless debugging alone comes back from the bounce under
+// another adb transport. The probe after it goes that way, and not by the
+// USB serial, which reaches nothing (review finding 5).
+func TestWiFiReconnectProbesThroughTheRecoveredTransport(t *testing.T) {
+	f := &lanFakeDevice{bssid: "28:94:01:38:74:7e"}
+	f.transport = func() []string {
+		if f.bounce.Launches() == 0 {
+			return []string{"-t", "7"}
+		}
+		return []string{"-t", "9"}
+	}
+	old := selectAttachment
+	t.Cleanup(func() { selectAttachment = old })
+	selectAttachment = func(context.Context, string) []string { return f.transport() }
+	var ping atomic.Bool
+	ping.Store(true)
+	h := newLANHandler(t, f, &ping)
+
+	r := dispatchJSON(t, h, "wifi_reconnect", map[string]any{"device": "Raspberry", "owner": "me"})
+	body := resultText(t, &r)
+	var out struct {
+		Outcome string           `json:"outcome"`
+		After   *lanprobe.Status `json:"after"`
+		Error   string           `json:"error"`
+		OnS     int64            `json:"device_on_s"`
+	}
+	if err := json.Unmarshal([]byte(body), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Outcome != "completed" || out.Error != "" || out.OnS == 0 {
+		t.Fatalf("the bounce: %s", body)
+	}
+	if out.After == nil || out.After.State != lanprobe.StateOK {
+		t.Fatalf("the probe after the bounce did not reach the phone on its new transport: %s", body)
 	}
 }
 

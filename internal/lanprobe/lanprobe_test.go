@@ -393,33 +393,3 @@ func TestProbeAndroidShortCircuits(t *testing.T) {
 		t.Errorf("adb failure: state %s detail %q", obs.State, obs.Detail)
 	}
 }
-
-func TestReconnectAndroidTogglesThenWaits(t *testing.T) {
-	var mu sync.Mutex
-	var calls []string
-	polls := 0
-	adb := func(_ context.Context, args ...string) ([]byte, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		cmd := args[len(args)-1]
-		calls = append(calls, cmd)
-		if cmd == androidWiFiCmd {
-			polls++
-			if polls < 2 {
-				return []byte("Wifi is disabled"), nil
-			}
-			return []byte(s24WiFi), nil
-		}
-		return nil, nil
-	}
-	w, err := ReconnectAndroid(context.Background(), adb, "x", 10*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if w.IP != "192.168.1.130" {
-		t.Errorf("wifi after reconnect: %+v", w)
-	}
-	if len(calls) < 2 || calls[0] != "svc wifi disable" || calls[1] != "svc wifi enable" {
-		t.Errorf("calls: %q", calls)
-	}
-}

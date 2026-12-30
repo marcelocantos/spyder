@@ -37,15 +37,21 @@ func (a listOnlyAdapter) List() ([]device.Info, error) { return a.devices, nil }
 
 var netBeaconCmd = regexp.MustCompile(`echo (spyder-lan [0-9a-f]+);.*nc -u \S+ (\d+)`)
 
+// netBounce is the phone's side of the Reconnect button's Wi-Fi toggle.
+var netBounce lanprobe.BounceFake
+
 // netFakeAdb answers the LAN probe's adb commands for one healthy device
 // whose beacon always arrives (over loopback).
 func netFakeAdb(_ context.Context, args ...string) ([]byte, error) {
 	cmd := args[len(args)-1]
+	if out, ok := netBounce.Launch(cmd); ok {
+		return out, nil
+	}
 	switch {
 	case len(args) > 2 && args[2] == "logcat":
 		return []byte("  1796400001.200  1 1 I SpyderPlayer: [x] pigeon: session up; catalog stream open; path relay: LAN dial 192.168.1.217:61425 failed: send failed\n"), nil
 	case strings.Contains(cmd, "cmd wifi status"):
-		return []byte(`WifiInfo: SSID: "ORBI95", BSSID: 28:94:01:38:74:7e, IP: /192.168.1.185, Supplicant state: COMPLETED, RSSI: -49, Frequency: 5180MHz`), nil
+		return []byte(netBounce.Journal(cmd) + `WifiInfo: SSID: "ORBI95", BSSID: 28:94:01:38:74:7e, IP: /192.168.1.185, Supplicant state: COMPLETED, RSSI: -49, Frequency: 5180MHz`), nil
 	case strings.Contains(cmd, "nc -u"):
 		m := netBeaconCmd.FindStringSubmatch(cmd)
 		c, err := net.Dial("udp4", "127.0.0.1:"+m[2])
@@ -54,8 +60,6 @@ func netFakeAdb(_ context.Context, args ...string) ([]byte, error) {
 		}
 		defer c.Close()
 		_, _ = c.Write([]byte(m[1] + "\n"))
-		return nil, nil
-	case strings.HasPrefix(cmd, "svc wifi"):
 		return nil, nil
 	}
 	return nil, fmt.Errorf("unexpected adb %v", args)

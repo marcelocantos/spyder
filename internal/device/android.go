@@ -1651,16 +1651,18 @@ func (a *AndroidAdapter) ScreenshotContext(ctx context.Context, id string) ([]by
 	return res.PNG, err
 }
 
-// SetAndroidWiFi is the interactive reconnect tool's one write. Its
-// enable and disable submissions each require a live context.
-func SetAndroidWiFi(ctx context.Context, id string, enable bool) error {
-	op := "svc wifi disable"
-	if enable {
-		op = "svc wifi enable"
-	}
-	_, stderr, err := mutatingAdb(ctx, op, "-s", id, "shell", op)
+// SubmitWiFiBounce sends the interactive reconnect tool's one write: the
+// script of lanprobe.WiFiBounce, whole, in one submission. notSent says it
+// never left the Mac. Otherwise the reply proves little, because the
+// script cuts the link it was sent over: the caller reads stdout for the
+// device's acknowledgement and then the device's journal.
+func SubmitWiFiBounce(ctx context.Context, id, script string) (stdout []byte, notSent bool, err error) {
+	stdout, stderr, err := mutatingAdb(ctx, "svc wifi bounce", "-s", id, "shell", script)
 	if err != nil {
-		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(stderr)))
+		notSent = errors.Is(err, errNotSubmitted) || errors.Is(err, ErrOutsideStage)
+		if msg := strings.TrimSpace(string(stderr)); msg != "" {
+			err = fmt.Errorf("%w: %s", err, msg)
+		}
 	}
-	return nil
+	return stdout, notSent, err
 }

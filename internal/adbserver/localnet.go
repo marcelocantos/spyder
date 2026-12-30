@@ -509,6 +509,10 @@ func (s *Supervisor) quiesceAndRestart(ctx context.Context, faultPID int) (busy 
 	return ""
 }
 
+// killSettle is how long a server may take to be gone after a kill-server
+// that reported an error.
+var killSettle = 2 * time.Second
+
 // restartAtFault stops the server if it is still faultPID, under the
 // caller's barriers, and waits for the supervisor's replacement.
 func (s *Supervisor) restartAtFault(ctx context.Context, faultPID int) {
@@ -538,10 +542,19 @@ func (s *Supervisor) restartAtFault(ctx context.Context, faultPID int) {
 	}
 	slog.Warn("adb server: restarting under Spyder to regain Local Network access", "pid", pid, "charged_to", charged)
 	s.healing.Store(true)
+	// kill-server ends the process that would answer it, so its reply
+	// says nothing either way. The server's pid does: only a server that
+	// is still the old one was not stopped.
 	if _, err := run(ctx, s.adb, "kill-server"); err != nil {
-		s.healing.Store(false)
-		slog.Warn("adb server: kill-server for Local Network access failed", "error", err)
-		return
+		for wait := time.Now().Add(killSettle); serverPIDOf(s.addr) == pid && time.Now().Before(wait) && ctx.Err() == nil; {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if serverPIDOf(s.addr) == pid {
+			s.healing.Store(false)
+			slog.Warn("adb server: kill-server for Local Network access failed", "error", err)
+			return
+		}
+		slog.Info("adb server: kill-server reported an error and the server is gone", "error", err)
 	}
 	// Keep the barriers until the replacement answers.
 	deadline := time.Now().Add(startTimeout)

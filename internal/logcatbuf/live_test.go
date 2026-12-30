@@ -55,8 +55,10 @@ func TestApply_Live(t *testing.T) {
 		t.Log("set SPYDER_LIVE_LOGCAT_REBOOT=1 to also check the re-apply after a reboot")
 		return
 	}
+	// A reboot takes down the link its reply would come back on, so an
+	// error here says nothing. The boot id below says whether it happened.
 	if _, err := liveAdb(ctx, "-s", serial, "reboot"); err != nil {
-		t.Fatal(err)
+		t.Logf("adb reboot: %v", err)
 	}
 	wctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
@@ -67,7 +69,8 @@ func TestApply_Live(t *testing.T) {
 	for wctx.Err() == nil {
 		out, _ := liveAdb(wctx, "-s", serial, "shell", "getprop sys.boot_completed")
 		if bytes.Equal(bytes.TrimSpace(out), []byte("1")) {
-			if boot2, err = BootID(wctx, liveAdb, serial); err == nil {
+			// The old boot can still answer for a moment after the command.
+			if boot2, err = BootID(wctx, liveAdb, serial); err == nil && boot2 != boot {
 				break
 			}
 		}

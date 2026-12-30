@@ -127,15 +127,55 @@ func ShutdownSimulator(ctx context.Context, id string) error {
 	_, err := simChange(ctx, nil, "shutdown", id)
 	return err
 }
+
+// emulatorGone is how long ShutdownEmulator waits for the emulator to leave
+// adb's list, and how often it looks.
+var emulatorGone, emulatorGoneEvery = 10 * time.Second, 250 * time.Millisecond
+
+// ShutdownEmulator asks the emulator to stop (`adb emu kill`) and then
+// looks for it. The command goes over the connection it ends, so its reply
+// does not say what happened: an emulator that stops can answer with an
+// error, and one that answers OK can stay up. What counts is whether adb
+// still lists it.
 func ShutdownEmulator(ctx context.Context, id string) error {
 	if !strings.HasPrefix(id, "emulator-") {
 		return fmt.Errorf("not an emulator: %s", id)
 	}
 	_, stderr, err := mutatingAdb(ctx, "emulator shutdown", "-s", id, "emu", "kill")
-	if err != nil {
+	if errors.Is(err, errNotSubmitted) || errors.Is(err, ErrOutsideStage) {
 		return fmt.Errorf("adb emu kill %s: %w: %s", id, err, stderr)
 	}
-	return nil
+	reply := "adb accepted it"
+	if err != nil {
+		reply = fmt.Sprintf("adb answered %v: %s", err, strings.TrimSpace(string(stderr)))
+	}
+	for deadline := time.Now().Add(emulatorGone); ; {
+		raw, _, lerr := adbProbe(ctx, "devices", "-l")
+		if lerr == nil && !adbLists(string(raw), id) {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			if lerr != nil {
+				return fmt.Errorf("adb emu kill %s: %s, and adb could not be asked whether the emulator stopped: %w", id, reply, lerr)
+			}
+			return fmt.Errorf("adb emu kill %s: %s, and the emulator was still listed by adb %s later", id, reply, emulatorGone)
+		}
+		select {
+		case <-time.After(emulatorGoneEvery):
+		case <-ctx.Done():
+			return fmt.Errorf("adb emu kill %s: %s, and whether the emulator stopped was not seen: %w", id, reply, ctx.Err())
+		}
+	}
+}
+
+// adbLists reports whether `adb devices -l` output has a line for id.
+func adbLists(devices, id string) bool {
+	for line := range strings.SplitSeq(devices, "\n") {
+		if f := strings.Fields(line); len(f) >= 2 && f[0] == id {
+			return true
+		}
+	}
+	return false
 }
 
 func simctlQuick(args ...string) ([]byte, error) {

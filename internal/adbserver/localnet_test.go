@@ -282,6 +282,59 @@ func TestHealHoldsBarriersAndRestartsOnce(t *testing.T) {
 	}
 }
 
+// kill-server stops the server that would have answered it. An error from
+// it with the server gone is a restart, held and marked like any other.
+func TestHealJudgesKillServerByTheServerAndNotItsReply(t *testing.T) {
+	for name, c := range map[string]struct {
+		dies    bool
+		healing bool
+	}{
+		"the server died and the reply was lost": {true, true},
+		"the server is still there":              {false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := setupLocalNet(t)
+			oldSettle := killSettle
+			t.Cleanup(func() { killSettle = oldSettle })
+			killSettle = 300 * time.Millisecond
+			dir := t.TempDir()
+			calls, adb := filepath.Join(dir, "calls"), filepath.Join(dir, "adb")
+			if err := os.WriteFile(adb, []byte("#!/bin/sh\necho \"$@\" >> "+calls+"\necho 'error: closed' >&2\nexit 1\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			var releases atomic.Int32
+			var healingAtRelease atomic.Bool
+			var s *Supervisor
+			s = New(Args{Adb: adb, Addr: answering(t), Quiesce: func() (func(), string) {
+				return func() {
+					healingAtRelease.Store(s.healing.Load())
+					releases.Add(1)
+				}, ""
+			}})
+			confirmFold(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go s.heal(ctx)
+			if c.dies {
+				go func() {
+					for ctx.Err() == nil && readCalls(calls) == "" {
+						time.Sleep(5 * time.Millisecond)
+					}
+					h.pid.Store(200)
+				}()
+			}
+			localNet.heal <- struct{}{}
+			waitFor(t, func() bool { return releases.Load() == 1 })
+			if got := readCalls(calls); got != "kill-server\n" {
+				t.Fatalf("adb calls %q", got)
+			}
+			if healingAtRelease.Load() != c.healing {
+				t.Fatalf("restart marked as Spyder's own: %v, want %v", healingAtRelease.Load(), c.healing)
+			}
+		})
+	}
+}
+
 func confirmFoldNoHeal(t *testing.T) {
 	t.Helper()
 	for range confirmFailures {

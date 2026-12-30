@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/marcelocantos/spyder/internal/sever"
 )
 
 // liveAdb runs the real adb.
@@ -143,11 +145,15 @@ func TestReconnectAndroid_Live(t *testing.T) {
 		t.Skip("set SPYDER_LIVE_WIFI_RECONNECT=1 to toggle the device's Wi-Fi")
 	}
 	start := time.Now()
-	w, err := ReconnectAndroid(context.Background(), liveAdb, serial, 30*time.Second)
-	if err != nil {
-		t.Fatal(err)
+	link := Link{Read: liveAdb, Submit: func(ctx context.Context, serial, script string) ([]byte, bool, error) {
+		out, err := liveAdb(ctx, "-s", serial, "shell", script)
+		return out, false, err
+	}}
+	r := ReconnectAndroid(context.Background(), link, serial, 45*time.Second)
+	t.Logf("%s in %s: %+v", r.Outcome, time.Since(start).Round(100*time.Millisecond), r)
+	if r.Outcome != sever.Completed || r.Error != "" {
+		t.Fatalf("the bounce did not complete: %+v", r)
 	}
-	t.Logf("reconnected in %s: %+v", time.Since(start).Round(100*time.Millisecond), w)
 
 	b, err := ListenBeacon()
 	if err != nil {
