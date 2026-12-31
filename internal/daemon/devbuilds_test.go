@@ -6,6 +6,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -147,7 +148,8 @@ func TestDevBuildsNeverReachALaunchSession(t *testing.T) {
 		}
 		return env
 	}
-	send(1, appchannel.MethodHello, appchannel.Hello{AppName: "g", BundleID: pkg, LaunchToken: l.LaunchToken()})
+	nonce := fmt.Sprintf("%064x", time.Now().UnixNano())
+	send(1, appchannel.MethodHello, appchannel.Hello{AppName: "g", BundleID: pkg, Nonce: nonce, LaunchProof: appchannel.LaunchProof(l.LaunchToken(), nonce, pkg)})
 	if r := send(2, appchannel.MethodBuildOffer, nil); r.Error == nil || r.Error.Code != appchannel.ErrCodeMethodNotFound {
 		t.Fatalf("launch session got an offer: %+v", r)
 	}

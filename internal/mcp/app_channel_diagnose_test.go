@@ -71,6 +71,9 @@ func TestAppChannelDiagnose_NoSessionAndFailedHello(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	if strings.Contains(entry["next_check"].(string), "launch_proof") {
+		t.Fatal("loopback diagnosis asked for LAN proof")
+	}
 	if c["accepted_tcp"] != float64(1) || c["last_remote"] == nil || c["last_attempt"] == nil || !strings.Contains(entry["next_check"].(string), "hello handshake") {
 		t.Fatalf("wrong diagnosis after dial: %#v", entry)
 	}
@@ -93,5 +96,21 @@ func TestAppChannelDiagnose_ExplicitOverrideAndNoListener(t *testing.T) {
 	c := diagnoseListener(t, h, map[string]any{"device_id": key.DeviceID, "bundle_id": key.BundleID})["connectivity"].(map[string]any)
 	if c["injected_address"] != "192.0.2.99:9999" {
 		t.Fatalf("override not reported: %#v", c)
+	}
+}
+
+func TestLaunchOverrideToken(t *testing.T) {
+	h := startAppChannelHandler(t)
+	key := appchannel.AppKey{DeviceID: "phone", BundleID: "game"}
+	l, err := h.appChannel.GetOrCreateListenerAt(key, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := h.ensureAppChannelEnv(context.Background(), map[string]string{"SPYDER_APP_CHANNEL": fmt.Sprintf("127.0.0.1:%d", l.Port)}, "ios", key.DeviceID, key.BundleID)
+	if err != nil || env[appchannel.LaunchTokenEnv] != l.LaunchToken() {
+		t.Fatal("missing override token", err)
+	}
+	if _, err := h.ensureAppChannelEnv(context.Background(), env, "ios", "another-phone", key.BundleID); err == nil {
+		t.Fatal("forwarded a different listener's token")
 	}
 }

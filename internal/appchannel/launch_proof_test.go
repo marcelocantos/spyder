@@ -23,7 +23,7 @@ func nonLoopbackIPv4(t *testing.T) string {
 	return ""
 }
 
-// helloOn dials addr, sends a hello carrying token, and reports whether
+// helloOn dials addr, sends a hello signed with token, and reports whether
 // spyder acknowledged it.
 func helloOn(t *testing.T, addr, token string) (acked bool, conn net.Conn) {
 	t.Helper()
@@ -31,7 +31,7 @@ func helloOn(t *testing.T, addr, token string) (acked bool, conn net.Conn) {
 	if err != nil {
 		t.Fatalf("dial %s: %v", addr, err)
 	}
-	params, _ := PackParams(&Hello{AppName: "t", AppVersion: "1", LaunchToken: token})
+	params, _ := PackParams(&Hello{AppName: "t", AppVersion: "1", Nonce: testNonce, LaunchProof: LaunchProof(token, testNonce, "")})
 	if err := WriteFrame(conn, &Envelope{ID: 1, Method: MethodHello, Params: params}); err != nil {
 		t.Fatal(err)
 	}
@@ -116,8 +116,8 @@ func TestLaunchTokenProvesTheApp(t *testing.T) {
 		for time.Now().Before(deadline) {
 			for _, s := range l.Sessions() {
 				if s.conn.RemoteAddr().String() == conn.LocalAddr().String() {
-					if s.HelloInfo().LaunchToken != "" {
-						t.Fatal("session metadata retained the launch token")
+					if s.HelloInfo().LaunchProof != "" {
+						t.Fatal("session metadata retained the launch proof")
 					}
 					return s.Proof
 				}
@@ -142,9 +142,11 @@ func TestLaunchTokenProvesTheApp(t *testing.T) {
 		t.Fatalf("proof = %q, want %q", got, ProofLaunchToken)
 	}
 	_ = good.Close()
+	if acked, _ := helloOn(t, addr, l.LaunchToken()); acked {
+		t.Fatal("accepted reused hello nonce")
+	}
 
 	// A subsequent connection must authenticate even after a good hello.
-	t.Setenv("SPYDER_APP_CHANNEL_REQUIRE_TOKEN", "0")
 	if acked, _ := helloOn(t, addr, ""); acked {
 		t.Fatal("LAN listener accepted a hello without a token")
 	}
@@ -210,5 +212,38 @@ func TestLaunchListenerCapsPendingConnections(t *testing.T) {
 		t.Fatal("the app could not join after a slot was freed")
 	} else {
 		_ = c.Close()
+	}
+}
+
+func TestHandshakeRequiresGate(t *testing.T) {
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	_ = server.SetWriteDeadline(time.Now().Add(time.Second))
+	s := &Session{conn: server}
+	params, _ := PackParams(&Hello{AppName: "game"})
+	go func() { _ = WriteFrame(client, &Envelope{ID: 1, Method: MethodHello, Params: params}) }()
+	if err := s.handshakeChecked(nil); err == nil || err.Error() != "appchannel: missing hello gate" {
+		t.Fatalf("nil gate: %v", err)
+	}
+}
+
+func TestLaunchMACVector(t *testing.T) {
+	// OpenSSL reference shared with ge's peer proof test.
+	const token = "0123456789abcdef0123456789abcdef"
+	const want = "18a2a0295573543209c8c14dab20e104494f8cf9fc43367904d40ee0325fd2e3"
+	if LaunchProof(token, testNonce, "com.example.g") != want {
+		t.Fatal("wrong launch MAC encoding")
+	}
+	l := &Listener{token: token, lan: true}
+	check := l.checkLaunchToken(&Session{})
+	if check(&Hello{Nonce: testNonce, BundleID: "other", LaunchProof: want}) == nil {
+		t.Fatal("proof accepted for another bundle")
+	}
+	if check(&Hello{Nonce: "short", LaunchProof: LaunchProof(token, "short", "")}) == nil {
+		t.Fatal("invalid nonce accepted")
+	}
+	if err := check(&Hello{Nonce: testNonce, BundleID: "com.example.g", LaunchProof: want}); err != nil {
+		t.Fatal(err)
 	}
 }

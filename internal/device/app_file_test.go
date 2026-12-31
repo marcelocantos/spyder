@@ -3,7 +3,10 @@
 
 package device
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestCleanContainerRel(t *testing.T) {
 	for _, bad := range []string{"", "/etc/passwd", "..", "../x", "files/../../x"} {
@@ -18,10 +21,11 @@ func TestCleanContainerRel(t *testing.T) {
 
 func TestSpyderEnvFile(t *testing.T) {
 	got := spyderEnvFile(map[string]string{
-		"STREAM_ADDR":        "1.2.3.4:3030",
-		"SPYDER_TOUCH_PROBE": "1",
-		"SPYDER_PARITY_SEQ":  "120",
-		"SPYDER_BAD":         "a\nb",
+		"STREAM_ADDR":              "1.2.3.4:3030",
+		"SPYDER_TOUCH_PROBE":       "1",
+		"SPYDER_PARITY_SEQ":        "120",
+		"SPYDER_BAD":               "a\nb",
+		"SPYDER_APP_CHANNEL_TOKEN": "fake-secret",
 	})
 	want := "SPYDER_PARITY_SEQ=120\nSPYDER_TOUCH_PROBE=1\n"
 	if got != want {
@@ -29,5 +33,14 @@ func TestSpyderEnvFile(t *testing.T) {
 	}
 	if spyderEnvFile(map[string]string{"STREAM_ADDR": "x"}) != "" {
 		t.Fatal("no SPYDER_ keys should give no file")
+	}
+}
+
+func TestLaunchDiagnostics(t *testing.T) {
+	for _, args := range [][]string{{"--environment-variables", `{"SPYDER_APP_CHANNEL_TOKEN":"fixture"}`}, launchExtras(map[string]string{"SPYDER_APP_CHANNEL_TOKEN": "fixture"})} {
+		safe, detail := launchDiagnostics(args, "echo fixture")
+		if strings.Contains(strings.Join(safe, " ")+detail, "fixture") {
+			t.Error("launch credential in diagnostic")
+		}
 	}
 }

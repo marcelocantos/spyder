@@ -94,7 +94,10 @@ func (h *Handler) handleAppChannelDiagnose(args map[string]any) (*mcpgo.CallTool
 			case c.Accepted == 0:
 				next = "Check device reachability to SPYDER_APP_CHANNEL and the host firewall/route; no established TCP reached Accept. This does not prove the app never dialled: dropped SYNs are invisible to this process."
 			case c.HandshakeFailures > 0:
-				next = "Check the app-channel hello handshake and app logs. LAN launches must return SPYDER_APP_CHANNEL_TOKEN as launch_token."
+				next = "Check the app-channel hello handshake and app logs."
+				if l.RequiresLaunchProof() {
+					next += " Sign a fresh nonce and bundle_id with SPYDER_APP_CHANNEL_TOKEN as launch_proof."
+				}
 			default:
 				next = "Check the app-channel hello handshake and app logs; TCP reached the listener but no session is connected now."
 			}

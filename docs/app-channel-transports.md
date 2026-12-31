@@ -132,24 +132,24 @@ dial, never to every interface, so it is reachable only on that network.
 forwarded one, is the exception: that listener binds every interface and
 the daemon says so in its log.)
 
-Each listener also has a random **launch token**. spyder passes it to the
-app it launches as `SPYDER_APP_CHANNEL_TOKEN`, beside
-`SPYDER_APP_CHANNEL`, and the app returns it as `launch_token` in its
-hello. Every connection to a network listener must send this listener’s
-token, including reconnects and connections from the Mac itself. Only
-loopback listeners accept a missing token. A wrong token is always
-refused. The session lists `launch_token` or `loopback` as its proof.
-The token travels over plain TCP. Keep the channel on trusted networks.
+Each listener has a random launch key. Spyder delivers the literal 32-character
+hex string in SPYDER_APP_CHANNEL_TOKEN alongside SPYDER_APP_CHANNEL (process
+environment on iOS, trusted launch Intent extras on Android). Keep both in
+debug builds only. Never log, persist or transmit the key.
 
-Before upgrading the daemon, update development clients to include the
-string `params.launch_token` in the MessagePack hello to the injected
-address only. Read the token from the process environment on iOS and
-from the matching launch Intent string extra on Android. Forward both
-keys through debug-only environment filters. Never log the token or send
-it on a separate dial-in connection. Verify each rebuilt app against the
-previous daemon with `app_channel_list` showing `proof` equal to
-`launch_token`, including after reconnect. Relaunch through Spyder after
-a daemon restart to obtain the new listener address and token.
+For each connection to the injected address, generate 32 fresh random bytes
+and send their 64 lowercase hex characters as params.nonce. Send
+params.launch_proof as lowercase hex HMAC-SHA256 keyed by the literal token
+text over the concatenated UTF-8 text of nonce and bundle_id (empty if absent).
+Do not hex-decode either input. Never include launch proof on a dial-in leg.
+A listener rejects a repeated authenticated nonce, even after disconnect.
+Only loopback listeners allow missing proof. Invalid proofs always fail.
+This authenticates the hello only. TCP still provides no confidentiality or
+protection against a live relay. Use trusted networks.
+
+Update development clients before enforcing proof on LAN. Verify a launch
+and a reconnect against the updated daemon with app_channel_list reporting
+proof equal to launch_token. Relaunch after daemon restart for a new key.
 
 A listener holds at most 8 connections that have not finished their
 hello; further ones are closed at once.

@@ -1011,6 +1011,17 @@ func (a *IOSAdapter) State(id string) (State, error) {
 	return state, nil
 }
 
+// Launch tools can echo the whole environment on failure. Treat all
+// environment values as private, including keys we have never seen.
+func launchDiagnostics(args []string, output string) ([]string, string) {
+	for _, arg := range args {
+		if arg == "--environment-variables" || arg == "--es" || strings.Contains(arg, "SPYDER_APP_CHANNEL_TOKEN") {
+			return []string{"[launch arguments redacted]"}, "[launch output redacted]"
+		}
+	}
+	return args, output
+}
+
 // runCaptureCtx runs a command with ctx and returns stdout, stderr, and
 // the run error. Unlike exec.Cmd.Output/CombinedOutput, this keeps stdout
 // and stderr separate so callers can parse JSON from stdout while still
@@ -1028,20 +1039,21 @@ func runCaptureCtx(ctx context.Context, name string, args ...string) (stdout, st
 	err = cmd.Run()
 
 	elapsedMs := time.Since(started).Milliseconds()
+	safeArgs, safeErr := launchDiagnostics(args, errBuf.String())
 	if err != nil {
 		slog.Error("exec failed",
-			"cmd", name, "args", args,
+			"cmd", name, "args", safeArgs,
 			"duration_ms", elapsedMs,
 			"error", err.Error(),
-			"stderr_tail", truncate(errBuf.String(), 200))
+			"stderr_tail", truncate(safeErr, 200))
 	} else {
 		slog.Debug("exec ok",
-			"cmd", name, "args", args,
+			"cmd", name, "args", safeArgs,
 			"duration_ms", elapsedMs,
 			"stdout_bytes", outBuf.Len(),
 			"stderr_bytes", errBuf.Len())
 	}
-	return outBuf.Bytes(), errBuf.Bytes(), err
+	return outBuf.Bytes(), []byte(safeErr), err
 }
 
 // runDevicectl invokes a devicectl subcommand with the standard
@@ -1449,14 +1461,14 @@ func (c *command) writeConfig(p *permit, f *afc.File, data []byte) error {
 	return err
 }
 
-// spyderEnvFile renders env's SPYDER_* entries (launch_player touch_probe /
+// spyderEnvFile renders only public player settings (launch_player touch_probe /
 // parity_seq) as the KEY=VALUE lines the player reads from
 // Documents/spyder_env on start and then removes; "" when there are none.
 // An entry that would break the line format is left out.
 func spyderEnvFile(env map[string]string) string {
 	var lines []string
 	for k, v := range env {
-		if strings.HasPrefix(k, "SPYDER_") && !strings.Contains(k, "=") &&
+		if (k == "SPYDER_TOUCH_PROBE" || k == "SPYDER_PARITY_SEQ") &&
 			!strings.ContainsAny(k+v, "\r\n") {
 			lines = append(lines, k+"="+v)
 		}

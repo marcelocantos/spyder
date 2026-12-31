@@ -74,7 +74,7 @@ func TestCommentaryRefusedFromLANListener(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := newFakeAppHello(t, fmt.Sprintf("127.0.0.1:%d", l.Port), Hello{AppName: "game", LaunchToken: l.LaunchToken()})
+	app := newFakeAppHello(t, fmt.Sprintf("127.0.0.1:%d", l.Port), Hello{AppName: "game", Nonce: testNonce, LaunchProof: LaunchProof(l.LaunchToken(), testNonce, "")})
 	defer app.close()
 	waitForSession(t, l)
 	_ = app.push(PushMicState, map[string]any{"state": "listening"})
@@ -121,7 +121,7 @@ func TestCommentaryReadySessionClosedOnDrop(t *testing.T) {
 // counts the calls that reach it.
 func commentaryApp(t *testing.T, addr, token string) (*fakeApp, *atomic.Int32) {
 	t.Helper()
-	app := newFakeAppHello(t, addr, Hello{LaunchToken: token, AppName: "game", AppVersion: "1", BundleID: "com.example.game",
+	app := newFakeAppHello(t, addr, Hello{Nonce: testNonce, LaunchProof: LaunchProof(token, testNonce, "com.example.game"), AppName: "game", AppVersion: "1", BundleID: "com.example.game",
 		Methods: MethodDescriptors("commentary_heard", "commentary_set", "commentary_feed", "commentary_status", "echo")})
 	var reached atomic.Int32
 	for _, m := range []string{"commentary_heard", "commentary_set", "commentary_feed", "commentary_status"} {

@@ -48,11 +48,12 @@ func dialSmokeFromEnv(env map[string]string, methods []string) {
 		if err != nil {
 			return
 		}
+		nonce := fmt.Sprintf("%064x", time.Now().UnixNano())
 		raw, _ := appchannel.PackParams(appchannel.Hello{
-			LaunchToken: token,
-			AppName:     "smoke",
-			AppVersion:  "1.0",
-			Methods:     appchannel.MethodDescriptors(methods...),
+			Nonce: nonce, LaunchProof: appchannel.LaunchProof(token, nonce, ""),
+			AppName:    "smoke",
+			AppVersion: "1.0",
+			Methods:    appchannel.MethodDescriptors(methods...),
 		})
 		if err := appchannel.WriteFrame(conn, &appchannel.Envelope{ID: 1, Method: appchannel.MethodHello, Params: raw}); err != nil {
 			_ = conn.Close()
@@ -254,7 +255,8 @@ func TestHandleDeployApp_StaleChannelDoesNotProveLaunch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := dialSmokeHello(t, l.Port, appchannel.Hello{AppName: "smoke", AppVersion: "1.0", LaunchToken: l.LaunchToken(), Methods: appchannel.MethodDescriptors(appchannel.MethodPing)})
+	nonce := fmt.Sprintf("%064x", time.Now().UnixNano())
+	client := dialSmokeHello(t, l.Port, appchannel.Hello{AppName: "smoke", AppVersion: "1.0", Nonce: nonce, LaunchProof: appchannel.LaunchProof(l.LaunchToken(), nonce, ""), Methods: appchannel.MethodDescriptors(appchannel.MethodPing)})
 	defer client.close()
 	_ = waitForAppSession(t, h)
 

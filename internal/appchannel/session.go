@@ -5,8 +5,9 @@ package appchannel
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
-	"crypto/subtle"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -658,7 +659,7 @@ func (s *Session) handshakeChecked(check func(*Hello) error) error {
 		})
 		return fmt.Errorf("appchannel: hello refused: %w", err)
 	}
-	hello.LaunchToken = "" // Keep the credential out of session metadata.
+	hello.LaunchProof = "" // Keep the proof out of session metadata.
 
 	// Accept every method the app advertised (engine + app-registered).
 	// Agents discover the surface via app_methods and invoke via app_call
@@ -853,9 +854,7 @@ type StartParams struct {
 }
 
 // LaunchTokenEnv carries a listener's launch token to the app spyder
-// launches, beside SPYDER_APP_CHANNEL. The app returns it in its hello
-// (Hello.LaunchToken) to prove it is the app spyder launched and not
-// another host that found the port.
+// launches, beside SPYDER_APP_CHANNEL. The key stays off the wire.
 const LaunchTokenEnv = "SPYDER_APP_CHANNEL_TOKEN"
 
 // maxLaunchPending caps one listener's connections between accept and the
@@ -899,6 +898,7 @@ type Listener struct {
 	// creation.
 	bind         string
 	token        string
+	usedNonces   map[string]struct{} // protected by mu, only authenticated nonces
 	pendingHello chan struct{}
 	// dialIn marks a socketless listener that keys sessions an app opened on
 	// its own through the dial-in port (dialin.go). Its key's device id is
@@ -1023,7 +1023,9 @@ func LocalAddress(host string) bool {
 // listener (and for a test listener bound to every interface).
 func (l *Listener) BindHost() string { return l.bind }
 
-// LaunchToken is the value the launched app returns in its hello.
+func (l *Listener) RequiresLaunchProof() bool { return l.lan }
+
+// LaunchToken is the HMAC key delivered to the launched app.
 func (l *Listener) LaunchToken() string { return l.token }
 
 // LookupKeyed returns the keyed listener for `key` if one exists.
@@ -1327,25 +1329,44 @@ const (
 	// ProofLoopback: the listener is on loopback, reachable by a process on
 	// this Mac, a simulator, or a USB device through adb reverse.
 	ProofLoopback = "loopback"
-	// ProofLaunchToken: the hello carried this listener's launch token,
-	// which only the app spyder launched was given.
+	// ProofLaunchToken: the app proved possession of the launch key.
 	ProofLaunchToken = "launch_token"
 )
 
-// Only a loopback listener may rely on transport alone, even when a
-// connection to a wildcard listener arrives from a local address.
+// LaunchProof uses the literal UTF-8 strings on both sides. A fixed-width
+// nonce makes the boundary unambiguous even when the bundle ID is empty.
+func LaunchProof(token, nonce, bundle string) string {
+	if token == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, []byte(token))
+	mac.Write([]byte(nonce))
+	mac.Write([]byte(bundle))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// The listener's bind policy decides whether proof is mandatory, regardless of peer address.
 func (l *Listener) checkLaunchToken(s *Session) func(*Hello) error {
 	return func(h *Hello) error {
 		switch {
-		case h.LaunchToken != "":
-			if subtle.ConstantTimeCompare([]byte(h.LaunchToken), []byte(l.token)) != 1 {
-				return errors.New("launch_token does not match this launch")
+		case h.LaunchProof != "":
+			if !noncePattern.MatchString(h.Nonce) || !hmac.Equal([]byte(h.LaunchProof), []byte(LaunchProof(l.token, h.Nonce, h.BundleID))) {
+				return errors.New("invalid launch proof")
 			}
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			if l.usedNonces == nil {
+				l.usedNonces = make(map[string]struct{})
+			}
+			if _, seen := l.usedNonces[h.Nonce]; seen {
+				return errors.New("reused launch nonce")
+			}
+			l.usedNonces[h.Nonce] = struct{}{}
 			s.Proof = ProofLaunchToken
 		case !l.lan:
 			s.Proof = ProofLoopback
 		default:
-			return fmt.Errorf("this listener needs the launch token (%s) in the hello's launch_token", LaunchTokenEnv)
+			return fmt.Errorf("this listener needs launch_proof computed from %s", LaunchTokenEnv)
 		}
 		return nil
 	}

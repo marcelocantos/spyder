@@ -417,7 +417,8 @@ func (a *AndroidAdapter) StageLaunch(ctx context.Context, id, bundleID string, e
 			return fmt.Errorf("app not installed or has no launcher activity: %s", bundleID)
 		}
 		if err != nil {
-			return fmt.Errorf("adb start: %w\n%s", err, truncate(string(stderr), 200))
+			_, detail := launchDiagnostics(args, string(stderr))
+			return fmt.Errorf("adb start: %w\n%s", err, truncate(detail, 200))
 		}
 		return nil
 	}}, nil

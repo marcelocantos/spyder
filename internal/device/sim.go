@@ -86,7 +86,8 @@ func (c *command) simctl(p *permit, cmd *exec.Cmd) ([]byte, error) {
 	}
 	out, err := cmd.Output()
 	if err != nil {
-		return out, fmt.Errorf("simctl %s: %w: %s", c.operation, err, truncate(stderr.String(), 240))
+		_, detail := launchDiagnostics(cmd.Env, stderr.String())
+		return out, fmt.Errorf("simctl %s: %w: %s", c.operation, err, truncate(detail, 240))
 	}
 	return out, nil
 }

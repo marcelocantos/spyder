@@ -909,6 +909,23 @@ func (h *Handler) prepareAppChannel(ctx context.Context, env map[string]string, 
 				return nil, fmt.Errorf("appchannel: %w", err)
 			}
 		}
+		// Never forward a listener secret to an unrelated override.
+		delete(env, appchannel.LaunchTokenEnv)
+		host, portText, splitErr := net.SplitHostPort(addr)
+		port, portErr := strconv.Atoi(portText)
+		if splitErr == nil && portErr == nil {
+			for _, candidate := range h.appChannel.KeyedListeners() {
+				if !candidate.RequiresLaunchProof() || port != candidate.Port {
+					continue
+				}
+				bound := l.BindHost()
+				matches := host != "" && (host == bound || (bound == "" && (host == strings.TrimSpace(os.Getenv("SPYDER_APP_CHANNEL_HOST")) || appchannel.LocalAddress(host))))
+				if candidate != l || !matches {
+					return nil, fmt.Errorf("appchannel: override %q cannot be matched to this launch's LAN listener", addr)
+				}
+				env[appchannel.LaunchTokenEnv] = l.LaunchToken()
+			}
+		}
 		l.RecordInjectedAddress(addr)
 		return env, nil
 	}
@@ -1006,7 +1023,7 @@ func (h *Handler) prepareAppChannel(ctx context.Context, env map[string]string, 
 		env = map[string]string{}
 	}
 	env["SPYDER_APP_CHANNEL"] = fmt.Sprintf("%s:%d", host, l.Port)
-	// The app returns this in its hello to prove it is the one launched.
+	// The app signs each hello with this key.
 	env[appchannel.LaunchTokenEnv] = l.LaunchToken()
 	l.RecordInjectedAddress(env["SPYDER_APP_CHANNEL"])
 	return env, nil
