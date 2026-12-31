@@ -4,6 +4,10 @@
 package device
 
 import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -37,10 +41,38 @@ func TestSpyderEnvFile(t *testing.T) {
 }
 
 func TestLaunchDiagnostics(t *testing.T) {
-	for _, args := range [][]string{{"--environment-variables", `{"SPYDER_APP_CHANNEL_TOKEN":"fixture"}`}, launchExtras(map[string]string{"SPYDER_APP_CHANNEL_TOKEN": "fixture"})} {
-		safe, detail := launchDiagnostics(args, "echo fixture")
-		if strings.Contains(strings.Join(safe, " ")+detail, "fixture") {
-			t.Error("launch credential in diagnostic")
+	const key = "0123456789abcdef0123456789abcdef"
+	env := map[string]string{"SPYDER_APP_CHANNEL_TOKEN": key, "OTHER": "keep"}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "xcrun"), []byte(`#!/bin/sh
+echo "denied $* $SIMCTL_CHILD_SPYDER_APP_CHANNEL_TOKEN" >&2
+exit 1
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	defer SetAndroidAdbForTest(func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		if strings.Contains(strings.Join(args, " "), "resolve-activity") {
+			return []byte("com.example.app/.MainActivity"), nil, nil
+		}
+		return nil, []byte("denied " + strings.Join(args, " ")), errors.New("failed")
+	})()
+	for name, launch := range map[string]func() error{
+		"core": func() error { return coreChange("S", "launch", "com.example.app", env).commit(manualRequest()) },
+		"sim":  func() error { return new(SimulatorAdapter).LaunchApp("S", "com.example.app", env) },
+		"adb":  func() error { return NewAndroidAdapter().LaunchApp("S", "com.example.app", env) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := launch()
+			if err == nil || !strings.Contains(err.Error(), "denied") || !strings.Contains(err.Error(), "[redacted]") || strings.Contains(err.Error(), key) {
+				t.Fatalf("launch error: %v", err)
+			}
+		})
+	}
+	for _, args := range [][]string{launchExtras(env), {"--environment-variables", `{"OTHER":"keep","SPYDER_APP_CHANNEL_TOKEN":"` + key + `"}`}, {"SIMCTL_CHILD_SPYDER_APP_CHANNEL_TOKEN=" + key, "OTHER=keep"}} {
+		safe, detail := launchDiagnostics(args, "denied "+key)
+		if strings.Contains(strings.Join(safe, " "), key) || !strings.Contains(strings.Join(safe, " "), "keep") || detail != "denied [redacted]" {
+			t.Errorf("%v %s", safe, detail)
 		}
 	}
 }

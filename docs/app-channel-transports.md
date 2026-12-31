@@ -137,12 +137,19 @@ hex string in SPYDER_APP_CHANNEL_TOKEN alongside SPYDER_APP_CHANNEL (process
 environment on iOS, trusted launch Intent extras on Android). Keep both in
 debug builds only. Never log, persist or transmit the key.
 
+During launch, the key is visible in the Mac process list in
+`xcrun devicectl … --environment-variables` and `adb shell am start --es`,
+and on the Android device in the `am` command line. We accept this brief
+exposure because local process observers on both machines are inside the
+same-machine trust boundary. The LAN is outside that boundary.
+
 For each connection to the injected address, generate 32 fresh random bytes
 and send their 64 lowercase hex characters as params.nonce. Send
 params.launch_proof as lowercase hex HMAC-SHA256 keyed by the literal token
 text over the concatenated UTF-8 text of nonce and bundle_id (empty if absent).
 Do not hex-decode either input. Never include launch proof on a dial-in leg.
-A listener rejects a repeated authenticated nonce, even after disconnect.
+A listener rejects replays of its last 256 authenticated nonces across
+disconnects. Each new authenticated nonce beyond that window evicts the oldest.
 Only loopback listeners allow missing proof. Invalid proofs always fail.
 This authenticates the hello only. TCP still provides no confidentiality or
 protection against a live relay. Use trusted networks.

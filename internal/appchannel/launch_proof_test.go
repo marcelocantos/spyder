@@ -247,3 +247,29 @@ func TestLaunchMACVector(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLaunchReplayWindow(t *testing.T) {
+	l := &Listener{lan: true, token: "0123456789abcdef0123456789abcdef"}
+	check := l.checkLaunchToken(&Session{})
+	submit := func(i int) error {
+		n := fmt.Sprintf("%064x", i)
+		return check(&Hello{Nonce: n, LaunchProof: LaunchProof(l.token, n, "")})
+	}
+	const window = 256
+	for i := 0; i <= window; i++ {
+		if err := submit(i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(l.usedNonces) != window {
+		t.Errorf("retained %d nonces", len(l.usedNonces))
+	}
+	for i := 1; i <= window; i++ {
+		if submit(i) == nil {
+			t.Fatalf("accepted replay %d", i)
+		}
+	}
+	if err := submit(0); err != nil {
+		t.Fatalf("oldest not evicted: %v", err)
+	}
+}

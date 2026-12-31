@@ -418,7 +418,7 @@ func (a *AndroidAdapter) StageLaunch(ctx context.Context, id, bundleID string, e
 		}
 		if err != nil {
 			_, detail := launchDiagnostics(args, string(stderr))
-			return fmt.Errorf("adb start: %w\n%s", err, truncate(detail, 200))
+			return fmt.Errorf("adb start: %w\n%s", scrubLaunchError(err, env[launchTokenName]), truncate(detail, 200))
 		}
 		return nil
 	}}, nil

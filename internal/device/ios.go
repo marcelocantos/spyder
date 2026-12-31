@@ -1011,17 +1011,6 @@ func (a *IOSAdapter) State(id string) (State, error) {
 	return state, nil
 }
 
-// Launch tools can echo the whole environment on failure. Treat all
-// environment values as private, including keys we have never seen.
-func launchDiagnostics(args []string, output string) ([]string, string) {
-	for _, arg := range args {
-		if arg == "--environment-variables" || arg == "--es" || strings.Contains(arg, "SPYDER_APP_CHANNEL_TOKEN") {
-			return []string{"[launch arguments redacted]"}, "[launch output redacted]"
-		}
-	}
-	return args, output
-}
-
 // runCaptureCtx runs a command with ctx and returns stdout, stderr, and
 // the run error. Unlike exec.Cmd.Output/CombinedOutput, this keeps stdout
 // and stderr separate so callers can parse JSON from stdout while still
@@ -1324,6 +1313,8 @@ func (c *command) launchDTX(p *permit, pc *instruments.ProcessControl, bundle st
 		return err
 	}
 	pid, err := pc.LaunchAppWithArgs(bundle, args, env, nil)
+	key, _ := env[launchTokenName].(string)
+	err = scrubLaunchError(err, key)
 	if err == nil {
 		ReportLaunchedPID(c.ctx, int(pid))
 	}
@@ -1575,7 +1566,9 @@ func (c *command) launch(p *permit, conn appserviceLaunchConn, bundle string, ar
 	if err := c.consume(p); err != nil {
 		return 0, err
 	}
-	return conn.LaunchApp(bundle, args, env, nil, appserviceTerminateExisting)
+	pid, err := conn.LaunchApp(bundle, args, env, nil, appserviceTerminateExisting)
+	key, _ := env[launchTokenName].(string)
+	return pid, scrubLaunchError(err, key)
 }
 
 // wrapMissingDDI adds a helpful hint to errors that look like the

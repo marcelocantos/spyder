@@ -133,7 +133,8 @@ type sessionInfo struct {
 	Transport string `json:"transport"`
 	Peer      string `json:"peer,omitempty"`
 	// Proof says how a launch session's sender is known to be the launched
-	// app: "loopback" or "launch_token".
+	// app. The "launch_token" label means a verified nonce-bound launch_proof.
+	// A local connection without a proof reports "loopback".
 	Proof string `json:"proof,omitempty"`
 	// VersionCode is the running build's Android versionCode when the app
 	// reports it (dev builds that update themselves, 🎯T345).

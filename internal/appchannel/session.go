@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -898,7 +899,7 @@ type Listener struct {
 	// creation.
 	bind         string
 	token        string
-	usedNonces   map[string]struct{} // protected by mu, only authenticated nonces
+	usedNonces   []string // authenticated nonces under mu, oldest first
 	pendingHello chan struct{}
 	// dialIn marks a socketless listener that keys sessions an app opened on
 	// its own through the dial-in port (dialin.go). Its key's device id is
@@ -1355,13 +1356,14 @@ func (l *Listener) checkLaunchToken(s *Session) func(*Hello) error {
 			}
 			l.mu.Lock()
 			defer l.mu.Unlock()
-			if l.usedNonces == nil {
-				l.usedNonces = make(map[string]struct{})
-			}
-			if _, seen := l.usedNonces[h.Nonce]; seen {
+			const replayWindow = 256
+			if slices.Contains(l.usedNonces, h.Nonce) {
 				return errors.New("reused launch nonce")
 			}
-			l.usedNonces[h.Nonce] = struct{}{}
+			if len(l.usedNonces) == replayWindow {
+				l.usedNonces = slices.Delete(l.usedNonces, 0, 1)
+			}
+			l.usedNonces = append(l.usedNonces, h.Nonce)
 			s.Proof = ProofLaunchToken
 		case !l.lan:
 			s.Proof = ProofLoopback
