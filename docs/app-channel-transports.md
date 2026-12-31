@@ -135,13 +135,21 @@ the daemon says so in its log.)
 Each listener also has a random **launch token**. spyder passes it to the
 app it launches as `SPYDER_APP_CHANNEL_TOKEN`, beside
 `SPYDER_APP_CHANNEL`, and the app returns it as `launch_token` in its
-hello. A hello with a wrong token is refused. A hello with no token on a
-network listener is accepted, because apps built before the token do not
-send it, and the session is listed with `"proof": "none"` and logged as a
-warning; `"proof": "launch_token"` and `"proof": "loopback"` are the
-proven ones. Once the app's engine sends the token, set
-`SPYDER_APP_CHANNEL_REQUIRE_TOKEN=1` in the daemon's environment and a
-network listener refuses any hello without it.
+hello. Every connection to a network listener must send this listener’s
+token, including reconnects and connections from the Mac itself. Only
+loopback listeners accept a missing token. A wrong token is always
+refused. The session lists `launch_token` or `loopback` as its proof.
+The token travels over plain TCP. Keep the channel on trusted networks.
+
+Before upgrading the daemon, update development clients to include the
+string `params.launch_token` in the MessagePack hello to the injected
+address only. Read the token from the process environment on iOS and
+from the matching launch Intent string extra on Android. Forward both
+keys through debug-only environment filters. Never log the token or send
+it on a separate dial-in connection. Verify each rebuilt app against the
+previous daemon with `app_channel_list` showing `proof` equal to
+`launch_token`, including after reconnect. Relaunch through Spyder after
+a daemon restart to obtain the new listener address and token.
 
 A listener holds at most 8 connections that have not finished their
 hello; further ones are closed at once.

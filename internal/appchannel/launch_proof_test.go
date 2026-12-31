@@ -40,9 +40,16 @@ func helloOn(t *testing.T, addr, token string) (acked bool, conn net.Conn) {
 	_ = conn.SetReadDeadline(time.Time{})
 	if err != nil {
 		_ = conn.Close()
+		t.Fatalf("read hello response: %v", err)
+	}
+	if env.Error != nil {
+		_ = conn.Close()
+		if env.Error.Code != ErrCodeInvalidParams {
+			t.Fatalf("unexpected hello error: %v", env.Error)
+		}
 		return false, nil
 	}
-	return env.Error == nil, conn
+	return true, conn
 }
 
 // A listener for a physical device is bound to the one address chosen for
@@ -68,7 +75,11 @@ func TestLaunchListenerBindsOnlyTheChosenAddress(t *testing.T) {
 		_ = c.Close()
 		t.Fatal("the listener also answers on loopback: it is bound to more than the chosen address")
 	}
-	if acked, c := helloOn(t, fmt.Sprintf("%s:%d", host, l.Port), l.LaunchToken()); !acked {
+	addr := fmt.Sprintf("%s:%d", host, l.Port)
+	if acked, _ := helloOn(t, addr, ""); acked {
+		t.Error("keyed LAN listener accepted a hello without a token")
+	}
+	if acked, c := helloOn(t, addr, l.LaunchToken()); !acked {
 		t.Fatal("the launched app's hello was refused on the chosen address")
 	} else {
 		defer c.Close()
@@ -90,9 +101,6 @@ func TestLaunchListenerBindsOnlyTheChosenAddress(t *testing.T) {
 	}
 }
 
-// On a network listener, a hello with the launch token proves the app; a
-// wrong token is always refused; a hello with none is accepted as
-// unproven until the owner requires the token.
 func TestLaunchTokenProvesTheApp(t *testing.T) {
 	m := NewManager()
 	t.Cleanup(m.Close)
@@ -108,6 +116,9 @@ func TestLaunchTokenProvesTheApp(t *testing.T) {
 		for time.Now().Before(deadline) {
 			for _, s := range l.Sessions() {
 				if s.conn.RemoteAddr().String() == conn.LocalAddr().String() {
+					if s.HelloInfo().LaunchToken != "" {
+						t.Fatal("session metadata retained the launch token")
+					}
 					return s.Proof
 				}
 			}
@@ -118,7 +129,7 @@ func TestLaunchTokenProvesTheApp(t *testing.T) {
 	}
 
 	if len(l.LaunchToken()) != 32 {
-		t.Fatalf("launch token %q is not 16 random bytes as hex", l.LaunchToken())
+		t.Fatal("launch token is not 16 random bytes as hex")
 	}
 	if acked, _ := helloOn(t, addr, "0123456789abcdef0123456789abcdef"); acked {
 		t.Fatal("a hello with a wrong launch token was accepted")
@@ -132,26 +143,12 @@ func TestLaunchTokenProvesTheApp(t *testing.T) {
 	}
 	_ = good.Close()
 
-	acked, legacy := helloOn(t, addr, "")
-	if !acked {
-		t.Fatal("an app from before the launch token was refused by default")
-	}
-	if got := proofOf(legacy); got != ProofNone {
-		t.Fatalf("proof = %q, want %q (unproven)", got, ProofNone)
-	}
-	_ = legacy.Close()
-
-	t.Setenv(RequireLaunchTokenEnv, "1")
+	// A subsequent connection must authenticate even after a good hello.
+	t.Setenv("SPYDER_APP_CHANNEL_REQUIRE_TOKEN", "0")
 	if acked, _ := helloOn(t, addr, ""); acked {
-		t.Fatal("a hello without the token was accepted although the owner requires it")
-	}
-	if acked, c := helloOn(t, addr, l.LaunchToken()); !acked {
-		t.Fatal("the token was refused when required")
-	} else {
-		_ = c.Close()
+		t.Fatal("LAN listener accepted a hello without a token")
 	}
 
-	// A loopback listener needs no token, required or not.
 	lo, err := m.Start(StartParams{Owner: "t"})
 	if err != nil {
 		t.Fatal(err)

@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"os"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -124,7 +123,7 @@ type Session struct {
 	Peer   string
 
 	// Proof says how a launch session's sender is known to be the launched
-	// app (ProofLoopback, ProofLaunchToken) or that it is not (ProofNone).
+	// app (ProofLoopback, ProofLaunchToken).
 	// Set during the hello, before the session is listed.
 	Proof string
 
@@ -623,15 +622,7 @@ func (s *Session) handlePush(env *Envelope) {
 	}
 }
 
-// handshake reads the first frame from the app, expects it to be a
-// `hello` request, records the Hello, sends back a HelloAck. Run from
-// the read loop before handing off to normal frame routing — but
-// implemented as a one-shot ReadFrame here so the dispatcher logic
-// stays simple.
-func (s *Session) handshake() error { return s.handshakeChecked(nil) }
-
-// handshakeChecked is handshake with a gate on the hello: check runs before
-// any HelloAck is sent, so a refused app never sees the channel go live.
+// handshakeChecked requires a gate before acknowledging or recording a hello.
 func (s *Session) handshakeChecked(check func(*Hello) error) error {
 	if err := s.conn.SetReadDeadline(time.Now().Add(HelloTimeout)); err != nil {
 		return err
@@ -657,15 +648,17 @@ func (s *Session) handshakeChecked(check func(*Hello) error) error {
 		})
 		return fmt.Errorf("appchannel: bad hello: %w", err)
 	}
-	if check != nil {
-		if err := check(&hello); err != nil {
-			_ = s.writeEnvelope(&Envelope{
-				ID:    env.ID,
-				Error: &RPCError{Code: ErrCodeInvalidParams, Message: "hello refused: " + err.Error()},
-			})
-			return fmt.Errorf("appchannel: hello refused: %w", err)
-		}
+	if check == nil {
+		return errors.New("appchannel: missing hello gate")
 	}
+	if err := check(&hello); err != nil {
+		_ = s.writeEnvelope(&Envelope{
+			ID:    env.ID,
+			Error: &RPCError{Code: ErrCodeInvalidParams, Message: "hello refused: " + err.Error()},
+		})
+		return fmt.Errorf("appchannel: hello refused: %w", err)
+	}
+	hello.LaunchToken = "" // Keep the credential out of session metadata.
 
 	// Accept every method the app advertised (engine + app-registered).
 	// Agents discover the surface via app_methods and invoke via app_call
@@ -864,12 +857,6 @@ type StartParams struct {
 // (Hello.LaunchToken) to prove it is the app spyder launched and not
 // another host that found the port.
 const LaunchTokenEnv = "SPYDER_APP_CHANNEL_TOKEN"
-
-// RequireLaunchTokenEnv set to 1 makes a LAN listener refuse a hello
-// without the launch token. It is off by default because apps built
-// before the token existed do not send it; a wrong token is always
-// refused.
-const RequireLaunchTokenEnv = "SPYDER_APP_CHANNEL_REQUIRE_TOKEN"
 
 // maxLaunchPending caps one listener's connections between accept and the
 // end of the hello. A launch listener expects one app; excess connections
@@ -1316,7 +1303,7 @@ func (l *Listener) handleConn(ctx context.Context, conn net.Conn) {
 	// Microphone audio becomes words in an agent's thread, so it is taken
 	// only from a peer this Mac can vouch for: a loopback listener (a
 	// simulator, a desktop build, or a USB device through adb reverse). A
-	// LAN listener takes any caller that reaches its port.
+	// launch token alone does not authorize microphone audio.
 	if !l.lan {
 		s.commentary = l.mgr.commentary
 	}
@@ -1343,15 +1330,10 @@ const (
 	// ProofLaunchToken: the hello carried this listener's launch token,
 	// which only the app spyder launched was given.
 	ProofLaunchToken = "launch_token"
-	// ProofNone: a LAN listener took a hello without the token. Any host
-	// that can reach the address could be the one answering.
-	ProofNone = "none"
 )
 
-// checkLaunchToken is the hello gate for a launch listener. A token that
-// is present must be this listener's. A LAN listener's hello without one
-// is refused when RequireLaunchTokenEnv is set, and otherwise accepted and
-// marked unproven (apps built before the token do not send it).
+// Only a loopback listener may rely on transport alone, even when a
+// connection to a wildcard listener arrives from a local address.
 func (l *Listener) checkLaunchToken(s *Session) func(*Hello) error {
 	return func(h *Hello) error {
 		switch {
@@ -1362,13 +1344,8 @@ func (l *Listener) checkLaunchToken(s *Session) func(*Hello) error {
 			s.Proof = ProofLaunchToken
 		case !l.lan:
 			s.Proof = ProofLoopback
-		case os.Getenv(RequireLaunchTokenEnv) == "1":
-			return fmt.Errorf("this listener needs the launch token (%s) in the hello's launch_token", LaunchTokenEnv)
 		default:
-			s.Proof = ProofNone
-			slog.Warn("appchannel: an app joined a network listener without the launch token; any host that reaches the address could be answering. Update the app's engine to send launch_token, then set "+RequireLaunchTokenEnv+"=1",
-				"listener_id", l.ID, "bind", l.listener.Addr().String(), "remote", s.conn.RemoteAddr().String(),
-				"device_id", l.Key.DeviceID, "bundle_id", l.Key.BundleID)
+			return fmt.Errorf("this listener needs the launch token (%s) in the hello's launch_token", LaunchTokenEnv)
 		}
 		return nil
 	}

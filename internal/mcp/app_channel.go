@@ -94,7 +94,7 @@ func (h *Handler) handleAppChannelDiagnose(args map[string]any) (*mcpgo.CallTool
 			case c.Accepted == 0:
 				next = "Check device reachability to SPYDER_APP_CHANNEL and the host firewall/route; no established TCP reached Accept. This does not prove the app never dialled: dropped SYNs are invisible to this process."
 			case c.HandshakeFailures > 0:
-				next = "Check the app-channel hello handshake and app logs; TCP reached the listener but at least one handshake failed."
+				next = "Check the app-channel hello handshake and app logs. LAN launches must return SPYDER_APP_CHANNEL_TOKEN as launch_token."
 			default:
 				next = "Check the app-channel hello handshake and app logs; TCP reached the listener but no session is connected now."
 			}
@@ -130,9 +130,7 @@ type sessionInfo struct {
 	Transport string `json:"transport"`
 	Peer      string `json:"peer,omitempty"`
 	// Proof says how a launch session's sender is known to be the launched
-	// app: "loopback", "launch_token", or "none" (a network listener took
-	// a hello without the launch token; any host on that network could be
-	// answering).
+	// app: "loopback" or "launch_token".
 	Proof string `json:"proof,omitempty"`
 	// VersionCode is the running build's Android versionCode when the app
 	// reports it (dev builds that update themselves, 🎯T345).

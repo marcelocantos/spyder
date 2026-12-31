@@ -147,7 +147,7 @@ func TestDevBuildsNeverReachALaunchSession(t *testing.T) {
 		}
 		return env
 	}
-	send(1, appchannel.MethodHello, appchannel.Hello{AppName: "g", BundleID: pkg})
+	send(1, appchannel.MethodHello, appchannel.Hello{AppName: "g", BundleID: pkg, LaunchToken: l.LaunchToken()})
 	if r := send(2, appchannel.MethodBuildOffer, nil); r.Error == nil || r.Error.Code != appchannel.ErrCodeMethodNotFound {
 		t.Fatalf("launch session got an offer: %+v", r)
 	}

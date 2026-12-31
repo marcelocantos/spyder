@@ -33,7 +33,7 @@ import (
 // away.
 
 // Roles spyder signs. The app holds each connection to its own: a proof got
-// from a launch listener (which may be on a LAN, with no peer check) says
+// from a launch listener says
 // "launch", and is worth nothing on an app's standing dial-in.
 const (
 	RoleDialInTailnet = "dial-in:tailnet"

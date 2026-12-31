@@ -69,8 +69,7 @@ func (m *Manager) requestHook() RequestHandler {
 // servesAppRequests is the one rule for which sessions spyder services app
 // requests on (dev builds among them): only a dial-in session, whose peer the
 // dial-in port authorized from the network (tailnet identity, a lab device or
-// loopback) before the hello. A launch listener's session (which may be on a
-// LAN or 0.0.0.0 listener, with no peer authorization) gets method-not-found,
+// loopback) before the hello. A launch listener's session gets method-not-found,
 // as before 🎯T345.
 func (s *Session) servesAppRequests() bool {
 	return s.DialIn && IsDialInDevice(s.Peer) && s.onRequest != nil
