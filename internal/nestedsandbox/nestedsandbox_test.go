@@ -20,8 +20,8 @@ import (
 // Chrome gives up its own sandbox only when it is inside another one. A stand-in
 // for Chrome records the command line chromedp really builds.
 func TestChromeKeepsItsSandboxOutsideAnother(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("macOS sandboxes; as root elsewhere chromedp drops Chrome's sandbox itself")
+	if os.Getuid() == 0 {
+		t.Skip("chromedp drops Chrome's sandbox itself for root")
 	}
 	for _, nested := range []bool{false, true} {
 		dir := t.TempDir()
@@ -74,8 +74,12 @@ func TestActiveSeesASandbox(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("macOS sandboxes")
 	}
+	first, firstErr := exec.Command(probe[0], probe[1:]...).CombinedOutput()
+	if want := strings.Contains(string(first), "sandbox_apply"); Active() != want {
+		t.Fatalf("Active() = %t, but the system says %v: %s", Active(), firstErr, first)
+	}
 	if Active() {
-		return // this run is itself the nested case, and classify knew it
+		return // this run is itself the nested case
 	}
 	out, err := exec.Command(probe[0], append(slices.Clone(probe[1:3]), probe...)...).CombinedOutput()
 	if nested, err := classify(string(out), err); !nested || err != nil {
