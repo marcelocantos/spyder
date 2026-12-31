@@ -17,6 +17,7 @@ import (
 	goruntime "runtime"
 
 	"github.com/chromedp/chromedp"
+	"github.com/marcelocantos/spyder/internal/nestedsandbox"
 )
 
 func TestWebCodecs_FixtureAVCC_InChrome(t *testing.T) {
@@ -47,7 +48,7 @@ func TestWebCodecs_FixtureAVCC_InChrome(t *testing.T) {
 	t.Logf("fixture avcc key=%d delta=%d bytes", len(avcc), len(deltaAVCC))
 
 	allocCtx, cancelAlloc := chromedp.NewExecAllocator(context.Background(),
-		append(chromedp.DefaultExecAllocatorOptions[:],
+		append(nestedsandbox.ChromeOptions(),
 			chromedp.ExecPath(chromePath),
 			chromedp.Flag("headless", true),
 			chromedp.Flag("disable-gpu", true),

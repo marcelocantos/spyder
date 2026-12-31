@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/chromedp/chromedp"
+	"github.com/marcelocantos/spyder/internal/nestedsandbox"
 
 	"github.com/marcelocantos/spyder/internal/dashboard"
 	"github.com/marcelocantos/spyder/internal/localauth"
@@ -132,7 +133,7 @@ func TestDashboard_OutageKeepsCredential(t *testing.T) {
 	base := "http://" + addr
 
 	allocCtx, cancelAlloc := chromedp.NewExecAllocator(context.Background(),
-		append(chromedp.DefaultExecAllocatorOptions[:],
+		append(nestedsandbox.ChromeOptions(),
 			chromedp.ExecPath(chromePath),
 			chromedp.Flag("headless", true),
 			chromedp.Flag("disable-gpu", true),

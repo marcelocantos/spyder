@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/chromedp/chromedp"
+	"github.com/marcelocantos/spyder/internal/nestedsandbox"
 
 	"github.com/marcelocantos/spyder/internal/dashboard"
 	"github.com/marcelocantos/spyder/internal/device"
@@ -107,7 +108,7 @@ func TestDashboard_NetworkTabInRealBrowser(t *testing.T) {
 	postTool(t, srv.URL, "lan_check", nil)
 
 	allocCtx, cancelAlloc := chromedp.NewExecAllocator(context.Background(),
-		append(chromedp.DefaultExecAllocatorOptions[:],
+		append(nestedsandbox.ChromeOptions(),
 			chromedp.ExecPath(chromePath),
 			chromedp.Flag("headless", true),
 			chromedp.Flag("disable-gpu", true),

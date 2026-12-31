@@ -16,6 +16,7 @@ import (
 
 	"github.com/chromedp/chromedp"
 	"github.com/coder/websocket"
+	"github.com/marcelocantos/spyder/internal/nestedsandbox"
 
 	"github.com/marcelocantos/spyder/internal/dashboard"
 	"github.com/marcelocantos/spyder/internal/streamrelay"
@@ -106,7 +107,7 @@ func TestDashboard_StreamBandwidthInRealBrowser(t *testing.T) {
 	}
 
 	allocCtx, cancelAlloc := chromedp.NewExecAllocator(ctx,
-		append(chromedp.DefaultExecAllocatorOptions[:],
+		append(nestedsandbox.ChromeOptions(),
 			chromedp.ExecPath(chromePath),
 			chromedp.Flag("headless", true),
 			chromedp.Flag("disable-gpu", true),

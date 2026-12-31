@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/chromedp/chromedp"
+	"github.com/marcelocantos/spyder/internal/nestedsandbox"
 
 	"github.com/marcelocantos/spyder/internal/daemon"
 	"github.com/marcelocantos/spyder/internal/dashboard"
@@ -62,7 +63,7 @@ func testDashboardCommand(t *testing.T, chrome string, atLocalhost bool) {
 
 	profile := t.TempDir()
 	alloc, cancelAlloc := chromedp.NewExecAllocator(context.Background(),
-		append(chromedp.DefaultExecAllocatorOptions[:], chromedp.ExecPath(chrome), chromedp.UserDataDir(profile))...)
+		append(nestedsandbox.ChromeOptions(), chromedp.ExecPath(chrome), chromedp.UserDataDir(profile))...)
 	defer cancelAlloc()
 	tab, cancelTab := chromedp.NewContext(alloc)
 	defer cancelTab()

@@ -19,6 +19,7 @@ import (
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/webauthn"
 	"github.com/chromedp/chromedp"
+	"github.com/marcelocantos/spyder/internal/nestedsandbox"
 
 	"github.com/marcelocantos/spyder/internal/dashboard"
 	"github.com/marcelocantos/spyder/internal/localauth"
@@ -49,7 +50,7 @@ func TestDashboard_PasskeyUnlock(t *testing.T) {
 	rh.passkeys.Enable(port)
 
 	allocCtx, cancelAlloc := chromedp.NewExecAllocator(context.Background(),
-		append(chromedp.DefaultExecAllocatorOptions[:],
+		append(nestedsandbox.ChromeOptions(),
 			chromedp.ExecPath(chromePath),
 			chromedp.Flag("headless", true),
 			chromedp.Flag("disable-gpu", true),

@@ -22,6 +22,7 @@ import (
 	goruntime "runtime"
 
 	"github.com/chromedp/chromedp"
+	"github.com/marcelocantos/spyder/internal/nestedsandbox"
 )
 
 func findChrome(t *testing.T) string {
@@ -108,7 +109,7 @@ func TestPlayer_WasmWebCodecsH264_InChrome(t *testing.T) {
 	var logsMu sync.Mutex
 	var logs []string
 	allocCtx, cancelAlloc := chromedp.NewExecAllocator(context.Background(),
-		append(chromedp.DefaultExecAllocatorOptions[:],
+		append(nestedsandbox.ChromeOptions(),
 			chromedp.ExecPath(chromePath),
 			chromedp.Flag("headless", true),
 			chromedp.Flag("disable-gpu", true),

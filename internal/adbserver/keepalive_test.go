@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/marcelocantos/spyder/internal/boundedexec"
+	"github.com/marcelocantos/spyder/internal/nestedsandbox"
 )
 
 // The installed adb sets the TCP idle time on a network transport.
@@ -169,6 +170,10 @@ func TestKeepaliveFault(t *testing.T) {
 	// And from a real process's environment, as ps shows it.
 	// (Not a system program: macOS hides the environment of those.)
 	if runtime.GOOS != "darwin" {
+		return
+	}
+	if nestedsandbox.Active() {
+		t.Log("inside a sandbox, where ps cannot run: real process not checked")
 		return
 	}
 	self, err := os.Executable()
