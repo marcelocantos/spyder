@@ -167,14 +167,16 @@ func TestKeepaliveFault(t *testing.T) {
 			t.Errorf("%q: %q", c.env, got)
 		}
 	}
-	// And from a real process's environment, as ps shows it.
-	// (Not a system program: macOS hides the environment of those.)
+}
+
+// The same from a real process's environment, as ps shows it.
+// (Not a system program: macOS hides the environment of those.)
+func TestKeepaliveFaultOfARealProcess(t *testing.T) {
 	if runtime.GOOS != "darwin" {
-		return
+		t.Skip("reads the environment with macOS ps")
 	}
 	if nestedsandbox.Active() {
-		t.Log("inside a sandbox, where ps cannot run: real process not checked")
-		return
+		t.Skip("ps cannot run inside a sandbox")
 	}
 	self, err := os.Executable()
 	if err != nil {

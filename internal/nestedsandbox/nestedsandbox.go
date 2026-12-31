@@ -8,25 +8,45 @@
 package nestedsandbox
 
 import (
+	"fmt"
 	"os/exec"
 	"runtime"
+	"strings"
 	"sync"
 
 	"github.com/chromedp/chromedp"
 )
 
+// probe applies a sandbox that allows everything.
+var probe = []string{"/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"}
+
 // Active reports whether this process is already inside a macOS sandbox. It
-// asks the system, by applying a sandbox that allows everything.
+// asks the system, by trying to apply another one. It panics if the answer is
+// anything but yes or no, so that a broken probe cannot weaken a test.
 var Active = sync.OnceValue(func() bool {
 	if runtime.GOOS != "darwin" {
 		return false
 	}
-	const probe = "/usr/bin/sandbox-exec"
-	if _, err := exec.LookPath(probe); err != nil {
-		return false
+	out, err := exec.Command(probe[0], probe[1:]...).CombinedOutput()
+	nested, err := classify(string(out), err)
+	if err != nil {
+		panic(err)
 	}
-	return exec.Command(probe, "-p", "(version 1)(allow default)", "/usr/bin/true").Run() != nil
+	return nested
 })
+
+// classify reads the probe's result. Only the kernel's refusal to apply a
+// second sandbox means nested; any other failure is an error.
+func classify(out string, err error) (nested bool, _ error) {
+	switch {
+	case err == nil:
+		return false, nil
+	case strings.Contains(out, "sandbox_apply: Operation not permitted"):
+		return true, nil
+	default:
+		return false, fmt.Errorf("nestedsandbox: cannot tell whether a sandbox is active: %w: %s", err, out)
+	}
+}
 
 // ChromeOptions returns chromedp's default options for a test browser. Chrome
 // keeps its own sandbox except inside another one, where it could not start;
