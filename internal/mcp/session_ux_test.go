@@ -40,6 +40,7 @@ func dialSmokeFromEnv(env map[string]string, methods []string) {
 	if !ok {
 		return
 	}
+	token := env[appchannel.LaunchTokenEnv]
 	// The injected address is the only one the listener answers on: a
 	// physical iOS device's listener is bound to that one address.
 	go func() {
@@ -48,9 +49,10 @@ func dialSmokeFromEnv(env map[string]string, methods []string) {
 			return
 		}
 		raw, _ := appchannel.PackParams(appchannel.Hello{
-			AppName:    "smoke",
-			AppVersion: "1.0",
-			Methods:    appchannel.MethodDescriptors(methods...),
+			LaunchToken: token,
+			AppName:     "smoke",
+			AppVersion:  "1.0",
+			Methods:     appchannel.MethodDescriptors(methods...),
 		})
 		if err := appchannel.WriteFrame(conn, &appchannel.Envelope{ID: 1, Method: appchannel.MethodHello, Params: raw}); err != nil {
 			_ = conn.Close()
@@ -252,7 +254,7 @@ func TestHandleDeployApp_StaleChannelDoesNotProveLaunch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := dialSmoke(t, l.Port, []string{appchannel.MethodPing})
+	client := dialSmokeHello(t, l.Port, appchannel.Hello{AppName: "smoke", AppVersion: "1.0", LaunchToken: l.LaunchToken(), Methods: appchannel.MethodDescriptors(appchannel.MethodPing)})
 	defer client.close()
 	_ = waitForAppSession(t, h)
 

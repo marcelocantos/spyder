@@ -66,8 +66,7 @@ func TestCommentaryPushesReachStream(t *testing.T) {
 	}
 }
 
-// A LAN listener takes any caller that reaches its port, so its sessions'
-// audio is not carried.
+// A valid LAN launch token does not authorize microphone audio.
 func TestCommentaryRefusedFromLANListener(t *testing.T) {
 	m := NewManager()
 	t.Cleanup(m.Close)
@@ -75,7 +74,7 @@ func TestCommentaryRefusedFromLANListener(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := newFakeApp(t, fmt.Sprintf("127.0.0.1:%d", l.Port), []string{})
+	app := newFakeAppHello(t, fmt.Sprintf("127.0.0.1:%d", l.Port), Hello{AppName: "game", LaunchToken: l.LaunchToken()})
 	defer app.close()
 	waitForSession(t, l)
 	_ = app.push(PushMicState, map[string]any{"state": "listening"})
@@ -120,9 +119,9 @@ func TestCommentaryReadySessionClosedOnDrop(t *testing.T) {
 
 // commentaryApp is a fake app that advertises the commentary methods and
 // counts the calls that reach it.
-func commentaryApp(t *testing.T, addr string) (*fakeApp, *atomic.Int32) {
+func commentaryApp(t *testing.T, addr, token string) (*fakeApp, *atomic.Int32) {
 	t.Helper()
-	app := newFakeAppHello(t, addr, Hello{AppName: "game", AppVersion: "1", BundleID: "com.example.game",
+	app := newFakeAppHello(t, addr, Hello{LaunchToken: token, AppName: "game", AppVersion: "1", BundleID: "com.example.game",
 		Methods: MethodDescriptors("commentary_heard", "commentary_set", "commentary_feed", "commentary_status", "echo")})
 	var reached atomic.Int32
 	for _, m := range []string{"commentary_heard", "commentary_set", "commentary_feed", "commentary_status"} {
@@ -138,7 +137,7 @@ func commentaryApp(t *testing.T, addr string) (*fakeApp, *atomic.Int32) {
 // (app_call, app_calls_batch, app_exec: all of them end here).
 func TestCommentaryMethodsNeedTheOwner(t *testing.T) {
 	_, l := startManagerAndListener(t)
-	app, reached := commentaryApp(t, fmt.Sprintf("127.0.0.1:%d", l.Port))
+	app, reached := commentaryApp(t, fmt.Sprintf("127.0.0.1:%d", l.Port), "")
 	defer app.close()
 	s := waitForSession(t, l)
 
@@ -172,7 +171,7 @@ func TestCommentaryMethodsRefusedOnUntrustedRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app, reached := commentaryApp(t, fmt.Sprintf("127.0.0.1:%d", l.Port))
+	app, reached := commentaryApp(t, fmt.Sprintf("127.0.0.1:%d", l.Port), l.LaunchToken())
 	defer app.close()
 	s := waitForSession(t, l)
 	_, err = s.Call(WithOwner(context.Background()), "commentary_heard", map[string]any{"ready": true}, time.Second)
@@ -191,7 +190,7 @@ func TestCommentaryOnlyFromTailnetDialIn(t *testing.T) {
 		"lan:192.168.1.20":             false,
 	} {
 		m, _, addr := startDialInForTest(t, asPeer(peer))
-		app, _ := commentaryApp(t, addr)
+		app, _ := commentaryApp(t, addr, "")
 		s := waitKeyedSession(t, m, AppKey{DeviceID: peer, BundleID: "com.example.game"})
 		_ = app.push(PushMicState, map[string]any{"state": "ready"})
 		_ = app.push(PushMic, map[string]any{"seq": 0, "pcm": make([]byte, 3200)})
