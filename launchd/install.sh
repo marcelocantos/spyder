@@ -53,6 +53,13 @@ if [ "${LAUNCHD_SKIP_LOAD:-}" = 1 ]; then
   exit 0
 fi
 
+# An agent's shell runs inside the safesh guard, where launchd refuses bootstrap but allows
+# bootout: going on would stop the service and leave it stopped. svc has safesh-broker reload it
+# from outside the guard. (A sandbox cannot start another one, which is how the guard shows.)
+if ! sandbox-exec -p '(version 1)(allow default)' /usr/bin/true 2>/dev/null; then
+  exec svc reload "$NAME"
+fi
+
 old=/opt/homebrew/etc/supervisor.d/$NAME.ini
 if [ -f "$old" ]; then
   if command -v supervisorctl >/dev/null 2>&1; then
